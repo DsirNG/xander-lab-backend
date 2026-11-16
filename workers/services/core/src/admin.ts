@@ -328,9 +328,12 @@ async function wechatCredential(
   const appSecret = text(body.appSecret);
   if (!appId) return apiError(400, "AppID 不能为空");
   if (appId.length > 100) return apiError(400, "AppID 过长");
-  if (!appSecret) return apiError(400, "AppSecret 不能为空");
-  if (appSecret.length > 200) return apiError(400, "AppSecret 过长");
-  const result = await service.saveAdminCredential(appId, appSecret, env.WECHAT_CREDENTIAL_ENCRYPTION_KEY);
+  if (body.appSecret != null && typeof body.appSecret !== "string") return apiError(400, "Invalid AppSecret");
+  const envVersion = body.envVersion;
+  if (envVersion !== undefined && (typeof envVersion !== "string" || !["develop", "trial", "release"].includes(envVersion))) return apiError(400, "Invalid WeChat environment");
+  if (appSecret && appSecret.length > 200) return apiError(400, "AppSecret 过长");
+  const result = await service.saveAdminCredential(appId, appSecret ?? "", env.WECHAT_CREDENTIAL_ENCRYPTION_KEY, envVersion as "develop" | "trial" | "release" | undefined);
+  if (result.kind === "secret_required") return apiError(400, "AppSecret 不能为空");
   if (result.kind === "unconfigured") return apiError(400, "微信加密密钥未配置，无法保存凭据");
   return result.kind === "saved" ? success(result.view) : apiError(503, "微信凭据保存失败");
 }

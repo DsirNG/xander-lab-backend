@@ -26,6 +26,10 @@ const routeToService = {
   "admin-put-admin-virtual-pay-settings": "payment",
 };
 const workersOwnedRoutes = [
+  { method: "GET", path: "/api/agent/presentations/*", service: "agent" },
+  { method: "POST", path: "/api/agent/presentations/*/revise", service: "agent" },
+  { method: "POST", path: "/api/agent/presentations/*/retry", service: "agent" },
+  { method: "POST", path: "/api/agent/presentations/*/cancel", service: "agent" },
   { method: "GET", path: "/api/admin/agent-web-search", service: "agent" },
   { method: "PUT", path: "/api/admin/agent-web-search", service: "agent" },
   { method: "POST", path: "/api/admin/agent-web-search/test", service: "agent" },

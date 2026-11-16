@@ -64,7 +64,7 @@ function createDb(role = "ADMIN") {
           }
           if (sql.includes("FROM wechat_credential WHERE id = 1")) return state.wechat;
           if (sql.startsWith("INSERT INTO wechat_credential")) {
-            state.wechat = { appId: values[0], encrypted: values[1], updatedAt: "2026-10-10T00:00:00.000Z" };
+            state.wechat = { appId: values[0], encrypted: values[1], encryptedAppSecret: values[1], envVersion: values[2], updatedAt: "2026-10-10T00:00:00.000Z" };
             return state.wechat;
           }
           if (sql.includes("FROM virtual_pay_settings WHERE id = 1")) return state.virtualPay;
@@ -88,7 +88,7 @@ function createDb(role = "ADMIN") {
             return { success: true, meta: { changes: 1 } };
           }
           if (sql.startsWith("INSERT INTO wechat_credential")) {
-            state.wechat = { appId: values[0], encrypted: values[1], updatedAt: "2026-10-10T00:00:00.000Z" };
+            state.wechat = { appId: values[0], encrypted: values[1], encryptedAppSecret: values[1], envVersion: values[2], updatedAt: "2026-10-10T00:00:00.000Z" };
             return { success: true, meta: { changes: 1 } };
           }
           if (sql.startsWith("DELETE FROM wechat_credential")) {
@@ -342,4 +342,25 @@ test("admin test chat rejects invalid history, token limits and missing vision i
   }
   const response = await coreWorker.fetch(await request("/api/admin/feature-model-configs/img2three_vision/test", { method: "POST", body: { providerId: 1, model: "m", apiStyle: "RESPONSES", prompt: "What is in this image?" } }), env());
   assert.equal(response.status, 400);
+});
+
+
+test("WeChat environment updates require admin, validate enum, and preserve the existing AppSecret", async () => {
+  const environment = env();
+  const put = body => request("/api/admin/wechat-credential", { method: "PUT", body });
+  let response = await coreWorker.fetch(await put({ appId: "wx-test", appSecret: "secret", envVersion: "trial" }), environment);
+  assert.equal(response.status, 200);
+  const ciphertext = environment.DB.state.wechat.encrypted;
+  response = await coreWorker.fetch(await put({ appId: "wx-test", envVersion: "release" }), environment);
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).data.envVersion, "release");
+  assert.equal(environment.DB.state.wechat.encrypted, ciphertext);
+  response = await coreWorker.fetch(await request("/api/admin/wechat-credential"), environment);
+  assert.equal((await response.json()).data.envVersion, "release");
+  response = await coreWorker.fetch(await put({ appId: "wx-test", envVersion: "invalid" }), environment);
+  assert.equal(response.status, 400);
+  response = await coreWorker.fetch(await put({ appId: "wx-other", envVersion: "trial" }), environment);
+  assert.equal(response.status, 400);
+  response = await coreWorker.fetch(await put({ appId: "wx-test", envVersion: "trial" }), env("USER"));
+  assert.equal(response.status, 403);
 });

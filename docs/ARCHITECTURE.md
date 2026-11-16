@@ -671,4 +671,16 @@ See `../workers/services/agent/WEB_RESEARCH.md` for deployment and runtime limit
 
 Agent PPT production uses the existing tool pipeline and a per-presentation Durable Object for owner-scoped task state, versions and durable alarms. The Agent authors a 1280×720 canvas of native text/shapes, owned raster images and self-contained SVG, with custom palette and per-page backgrounds. `prepare_presentation_image` reuses the image service without terminating the Agent loop; completed `get_presentation` results attach actual previews to subsequent model input for inspection and revision. Owner-scoped asset resolution occurs in the Worker; the Python renderer never fetches URLs. Both PNG preview and editable PPTX consume the same measured scene. SVGs retain vector data with a PNG fallback; technical quality checks do not claim aesthetic approval. There is no ppt-master runtime dependency. Binary artifacts remain in OSS. See `../ppt-renderer/README.md`.
 
+WeChat QR target environment is managed alongside Core WeChat credentials.
+Core owns migration 0014; environment-only updates preserve the encrypted secret.
+QR failures log request trace ID, stage, normalized reason, environment, page,
+HTTP status, numeric WeChat error code, and allowlisted exception/transport codes.
+Stages distinguish credential resolution, access-token Redis reads/writes, token
+requests/responses and QR requests/responses. Each handled failure logs once;
+upstream messages, URLs, request tickets, stack traces and credentials stay private.
+
+A WeChat QR response with error 40001, 40014 or 42001 bypasses the cached
+access token and retries once with a newly fetched token. A second failure is
+logged normally; no unbounded retry or credential change occurs.
+
 Presentation delivery now defers one task card until after the turn answer. Native scene text supports contextual Noto sans/serif/mono fonts shared by measurement, preview and PPTX. Turn-scoped image search candidates can be imported through an isolated, bounded normalization endpoint with provenance and owner checks. The web editor manipulates scene elements directly and saves through version-checked revisions; legacy pages remain compatible.

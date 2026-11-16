@@ -8,7 +8,7 @@ import type {
   RefreshTokenHistoryRecord,
 } from "../interfaces/identity-session-repository.js";
 import type { IdentitySocialRepository } from "../interfaces/identity-social-repository.js";
-import type { WechatCredentialRepository } from "../interfaces/wechat-credential-repository.js";
+import type { WechatCredentialRepository, StoredWechatCredential, WechatMiniappEnvironment } from "../interfaces/wechat-credential-repository.js";
 import type { IdentityRepository, IdentityUser } from "../interfaces/identity-repository.js";
 
 const ACTIVE_USER_FOR_TOKEN = [
@@ -352,28 +352,29 @@ export class D1IdentityMapper implements
     `).bind(userId).first<IdentityUser>();
   }
 
-  findWechatCredential(): Promise<{ appId: string; encryptedAppSecret: string; updatedAt: string } | null> {
+  findWechatCredential(): Promise<StoredWechatCredential | null> {
     return this.db.prepare(`
       SELECT app_id AS appId, encrypted_app_secret AS encryptedAppSecret,
-             updated_at AS updatedAt
+             updated_at AS updatedAt, env_version AS envVersion
       FROM wechat_credential WHERE id = 1
-    `).first<{ appId: string; encryptedAppSecret: string; updatedAt: string }>();
+    `).first<StoredWechatCredential>();
   }
 
   saveWechatCredential(
     appId: string,
     encryptedAppSecret: string,
-  ): Promise<{ appId: string; encryptedAppSecret: string; updatedAt: string } | null> {
+    envVersion: WechatMiniappEnvironment = "trial",
+  ): Promise<StoredWechatCredential | null> {
     return this.db.prepare(`
-      INSERT INTO wechat_credential (id, app_id, encrypted_app_secret)
-      VALUES (1, ?, ?)
+      INSERT INTO wechat_credential (id, app_id, encrypted_app_secret, env_version)
+      VALUES (1, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET app_id = excluded.app_id,
-        encrypted_app_secret = excluded.encrypted_app_secret,
+        encrypted_app_secret = excluded.encrypted_app_secret, env_version = excluded.env_version,
         updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
       RETURNING app_id AS appId, encrypted_app_secret AS encryptedAppSecret,
-                updated_at AS updatedAt
-    `).bind(appId, encryptedAppSecret)
-      .first<{ appId: string; encryptedAppSecret: string; updatedAt: string }>();
+                updated_at AS updatedAt, env_version AS envVersion
+    `).bind(appId, encryptedAppSecret, envVersion)
+      .first<StoredWechatCredential>();
   }
 
   async deleteWechatCredential(): Promise<void> {

@@ -230,7 +230,7 @@ async function handleCoreRequest(
     const wechatAccountBinding = new WechatAccountBindingService(identityAccounts);
     const identityProfiles = new IdentityProfileService(identityMapper);
     const identitySessions = new IdentitySessionService(identityMapper);
-    const wechatCredentials = new WechatCredentialService(identityMapper);
+    const wechatCredentials = new WechatCredentialService(identityMapper, env.WECHAT_MINIAPP_ENV_VERSION);
     const wechatCodeExchange = new WechatCodeExchangeMapper();
     const wechatLoginService = new WechatLoginService(
       wechatCredentials,
@@ -242,7 +242,7 @@ async function handleCoreRequest(
     );
     const paymentEntitlements = new PaymentEntitlementService(new D1PaymentEntitlementMapper(env.DB));
     const qrLoginService = new QrLoginService(new RedisQrLoginMapper(env));
-    const wechatLoginQr = new WechatLoginQrMapper(env, wechatCredentials);
+    const wechatLoginQr = new WechatLoginQrMapper(env, wechatCredentials, request.headers.get("x-trace-id") ?? undefined);
     const verificationCodes = new VerificationCodeService(
       new RedisVerificationCodeMapper(env),
       new PlatformIntegrationMailMapper(env),

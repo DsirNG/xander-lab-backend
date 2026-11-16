@@ -50,3 +50,8 @@ prices continue to fall back to configured token rates.
 Migration 0013 stores the optional provider model catalog used by the admin UI.
 Apply before deploying Core. Existing providers receive an empty catalog; manual
 feature model IDs remain supported. Updates omitting models preserve the catalog.
+
+Migration 0014 stores the managed WeChat QR environment (develop/trial/release).
+Apply it before deploying Core. Admin selection takes precedence over the legacy
+WECHAT_MINIAPP_ENV_VERSION fallback; new records default to trial. Changing only
+the environment preserves the encrypted AppSecret.
