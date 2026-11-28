@@ -20,6 +20,7 @@ export interface AgentConversationRecord {
 export interface AgentRunMessage {
   id: number;
   role: "user" | "assistant";
+  kind?: string;
   content: string;
   attachmentsJson: string | null;
 }
@@ -31,7 +32,7 @@ export interface AgentRunEvent {
   createdAt?: string;
 }
 
-export type AgentSpecialMessageKind = "quiz" | "artifact";
+export type AgentSpecialMessageKind = "quiz" | "artifact" | "thought" | "reflection" | "compaction";
 
 export interface AgentTurnRepository {
   findOwnedConversation(userId: number, conversationId: number): Promise<AgentConversationRecord | null>;

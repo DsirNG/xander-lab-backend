@@ -175,3 +175,45 @@ test("invalid cached WeChat token forces one refresh and retries QR creation onl
     assert.equal(logs.at(-1).wechatCode, 40001);
   } finally { globalThis.fetch=oldFetch; console.warn=oldWarn; }
 });
+
+test("createTrialEntryQr forces trial env_version even when credential defaults to release", async () => {
+  const { handleInternalWechatMiniappRequest } = await import(
+    "../.test-build/controllers/internal-wechat-miniapp-controller.js"
+  );
+  const oldFetch = globalThis.fetch;
+  try {
+    const mapper = new WechatLoginQrMapper(
+      {},
+      { async resolve() { return { kind: "configured", appId: "wx-id", appSecret: "sec", envVersion: "release" }; } },
+      "trace-trial-qr",
+    );
+    mapper.getAccessToken = async () => "token-123";
+    const png = new Uint8Array(128);
+    png.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    let capturedBody = null;
+    globalThis.fetch = async (_url, init) => {
+      capturedBody = JSON.parse(init.body);
+      return new Response(png, { headers: { "content-type": "image/png" } });
+    };
+    const resp = await handleInternalWechatMiniappRequest(
+      new Request("https://core.internal/internal/v1/wechat/miniapp/trial-qrcode", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ page: "pages/main/index" }),
+      }),
+      mapper,
+    );
+    assert.equal(resp.status, 200);
+    const json = await resp.json();
+    assert.match(json.data.qrcodeDataUrl, /^data:image\/png;base64,/);
+    assert.deepEqual(capturedBody, {
+      scene: "entry=trial",
+      page: "pages/main/index",
+      check_path: false,
+      env_version: "trial",
+      width: 320,
+    });
+  } finally {
+    globalThis.fetch = oldFetch;
+  }
+});

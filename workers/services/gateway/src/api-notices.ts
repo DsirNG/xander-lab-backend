@@ -625,6 +625,10 @@ CSDN 文章载荷非法|Invalid CSDN article body
 批量上传文件数量无效|Invalid batch upload file count
 批量上传总大小超过 50MB|The total batch upload size exceeds 50 MB
 导出类型不正确|Invalid export type
+未找到对应技能|The requested skill was not found
+Skill自动沉淀失败|Unable to save the learned skill automatically
+智能体执行超时或连接中断，请重试。|The agent run timed out or lost connection. Please try again.
+GitHub Actions 触发地址发生重定向，已拒绝转发凭据|The GitHub Actions dispatch URL redirected; credential forwarding was refused
 `.trim().split("\n").map(line => {
   const separator = line.indexOf("|");
   return [line.slice(0, separator), line.slice(separator + 1)];

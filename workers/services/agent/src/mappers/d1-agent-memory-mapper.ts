@@ -2,7 +2,7 @@ import type { D1Binding } from "@dinqor/worker-runtime";
 import type { AgentMemoryRepository, AgentMemoryRow, AgentMemoryWrite } from "../interfaces/agent-memory-repository.js";
 
 const COLUMNS = `
-  id, user_id AS userId, memory_key AS memoryKey, kind, content,
+  id, user_id AS userId, memory_key AS memoryKey, kind, content, tags,
   source_conversation_id AS sourceConversationId, hit_count AS hitCount,
   last_used_at AS lastUsedAt, created_at AS createdAt, updated_at AS updatedAt
 `;
@@ -11,6 +11,7 @@ export class D1AgentMemoryMapper implements AgentMemoryRepository {
   constructor(private readonly db: D1Binding) {}
 
   async upsert(input: AgentMemoryWrite): Promise<AgentMemoryRow | null> {
+    const tags = (input.tags ?? "").trim().slice(0, 300);
     await this.db.batch([
       this.db.prepare(`
         DELETE FROM agent_memory
@@ -18,19 +19,21 @@ export class D1AgentMemoryMapper implements AgentMemoryRepository {
           SELECT 1 FROM agent_memory WHERE user_id = ? AND memory_key = ?
         ) AND id IN (
           SELECT id FROM agent_memory WHERE user_id = ?
-          ORDER BY hit_count ASC, updated_at ASC, id ASC
+          ORDER BY CASE WHEN kind IN ('LESSON', 'PREFERENCE', 'PROFILE') THEN 1 ELSE 0 END ASC,
+            hit_count ASC, updated_at ASC, id ASC
           LIMIT max((SELECT COUNT(*) FROM agent_memory WHERE user_id = ?) - 199, 0)
         )
       `).bind(input.userId, input.userId, input.memoryKey, input.userId, input.userId),
       this.db.prepare(`
         INSERT INTO agent_memory (
-          user_id, memory_key, kind, content, source_conversation_id
-        ) VALUES (?, ?, ?, ?, ?)
+          user_id, memory_key, kind, content, tags, source_conversation_id
+        ) VALUES (?, ?, ?, ?, ?, ?)
         ON CONFLICT(user_id, memory_key) DO UPDATE SET
           kind = excluded.kind,
           content = excluded.content,
+          tags = CASE WHEN excluded.tags = '' THEN agent_memory.tags ELSE excluded.tags END,
           updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
-      `).bind(input.userId, input.memoryKey, input.kind, input.content, input.sourceConversationId),
+      `).bind(input.userId, input.memoryKey, input.kind, input.content, tags, input.sourceConversationId),
     ]);
     return this.db.prepare(`
       SELECT ${COLUMNS} FROM agent_memory WHERE user_id = ? AND memory_key = ? LIMIT 1

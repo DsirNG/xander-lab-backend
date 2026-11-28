@@ -70,6 +70,21 @@ export class D1MiniprogramReleaseMapper implements MiniprogramReleaseRepository 
       .run();
   }
 
+  async saveGeneratedExperienceQrcodeIfEmpty(
+    qrcodeDataUrl: string,
+    updatedAt: string,
+  ): Promise<void> {
+    await this.db
+      .prepare(
+        `UPDATE admin_miniprogram_release_settings
+         SET experience_qrcode_data_url = ?, updated_at = ?
+         WHERE id = 1
+           AND (experience_qrcode_data_url IS NULL OR experience_qrcode_data_url = '')`,
+      )
+      .bind(qrcodeDataUrl, updatedAt)
+      .run();
+  }
+
   async createJob(input: CreateMiniprogramReleaseJobInput): Promise<void> {
     await this.db
       .prepare(

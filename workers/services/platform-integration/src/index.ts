@@ -6,6 +6,7 @@ import { handleMiniprogramReleaseRequest } from "./controllers/miniprogram-relea
 import { MiniprogramReleaseService } from "./services/miniprogram-release-service.js";
 import { D1MiniprogramReleaseMapper } from "./mappers/d1-miniprogram-release-mapper.js";
 import { HttpGitHubWorkflowDispatcher } from "./mappers/github-actions-dispatch-mapper.js";
+import { CoreTrialQrcodeMapper } from "./mappers/core-trial-qrcode-mapper.js";
 import { apiError, createBusinessService } from "@dinqor/worker-runtime";
 import { handlePlatformConnectionRequest } from "./controllers/platform-connection-controller.js";
 import { PlatformConnectionService } from "./services/platform-connection-service.js";
@@ -61,6 +62,7 @@ const platformWorker = createBusinessService<PlatformEnvironment>("platform-inte
       new D1MiniprogramReleaseMapper(env.DB),
       new HttpGitHubWorkflowDispatcher(),
       env,
+      new CoreTrialQrcodeMapper(env),
     ),
   );
   if (miniprogramRelease) return miniprogramRelease;

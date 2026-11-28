@@ -4,6 +4,7 @@ export interface AgentMemoryRow {
   memoryKey: string;
   kind: string;
   content: string;
+  tags?: string;
   sourceConversationId: number | null;
   hitCount: number;
   lastUsedAt: string | null;
@@ -16,6 +17,7 @@ export interface AgentMemoryWrite {
   memoryKey: string;
   kind: string;
   content: string;
+  tags?: string;
   sourceConversationId: number | null;
 }
 

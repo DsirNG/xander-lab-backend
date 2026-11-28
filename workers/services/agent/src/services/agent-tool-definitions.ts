@@ -5,14 +5,15 @@ export type AgentFunctionTool = AgentToolDefinition;
 export const MEMORY_TOOLS: AgentFunctionTool[] = [
   {
     name: "remember",
-    description: "把跨会话长期有效的信息写入自己的长期记忆，或删除已失效的记忆。只记用户的身份、稳定偏好、长期目标或明确要求记住的事；也可记住用户明确指定的助手名字、外貌和自身形象照引用。保存形象照时使用 assistant-portrait 作为 memoryKey，content 记录真实已知的 assetId（例如 assetId: 123），外貌文字不能当作已有照片；不要猜测 ID。不要记临时细节、密码、密钥或可从内容服务查询的数据。memoryKey 使用稳定英文短横线命名；复用同一个 key 会更新。",
+    description: "把跨会话长期有效的信息写入自己的长期记忆，或删除已失效的记忆。可记录用户的身份（PROFILE）、稳定偏好（PREFERENCE）、纠偏规则与踩坑教训（LESSON）、事实（FACT）或项目背景（PROJECT）；也可记住用户明确指定的助手名字、外貌和自身形象照引用。保存形象照时使用 assistant-portrait 作为 memoryKey，content 记录真实已知的 assetId（例如 assetId: 123），外貌文字不能当作已有照片；不要猜测 ID。不要记临时细节、密码、密钥或可从内容服务查询的数据。memoryKey 使用稳定英文短横线命名；复用同一个 key 会更新。",
     parameters: {
       type: "object",
       properties: {
         action: { type: "string", enum: ["upsert", "delete"], description: "写入/更新或删除；默认 upsert" },
         memoryKey: { type: "string", maxLength: 120, description: "稳定记忆标识，例如 writing-style" },
-        kind: { type: "string", enum: ["PROFILE", "PREFERENCE", "FACT", "PROJECT"] },
+        kind: { type: "string", enum: ["PROFILE", "PREFERENCE", "FACT", "PROJECT", "LESSON"] },
         content: { type: "string", maxLength: 2000, description: "单条长期记忆正文；删除时省略" },
+        tags: { type: "string", maxLength: 300, description: "可选，空格分隔的同义检索标签与适用场景词" },
       },
       required: ["memoryKey"],
       additionalProperties: false,
@@ -300,8 +301,21 @@ export const SUBTASK_MAX_FINDINGS_CHARS = 4000;
 export const SUBTASK_MAX_OBSERVATION_CHARS = 1200;
 export const SUBTASK_READ_ONLY_TOOLS = new Set([
   "query_knowledge", "query_posts", "query_plans", "query_plan_series", "query_email_reminders",
-  "query_unsynced_posts", "recall_memory", "search_web", "read_webpage",
+  "query_unsynced_posts", "recall_memory", "search_web", "read_webpage", "read_skill",
 ]);
+
+export const READ_SKILL_TOOL: AgentFunctionTool = {
+  name: "read_skill",
+  description: "按 skillKey 读取当前用户已启用 Skill 的完整操作说明与推荐工具列表。当系统提示词中的技能目录与当前任务匹配、且需要查看完整步骤时调用。",
+  parameters: {
+    type: "object",
+    properties: {
+      skillKey: { type: "string", maxLength: 80, description: "技能目录中列出的 skillKey" },
+    },
+    required: ["skillKey"],
+    additionalProperties: false,
+  },
+};
 
 export const CONTENT_MUTATION_TOOLS: AgentFunctionTool[] = [
   {

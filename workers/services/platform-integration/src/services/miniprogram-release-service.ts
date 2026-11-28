@@ -3,6 +3,7 @@ import type {
   GitHubWorkflowDispatcher,
   MiniprogramReleaseAction,
   MiniprogramReleaseRepository,
+  TrialQrcodeGenerator,
 } from "../interfaces/miniprogram-release-repository.js";
 import { GitHubDispatchError } from "../mappers/github-actions-dispatch-mapper.js";
 
@@ -109,6 +110,7 @@ export class MiniprogramReleaseService {
     private readonly repository: MiniprogramReleaseRepository,
     private readonly dispatcher: GitHubWorkflowDispatcher,
     private readonly env: MiniprogramReleaseEnvironment,
+    private readonly trialQrcodeGenerator?: TrialQrcodeGenerator,
   ) {}
 
   private keyBytes(): Uint8Array | null {
@@ -223,6 +225,8 @@ export class MiniprogramReleaseService {
       (input.clearPrivateKey !== undefined && typeof input.clearPrivateKey !== "boolean") ||
       (input.githubToken !== undefined && typeof input.githubToken !== "string") ||
       (input.clearGithubToken !== undefined && typeof input.clearGithubToken !== "boolean") ||
+      (input.generateExperienceQrcode !== undefined &&
+        typeof input.generateExperienceQrcode !== "boolean") ||
       (input.experienceQrcodeDataUrl !== undefined &&
         input.experienceQrcodeDataUrl !== null &&
         typeof input.experienceQrcodeDataUrl !== "string")
@@ -261,12 +265,21 @@ export class MiniprogramReleaseService {
     if (input.clearGithubToken) encryptedGithubToken = null;
     else if (githubToken) encryptedGithubToken = await this.encrypt(githubToken, GITHUB_TOKEN_AAD);
 
-    const experienceQrcodeDataUrl =
-      input.experienceQrcodeDataUrl === undefined
-        ? (stored?.experienceQrcodeDataUrl ?? null)
-        : input.experienceQrcodeDataUrl === null
-          ? null
-          : validateQrcodeValue(input.experienceQrcodeDataUrl);
+    let experienceQrcodeDataUrl: string | null;
+    if (input.generateExperienceQrcode === true) {
+      if (!this.trialQrcodeGenerator) {
+        throw new MiniprogramReleaseError(503, "体验版小程序码自动生成服务未配置");
+      }
+      experienceQrcodeDataUrl = validateQrcodeValue(
+        await this.trialQrcodeGenerator.generateTrialQrcode("pages/main/index"),
+      );
+    } else if (input.experienceQrcodeDataUrl === undefined) {
+      experienceQrcodeDataUrl = stored?.experienceQrcodeDataUrl ?? null;
+    } else if (input.experienceQrcodeDataUrl === null) {
+      experienceQrcodeDataUrl = null;
+    } else {
+      experienceQrcodeDataUrl = validateQrcodeValue(input.experienceQrcodeDataUrl);
+    }
 
     await this.repository.saveSettings({
       appid,
@@ -464,6 +477,31 @@ export class MiniprogramReleaseService {
     });
     if (!updated) {
       throw new MiniprogramReleaseError(401, "发布任务令牌无效或任务已结束");
+    }
+    if (status === "SUCCEEDED" && this.trialQrcodeGenerator) {
+      try {
+        const [job, storedSettings] = await Promise.all([
+          this.repository.findJob(jobId),
+          this.repository.findSettings(),
+        ]);
+        if (
+          job?.action === "upload" &&
+          storedSettings &&
+          !storedSettings.experienceQrcodeDataUrl
+        ) {
+          const generated = validateQrcodeValue(
+            await this.trialQrcodeGenerator.generateTrialQrcode("pages/main/index"),
+          );
+          if (generated) {
+            await this.repository.saveGeneratedExperienceQrcodeIfEmpty(
+              generated,
+              now.toISOString(),
+            );
+          }
+        }
+      } catch {
+        // Best-effort backfill; never fail an already completed upload callback.
+      }
     }
     return { jobId, status };
   }

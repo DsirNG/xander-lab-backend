@@ -60,6 +60,7 @@ import { TavilyWebResearchMapper } from "./mappers/tavily-web-research-mapper.js
 import { D1AgentWebSettingsMapper } from "./mappers/d1-agent-web-settings-mapper.js";
 import { AgentWebSettingsService } from "./services/agent-web-settings-service.js";
 import { handleAgentWebSettingsRequest } from "./controllers/agent-web-settings-controller.js";
+import { AgentSelfLearningService } from "./services/agent-self-learning-service.js";
 
 const agentService = createBusinessService<AgentEnvironment>("agent", async (request, env, context) => {
 
@@ -97,13 +98,18 @@ const agentService = createBusinessService<AgentEnvironment>("agent", async (req
     contentTools,
     weather,
   );
+  const modelGateway = new CoreModelGatewayMapper(env);
+  const skillRepository = new D1AgentSkillMapper(env.DB);
+  const skillService = new AgentSkillService(skillRepository);
+  const memoryService = new AgentMemoryService(new D1AgentMemoryMapper(env.DB));
+  const selfLearning = new AgentSelfLearningService(modelGateway, billing, memoryService, skillService);
   const runService = new AgentRunService(
     turnRepository,
-    new CoreModelGatewayMapper(env),
+    modelGateway,
     billing,
     approvalService,
-    new D1AgentSkillMapper(env.DB),
-    new AgentMemoryService(new D1AgentMemoryMapper(env.DB)),
+    skillRepository,
+    memoryService,
     attachmentService,
     new AgentRecitationService(new CoreAgentRecitationMapper(env)),
     new ContentAgentBlogAgentMapper(env),
@@ -119,7 +125,9 @@ const agentService = createBusinessService<AgentEnvironment>("agent", async (req
     }),
     presentations,
     env.PPT_RENDERER_URL && env.PPT_RENDERER_TOKEN ? new PresentationMaterialService(new HttpPresentationMaterialMapper(env.PPT_RENDERER_URL, env.PPT_RENDERER_TOKEN), contentMedia) : undefined,
+    selfLearning,
   );
+  approvalService.setContinuationRunner((input) => runService.continueAfterApproval(input));
   const approvalResponse = await handleAgentApprovalRequest(request, approvalService, resolveUser);
   if (approvalResponse) return approvalResponse;
   const attachmentResponse = await handleAgentAttachmentRequest(request, attachmentService, resolveUser);
@@ -131,7 +139,6 @@ const agentService = createBusinessService<AgentEnvironment>("agent", async (req
   const runResponse = await handleAgentRunRequest(request, runService, resolveUser, context);
   if (runResponse) return runResponse;
 
-  const skillService = new AgentSkillService(new D1AgentSkillMapper(env.DB));
   const skillResponse = await handleAgentSkillRequest(request, skillService, resolveUser);
   if (skillResponse) return skillResponse;
 

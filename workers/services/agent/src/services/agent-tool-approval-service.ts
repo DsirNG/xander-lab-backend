@@ -49,8 +49,22 @@ function publicApproval(record: AgentApprovalRecord) {
   };
 }
 
+export interface ApprovedTurnContinuationInput {
+  userId: number;
+  conversationId: number;
+  runVersion: number;
+  toolName: string;
+  invocationId: string;
+  result: unknown;
+  defaultAnswer: string;
+}
+
+export type ApprovedTurnContinuationRunner = (input: ApprovedTurnContinuationInput) => Promise<boolean>;
+
 /** Coordinates owner approvals and Content-owned, idempotent publication attempts. */
 export class AgentToolApprovalService {
+  private continuationRunner?: ApprovedTurnContinuationRunner;
+
   constructor(
     private readonly repository: AgentToolApprovalRepository,
     private readonly turns: AgentTurnRepository,
@@ -59,6 +73,26 @@ export class AgentToolApprovalService {
     private readonly contentTools?: AgentContentToolsService,
     private readonly weather?: AgentWeatherService,
   ) {}
+
+  setContinuationRunner(runner: ApprovedTurnContinuationRunner): void {
+    this.continuationRunner = runner;
+  }
+
+  private async finishOrContinueApprovedTurn(input: ApprovedTurnContinuationInput): Promise<void> {
+    if (this.continuationRunner) {
+      try {
+        if (await this.continuationRunner(input)) return;
+      } catch (error) {
+        console.warn("agent.approval.continuation_fallback", {
+          conversationId: input.conversationId,
+          runVersion: input.runVersion,
+          toolName: input.toolName,
+          errorName: error instanceof Error ? error.name : "UnknownError",
+        });
+      }
+    }
+    await this.turns.finishTurn(input.userId, input.conversationId, input.runVersion, input.defaultAnswer);
+  }
 
   async requestPublishPost(
     userId: number,
@@ -264,7 +298,10 @@ export class AgentToolApprovalService {
       const answer = result.url
         ? `文章已同步到 ${result.platform}。${result.url}`
         : `文章已同步到 ${result.platform}，平台文章 ID：${result.externalId}。`;
-      await this.turns.finishTurn(userId, conversationId, runVersion, answer);
+      await this.finishOrContinueApprovedTurn({
+        userId, conversationId, runVersion, toolName: "publish_post",
+        invocationId: decision.approval.invocationId, result: publicationResult, defaultAnswer: answer,
+      });
     } else {
       const finalMessage = outcomeUnknown
         ? "发布请求结果暂时无法确认，系统没有自动重试，避免重复发文。请先检查目标平台，再决定是否重新发起。"
@@ -376,9 +413,16 @@ export class AgentToolApprovalService {
       }
     }
     if (result) {
-      await this.repository.completeInvocation(userId, conversationId, runVersion, approval.invocationId, result.data,
-        approval.toolName === "send_email" && result.data.deliveryStatus === "UNKNOWN" ? "UNKNOWN" : "SUCCEEDED");
-      await this.turns.finishTurn(userId, conversationId, runVersion, result.answer);
+      const outcome = approval.toolName === "send_email" && result.data.deliveryStatus === "UNKNOWN" ? "UNKNOWN" : "SUCCEEDED";
+      await this.repository.completeInvocation(userId, conversationId, runVersion, approval.invocationId, result.data, outcome);
+      if (outcome === "SUCCEEDED") {
+        await this.finishOrContinueApprovedTurn({
+          userId, conversationId, runVersion, toolName: approval.toolName,
+          invocationId: approval.invocationId, result: result.data, defaultAnswer: result.answer,
+        });
+      } else {
+        await this.turns.finishTurn(userId, conversationId, runVersion, result.answer);
+      }
     } else {
       const unknown = !(failure instanceof AgentContentToolsError) || failure.status >= 500;
       const message = unknown
@@ -439,7 +483,10 @@ export class AgentToolApprovalService {
     let output = JSON.stringify(result ?? null);
     if (output.length > 8_000) output = `${output.slice(0, 8_000)}…（结果已截断）`;
     const answer = `第三方 MCP 工具已执行。以下内容是远端返回的数据：\n${output}`;
-    await this.turns.finishTurn(userId, conversationId, runVersion, answer);
+    await this.finishOrContinueApprovedTurn({
+      userId, conversationId, runVersion, toolName: approval.toolName,
+      invocationId: approval.invocationId, result, defaultAnswer: answer,
+    });
     return this.latestApproval(userId, conversationId, approvalId, approval);
   }
 

@@ -135,3 +135,27 @@ test('recent tool context is conversation scoped, ordered and bounded', async ()
     assert.deepEqual(results.map(result => result.id), Array.from({ length: 40 }, (_, index) => index + 6));
   } finally { sql.close(); }
 });
+
+
+test('abandoned general/PPT running turns auto-recover after 3m inactivity while fencing active image tasks', async () => {
+  const { sql, repository } = database();
+  try {
+    const fourMinAgo = new Date(Date.now() - 4 * 60_000).toISOString();
+    sql.prepare('UPDATE agent_conversation SET run_started_at = ?, updated_at = ? WHERE id = 7').run(fourMinAgo, fourMinAgo);
+    sql.prepare('INSERT INTO agent_event (conversation_id,run_version,event_type,data_content,created_at) VALUES (7,3,?,?,?)')
+      .run('tool_result', JSON.stringify({ tool: 'report_presentation_progress', result: { message: '6 slides' } }), fourMinAgo);
+
+    const recovered = await repository.findOwnedConversation(42, 7);
+    assert.equal(recovered.status, 'failed');
+    assert.equal(recovered.errorMessage, '智能体执行超时或连接中断，请重试。');
+    const lastEvent = sql.prepare('SELECT event_type, data_content FROM agent_event WHERE conversation_id = 7 ORDER BY id DESC LIMIT 1').get();
+    assert.equal(lastEvent.event_type, 'error');
+    assert.equal(JSON.parse(lastEvent.data_content), '智能体执行超时或连接中断，请重试。');
+
+    sql.exec("INSERT INTO agent_conversation (id,user_id,title,status,run_version,run_started_at,updated_at) VALUES (9,42,'img','running',1,'" + fourMinAgo + "','" + fourMinAgo + "')");
+    sql.prepare('INSERT INTO agent_event (conversation_id,run_version,event_type,data_content,created_at) VALUES (9,1,?,?,?)')
+      .run('tool_start', JSON.stringify({ tool: 'image_generate' }), fourMinAgo);
+    const activeImage = await repository.findOwnedConversation(42, 9);
+    assert.equal(activeImage.status, 'running');
+  } finally { sql.close(); }
+});

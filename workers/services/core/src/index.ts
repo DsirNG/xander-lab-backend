@@ -30,6 +30,7 @@ import {
 import { handleBlogAgentModelRequest } from "./controllers/blog-agent-model-controller.js";
 import { handleAgentRecitationRequest } from "./controllers/agent-recitation-controller.js";
 import { handleInternalPaymentRequest } from "./controllers/internal-payment-controller.js";
+import { handleInternalWechatMiniappRequest } from "./controllers/internal-wechat-miniapp-controller.js";
 import { handleProfileOverviewRequest } from "./controllers/profile-overview-controller.js";
 import { handleUserAdminRequest } from "./controllers/user-admin-controller.js";
 import { handleQrLoginRequest } from "./controllers/qr-login-controller.js";
@@ -337,6 +338,8 @@ async function handleCoreRequest(
       entitlements: paymentEntitlements,
     });
     if (internalPayment) return internalPayment;
+    const internalWechatMiniapp = await handleInternalWechatMiniappRequest(request, wechatLoginQr);
+    if (internalWechatMiniapp) return internalWechatMiniapp;
     const qrLogin = await handleQrLoginRequest(request, {
       service: qrLoginService,
       qrImages: wechatLoginQr,

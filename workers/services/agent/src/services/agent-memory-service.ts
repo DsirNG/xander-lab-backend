@@ -2,9 +2,12 @@ import type { AgentMemoryRepository, AgentMemoryRow } from "../interfaces/agent-
 
 const MAX_MEMORIES = 200;
 const RECALL_LIMIT = 8;
+const CONTEXT_LIMIT = 12;
 const MAX_CONTENT_LENGTH = 2000;
 const MAX_KEY_LENGTH = 120;
-const KINDS = new Set(["PROFILE", "PREFERENCE", "FACT", "PROJECT"]);
+const MAX_TAGS_LENGTH = 300;
+const KINDS = new Set(["PROFILE", "PREFERENCE", "FACT", "PROJECT", "LESSON"]);
+const RESIDENT_KINDS = new Set(["PROFILE", "PREFERENCE", "LESSON"]);
 
 export class AgentMemoryError extends Error {
   constructor(message: string) {
@@ -36,11 +39,16 @@ function normalizeTerms(query: string): string[] {
 }
 
 function relevance(row: AgentMemoryRow, terms: string[]): number {
-  if (terms.length === 0) return row.kind === "PROFILE" || row.kind === "PREFERENCE" ? 1 : 0;
-  const haystack = `${row.memoryKey} ${row.content}`.toLowerCase();
+  const resident = RESIDENT_KINDS.has(row.kind);
+  if (terms.length === 0) return row.kind === "LESSON" ? 2 : resident ? 1 : 0;
+  const tagText = (row.tags ?? "").toLowerCase();
+  const haystack = `${row.memoryKey} ${tagText} ${row.content}`.toLowerCase();
   let score = 0;
-  for (const term of terms) if (haystack.includes(term)) score += term.length;
-  if (row.kind === "PROFILE" || row.kind === "PREFERENCE") score += 1;
+  for (const term of terms) {
+    if (tagText && tagText.includes(term)) score += term.length * 2;
+    else if (haystack.includes(term)) score += term.length;
+  }
+  if (resident) score += score > 0 && row.kind === "LESSON" ? 2 : 1;
   return score;
 }
 
@@ -58,15 +66,28 @@ export class AgentMemoryService {
     return this.remember(userId, "assistant-portrait", "PROFILE", `assetId: ${assetId}`, conversationId);
   }
 
-  async remember(userId: number, memoryKey: string, kind: string, content: string, conversationId: number) {
+  async remember(
+    userId: number,
+    memoryKey: string,
+    kind: string,
+    content: string,
+    conversationId: number | null,
+    tags = "",
+  ) {
     const key = this.normalizeKey(memoryKey);
     const body = content.trim();
     if (!key) throw new AgentMemoryError("记忆需要 memoryKey");
     if (!body) throw new AgentMemoryError("记忆需要 content");
     if (body.length > MAX_CONTENT_LENGTH) throw new AgentMemoryError(`单条记忆不能超过 ${MAX_CONTENT_LENGTH} 个字符`);
     const normalizedKind = KINDS.has(kind.trim().toUpperCase()) ? kind.trim().toUpperCase() : "FACT";
+    const normalizedTags = tags.trim().replace(/\s+/g, " ").slice(0, MAX_TAGS_LENGTH);
     const row = await this.repository.upsert({
-      userId, memoryKey: key, kind: normalizedKind, content: body, sourceConversationId: conversationId,
+      userId,
+      memoryKey: key,
+      kind: normalizedKind,
+      content: body,
+      ...(normalizedTags ? { tags: normalizedTags } : {}),
+      sourceConversationId: conversationId,
     });
     if (!row) throw new AgentMemoryError("长期记忆保存失败");
     return row;
@@ -81,7 +102,8 @@ export class AgentMemoryService {
   async recall(userId: number, query: string, limit = RECALL_LIMIT): Promise<AgentMemoryRow[]> {
     const all = await this.repository.list(userId, MAX_MEMORIES);
     if (all.length === 0) return [];
-    const size = Math.max(1, Math.min(RECALL_LIMIT, Number.isSafeInteger(limit) ? limit : RECALL_LIMIT));
+    const maxCap = Math.max(RECALL_LIMIT, CONTEXT_LIMIT);
+    const size = Math.max(1, Math.min(maxCap, Number.isSafeInteger(limit) ? limit : RECALL_LIMIT));
     const terms = normalizeTerms(query);
     const ranked = all.map((row) => ({ row, score: relevance(row, terms) }))
       .filter((entry) => terms.length === 0 || entry.score > 0)
@@ -112,10 +134,22 @@ export class AgentMemoryService {
     return ids;
   }
 
+  async listSummary(userId: number, limit = 30): Promise<AgentMemoryRow[]> {
+    return this.repository.list(userId, limit);
+  }
+
   async context(userId: number, query: string): Promise<string> {
-    const memories = await this.recall(userId, query);
+    const memories = await this.recall(userId, query, CONTEXT_LIMIT);
     if (memories.length === 0) return "";
-    return memories.map((memory) => `- [${memory.kind} ${memory.memoryKey}] ${memory.content}`).join("\n");
+    let budget = 6_000;
+    const lines: string[] = [];
+    for (const memory of memories) {
+      const line = `- [${memory.kind} ${memory.memoryKey}] ${limitedText(memory.content, 600)}`;
+      if (budget - line.length < 0) break;
+      budget -= line.length;
+      lines.push(line);
+    }
+    return lines.join("\n");
   }
 
   async executeRemember(userId: number, conversationId: number, args: unknown) {
@@ -133,7 +167,8 @@ export class AgentMemoryService {
     if (action !== "upsert") throw new AgentMemoryError("记忆操作格式不正确");
     const kind = typeof input.kind === "string" ? input.kind : "FACT";
     const content = typeof input.content === "string" ? input.content : "";
-    const saved = await this.remember(userId, memoryKey, kind, content, conversationId);
+    const tags = typeof input.tags === "string" ? input.tags : "";
+    const saved = await this.remember(userId, memoryKey, kind, content, conversationId, tags);
     return {
       data: { ok: true, action: "upsert", memoryKey: saved.memoryKey, kind: saved.kind },
       answer: `已记住「${saved.memoryKey}」。我会在后续对话中参考。`,

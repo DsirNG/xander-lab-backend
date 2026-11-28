@@ -41,8 +41,16 @@ export class WechatLoginQrMapper implements WechatLoginQrRepository {
   async createPaymentQr(ticket: string): Promise<string | null> {
     return this.createQr(ticket, "pages/scan-payment/index");
   }
+  async createTrialEntryQr(page = "pages/main/index"): Promise<string | null> {
+    return this.createQr("entry=trial", page, false, { envVersion: "trial", width: 320 });
+  }
 
-  private async createQr(ticket: string, page: string, refreshToken = false): Promise<string | null> {
+  private async createQr(
+    ticket: string,
+    page: string,
+    refreshToken = false,
+    overrides?: { envVersion?: "develop" | "trial" | "release"; width?: number },
+  ): Promise<string | null> {
     const context: QrLogContext = {
       traceId: this.traceId && /^[A-Za-z0-9_-]{1,128}$/.test(this.traceId) ? this.traceId : crypto.randomUUID(),
       page: /^[A-Za-z0-9_/-]{1,128}$/.test(page) ? page : "invalid_page",
@@ -58,7 +66,7 @@ export class WechatLoginQrMapper implements WechatLoginQrRepository {
         logQrFailure(context, stage, credential.reason ?? credential.kind);
         return null;
       }
-      context.envVersion = credential.envVersion ?? "trial";
+      context.envVersion = overrides?.envVersion ?? credential.envVersion ?? "trial";
       const accessToken = await this.getAccessToken(credential.appId, credential.appSecret, context, refreshToken);
       if (!accessToken) return null;
       stage = "qr_request";
@@ -67,7 +75,13 @@ export class WechatLoginQrMapper implements WechatLoginQrRepository {
       const response = await fetch(endpoint, {
         method: "POST",
         headers: { "content-type": "application/json", accept: "image/png,image/jpeg,application/json" },
-        body: JSON.stringify({ scene: ticket, page, check_path: false, env_version: context.envVersion }),
+        body: JSON.stringify({
+          scene: ticket,
+          page,
+          check_path: false,
+          env_version: context.envVersion,
+          ...(overrides?.width ? { width: overrides.width } : {}),
+        }),
         signal: AbortSignal.timeout(10_000),
       });
       stage = "qr_response";
@@ -77,7 +91,7 @@ export class WechatLoginQrMapper implements WechatLoginQrRepository {
         const details = await wechatFailureDetails(response);
         if (!refreshToken && [40001, 40014, 42001].includes(details.wechatCode ?? 0)) {
           console.warn(JSON.stringify({ event: "wechat_qr_token_refresh", ...context, stage, ...details }));
-          return this.createQr(ticket, page, true);
+          return this.createQr(ticket, page, true, overrides);
         }
         logQrFailure(context, stage, details.wechatCode !== undefined ? "wechat_rejected" : "http_or_response_error", details);
         return null;
@@ -91,7 +105,7 @@ export class WechatLoginQrMapper implements WechatLoginQrRepository {
         const wechatCode = parseWechatCode(image);
         if (!refreshToken && [40001, 40014, 42001].includes(wechatCode ?? 0)) {
           console.warn(JSON.stringify({ event: "wechat_qr_token_refresh", ...context, stage, status: response.status, wechatCode }));
-          return this.createQr(ticket, page, true);
+          return this.createQr(ticket, page, true, overrides);
         }
         logQrFailure(context, stage, wechatCode !== undefined ? "wechat_rejected" : "invalid_image_signature",
           { status: response.status, wechatCode });

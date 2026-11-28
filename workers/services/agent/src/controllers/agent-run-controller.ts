@@ -242,16 +242,17 @@ export async function handleAgentRunRequest(
     };
     const content = turnRequest.content || "请分析我上传的附件。";
     const runVersion = await service.claimTurn(userId, conversationId, content, turnRequest.attachments);
+    const scheduleBackground = context ? (task: Promise<unknown>) => context.waitUntil(task) : undefined;
     if (action === "messages/stream") {
       return streamResponse(async (sink) => service.executeTurn(
-        userId, conversationId, runVersion, sink, turnRequest.deepThinking, undefined, language,
+        userId, conversationId, runVersion, sink, turnRequest.deepThinking, undefined, language, scheduleBackground,
       ), context, runVersion);
     }
 
     let failure: string | null = null;
     const result = await service.executeTurn(userId, conversationId, runVersion, (_id, eventType, data) => {
       if (eventType === "error" && typeof data === "string") failure = data;
-    }, turnRequest.deepThinking, undefined, language);
+    }, turnRequest.deepThinking, undefined, language, scheduleBackground);
     return result.ok ? success(runVersion) : apiError(503, failure || "智能体执行失败，请稍后重试");
   } catch (error) {
     if (error instanceof ResponseError) return apiError(error.status, error.message);

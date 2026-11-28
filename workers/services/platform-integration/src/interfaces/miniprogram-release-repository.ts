@@ -63,6 +63,7 @@ export interface CompleteMiniprogramReleaseJobInput {
 export interface MiniprogramReleaseRepository {
   findSettings(): Promise<MiniprogramReleaseSettingsRow | null>;
   saveSettings(row: MiniprogramReleaseSettingsRow): Promise<void>;
+  saveGeneratedExperienceQrcodeIfEmpty(qrcodeDataUrl: string, updatedAt: string): Promise<void>;
   createJob(input: CreateMiniprogramReleaseJobInput): Promise<void>;
   markDispatchFailed(id: string, summary: string, completedAt: string): Promise<void>;
   findJob(id: string): Promise<MiniprogramReleaseJobRow | null>;
@@ -75,6 +76,10 @@ export interface MiniprogramReleaseRepository {
     githubRunUrl: string | null,
   ): Promise<MiniprogramReleaseJobRow | null>;
   completeJob(input: CompleteMiniprogramReleaseJobInput): Promise<boolean>;
+}
+
+export interface TrialQrcodeGenerator {
+  generateTrialQrcode(page?: string): Promise<string>;
 }
 
 export interface GitHubWorkflowDispatchRequest {

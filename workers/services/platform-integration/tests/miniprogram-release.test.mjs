@@ -4,7 +4,10 @@ import { testD1 } from "../../../scripts/test-d1.mjs";
 import { D1MiniprogramReleaseMapper } from "../.test-build/mappers/d1-miniprogram-release-mapper.js";
 import { MiniprogramReleaseService } from "../.test-build/services/miniprogram-release-service.js";
 import { handleMiniprogramReleaseRequest } from "../.test-build/controllers/miniprogram-release-controller.js";
-import { GitHubDispatchError } from "../.test-build/mappers/github-actions-dispatch-mapper.js";
+import {
+  GitHubDispatchError,
+  HttpGitHubWorkflowDispatcher,
+} from "../.test-build/mappers/github-actions-dispatch-mapper.js";
 
 const encryptionKey = btoa(String.fromCharCode(...new Uint8Array(32).fill(7)));
 const samplePrivateKey = "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEAtestkey\n-----END RSA PRIVATE KEY-----";
@@ -178,6 +181,123 @@ test("controller enforces admin role on management endpoints and marks job faile
     const jobs = await service.listJobs(1, 10);
     assert.equal(jobs.total, 1);
     assert.equal(jobs.records[0].status, "FAILED");
+  } finally {
+    db.close();
+  }
+});
+
+test("HttpGitHubWorkflowDispatcher uses Cloudflare Workers compatible redirect:manual and rejects redirects", async () => {
+  const originalFetch = globalThis.fetch;
+  const calls = [];
+  let nextStatus = 204;
+  globalThis.fetch = async (url, init = {}) => {
+    // Cloudflare Workers workerd throws TypeError if redirect is neither "follow" nor "manual".
+    if (init.redirect !== undefined && init.redirect !== "follow" && init.redirect !== "manual") {
+      throw new TypeError(`Invalid redirect value: ${init.redirect}`);
+    }
+    calls.push({ url, init });
+    return new Response(null, { status: nextStatus });
+  };
+  try {
+    const dispatcher = new HttpGitHubWorkflowDispatcher();
+    const request = {
+      repo: "DsirNG/xander-lab-miniprogram",
+      workflow: "miniprogram-release.yml",
+      ref: "master",
+      token: "github_pat_test",
+      inputs: { job_id: "job-1" },
+    };
+
+    await dispatcher.dispatch(request);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].init.redirect, "manual");
+
+    nextStatus = 302;
+    await assert.rejects(
+      () => dispatcher.dispatch(request),
+      (err) => err instanceof GitHubDispatchError && err.status === 502,
+    );
+
+    nextStatus = 403;
+    await assert.rejects(
+      () => dispatcher.dispatch(request),
+      (err) => err instanceof GitHubDispatchError && err.status === 400,
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("saveSettings can auto-generate trial QR code and completeJob backfills trial QR on upload success", async () => {
+  const db = testD1(new URL("../migrations/", import.meta.url));
+  let generatedCount = 0;
+  const generatedQr = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+  const dispatches = [];
+  try {
+    const repository = new D1MiniprogramReleaseMapper(db.binding);
+    const service = new MiniprogramReleaseService(
+      repository,
+      {
+        async dispatch(req) {
+          dispatches.push(req);
+        },
+      },
+      { PLATFORM_CREDENTIAL_ENCRYPTION_KEY: encryptionKey },
+      {
+        async generateTrialQrcode(page) {
+          generatedCount += 1;
+          assert.equal(page, "pages/main/index");
+          return generatedQr;
+        },
+      },
+    );
+
+    // Save without experienceQrcodeDataUrl first
+    const saved = await service.saveSettings(
+      {
+        appid: "wx63b2e6732ff75cc8",
+        githubRepo: "DsirNG/xander-lab-miniprogram",
+        githubWorkflow: "miniprogram-release.yml",
+        defaultBranch: "master",
+        defaultRobot: 1,
+        callbackBaseUrl: "https://api.dinqor.com",
+        privateKey: samplePrivateKey,
+        githubToken: "github_pat_secret_123456",
+      },
+      1,
+    );
+    assert.equal(saved.experienceQrcodeDataUrl, "");
+
+    // Upload job completion automatically populates experienceQrcodeDataUrl when empty
+    const uploadJob = await service.triggerJob(
+      { action: "upload", version: "1.0.1", robot: 1 },
+      1,
+    );
+    const claimToken = dispatches[0].inputs.claim_token;
+    await service.claimJob(uploadJob.id, claimToken, {});
+    await service.completeJob(uploadJob.id, claimToken, {
+      status: "SUCCEEDED",
+      summary: "已上传体验版",
+    });
+    assert.equal(generatedCount, 1);
+    const afterUpload = await service.getSettings();
+    assert.equal(afterUpload.experienceQrcodeDataUrl, generatedQr);
+
+    // Explicit one-click generateExperienceQrcode refreshes and saves trial QR
+    const refreshed = await service.saveSettings(
+      {
+        appid: "wx63b2e6732ff75cc8",
+        githubRepo: "DsirNG/xander-lab-miniprogram",
+        githubWorkflow: "miniprogram-release.yml",
+        defaultBranch: "master",
+        defaultRobot: 1,
+        callbackBaseUrl: "https://api.dinqor.com",
+        generateExperienceQrcode: true,
+      },
+      1,
+    );
+    assert.equal(generatedCount, 2);
+    assert.equal(refreshed.experienceQrcodeDataUrl, generatedQr);
   } finally {
     db.close();
   }

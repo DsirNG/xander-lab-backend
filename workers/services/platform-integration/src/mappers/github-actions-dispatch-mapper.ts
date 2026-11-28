@@ -32,7 +32,8 @@ export class HttpGitHubWorkflowDispatcher implements GitHubWorkflowDispatcher {
           ref: request.ref,
           inputs: request.inputs,
         }),
-        redirect: "error",
+        // Cloudflare Workers fetch supports "follow" or "manual" only ("error" throws TypeError).
+        redirect: "manual",
         signal: controller.signal,
       });
     } catch {
@@ -41,6 +42,9 @@ export class HttpGitHubWorkflowDispatcher implements GitHubWorkflowDispatcher {
       clearTimeout(timer);
     }
     await response.body?.cancel();
+    if (response.status >= 300 && response.status < 400) {
+      throw new GitHubDispatchError(502, "GitHub Actions 触发地址发生重定向，已拒绝转发凭据");
+    }
     if (response.status === 204 || response.ok) return;
     if (response.status === 401 || response.status === 403) {
       throw new GitHubDispatchError(400, "GitHub Token 无效或缺少 Actions 触发权限");

@@ -52,20 +52,35 @@ export class D1AgentRunMapper implements AgentTurnRepository {
 
   async recentMessages(conversationId: number): Promise<AgentRunMessage[]> {
     const result = await this.db.prepare(`
-      SELECT id, role, content, attachmentsJson FROM (
-        SELECT id, role, content, attachments_json AS attachmentsJson FROM agent_message
+      SELECT id, role, kind, content, attachmentsJson FROM (
+        SELECT id, role, kind, content, attachments_json AS attachmentsJson FROM agent_message
         WHERE conversation_id = ? AND role IN ('user', 'assistant')
+          AND kind IN ('message', 'answer', 'compaction')
+          AND id >= COALESCE((
+            SELECT MAX(id) FROM agent_message WHERE conversation_id = ? AND kind = 'compaction'
+          ), 0)
         ORDER BY id DESC LIMIT 40
       ) ORDER BY id ASC
-    `).bind(conversationId).all<AgentRunMessage>();
-    return result.results;
+    `).bind(conversationId, conversationId).all<AgentRunMessage>();
+    return result.results.map((row) => row.kind === "compaction"
+      ? { ...row, content: `[早期对话摘要]\n${row.content}` }
+      : row);
   }
 
   async recentToolResults(conversationId: number): Promise<unknown[]> {
     const rows = await this.db.prepare(`SELECT data_content AS content FROM agent_event WHERE conversation_id = ? AND event_type = 'tool_result' ORDER BY id DESC LIMIT 40`).bind(conversationId).all<{ content: string }>();
-    return rows.results.reverse().flatMap(row => {
-      try { return [JSON.parse(row.content) as unknown]; } catch { return []; }
-    });
+    const bounded: unknown[] = [];
+    let chars = 0;
+    for (const row of rows.results) {
+      if (chars + row.content.length > 55_000) break;
+      try {
+        bounded.push(JSON.parse(row.content) as unknown);
+        chars += row.content.length;
+      } catch {
+        // Skip malformed legacy event payloads.
+      }
+    }
+    return bounded.reverse();
   }
 
   async appendEvent(
@@ -92,6 +107,9 @@ export class D1AgentRunMapper implements AgentTurnRepository {
     kind: AgentSpecialMessageKind,
     content: unknown,
   ): Promise<void> {
+    const serialized = typeof content === "string" && (kind === "thought" || kind === "reflection" || kind === "compaction")
+      ? content
+      : JSON.stringify(content);
     const row = await this.db.prepare(`
       INSERT INTO agent_message (conversation_id, run_version, role, kind, content)
       SELECT ?, ?, 'assistant', ?, ?
@@ -100,7 +118,7 @@ export class D1AgentRunMapper implements AgentTurnRepository {
         WHERE id = ? AND user_id = ? AND run_version = ? AND status = 'running' AND cancel_requested = 0
       )
       RETURNING id
-    `).bind(conversationId, runVersion, kind, JSON.stringify(content), conversationId, userId, runVersion)
+    `).bind(conversationId, runVersion, kind, serialized, conversationId, userId, runVersion)
       .first<{ id: number }>();
     if (!row) throw new Error("本轮对话已结束或被替代");
   }
