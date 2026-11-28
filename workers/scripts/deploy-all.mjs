@@ -1,0 +1,501 @@
+import { createHmac, randomBytes } from "node:crypto";
+import { spawn } from "node:child_process";
+import { access, readFile, unlink, writeFile } from "node:fs/promises";
+import { basename, resolve } from "node:path";
+
+const workspace = resolve(import.meta.dirname, "..");
+const envFilePath = resolve(workspace, ".deploy.env");
+
+const DEPLOY_PLAN = [
+  {
+    name: "core",
+    workerName: "dinqor-core",
+    remoteDatabaseName: "dinqor-core",
+    hasD1: true,
+    secrets: ["JWT_SECRET", "MASTER_ENCRYPTION_KEY", "CLUSTER_INTERNAL_SECRET", "AUTH_PASSWORD_PEPPER", "INTERNAL_SERVICE_TOKEN"],
+  },
+  {
+    name: "platform-integration",
+    workerName: "dinqor-platform-integration",
+    remoteDatabaseName: "dinqor-platform-integration",
+    hasD1: true,
+    secrets: ["MASTER_ENCRYPTION_KEY", "CLUSTER_INTERNAL_SECRET", "INTERNAL_SERVICE_TOKEN"],
+  },
+  {
+    name: "content-automation",
+    workerName: "dinqor-content-automation",
+    remoteDatabaseName: "dinqor-content-automation",
+    hasD1: true,
+    secrets: ["MASTER_ENCRYPTION_KEY", "CLUSTER_INTERNAL_SECRET", "INTERNAL_SERVICE_TOKEN"],
+  },
+  {
+    name: "agent",
+    workerName: "dinqor-agent",
+    remoteDatabaseName: "dinqor-agent",
+    hasD1: true,
+    secrets: ["JWT_SECRET", "MASTER_ENCRYPTION_KEY", "CLUSTER_INTERNAL_SECRET", "INTERNAL_SERVICE_TOKEN"],
+  },
+  {
+    name: "payment",
+    workerName: "dinqor-payment",
+    remoteDatabaseName: "dinqor-payment",
+    hasD1: true,
+    secrets: ["MASTER_ENCRYPTION_KEY", "CLUSTER_INTERNAL_SECRET", "INTERNAL_SERVICE_TOKEN"],
+  },
+  {
+    name: "bloghtml-preview",
+    workerName: "dinqor-bloghtml-preview",
+    remoteDatabaseName: "dinqor-bloghtml-preview",
+    hasD1: true,
+    secrets: ["MASTER_ENCRYPTION_KEY", "CLUSTER_INTERNAL_SECRET", "INTERNAL_SERVICE_TOKEN"],
+  },
+  {
+    name: "gateway",
+    workerName: "dinqor-gateway",
+    remoteDatabaseName: null,
+    hasD1: false,
+    secrets: ["JWT_SECRET", "CLUSTER_INTERNAL_SECRET"],
+  },
+];
+
+function parseEnvFile(content) {
+  const result = {};
+  for (const rawLine of content.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith("#")) continue;
+    const eq = line.indexOf("=");
+    if (eq <= 0) continue;
+    const key = line.slice(0, eq).trim();
+    let value = line.slice(eq + 1).trim();
+    if (
+      (value.startsWith('"') && value.endsWith('"')) ||
+      (value.startsWith("'") && value.endsWith("'"))
+    ) {
+      value = value.slice(1, -1);
+    }
+    result[key] = value;
+  }
+  return result;
+}
+
+function parseJsonc(source) {
+  let json = "";
+  let inString = false;
+  let escaped = false;
+  let lineComment = false;
+  let blockComment = false;
+  for (let i = 0; i < source.length; i += 1) {
+    const ch = source[i];
+    const next = source[i + 1];
+    if (lineComment) {
+      if (ch === "\n" || ch === "\r") {
+        lineComment = false;
+        json += ch;
+      }
+      continue;
+    }
+    if (blockComment) {
+      if (ch === "*" && next === "/") {
+        blockComment = false;
+        i += 1;
+      } else if (ch === "\n" || ch === "\r") {
+        json += ch;
+      }
+      continue;
+    }
+    if (inString) {
+      json += ch;
+      if (escaped) escaped = false;
+      else if (ch === "\\") escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      json += ch;
+      continue;
+    }
+    if (ch === "/" && next === "/") {
+      lineComment = true;
+      i += 1;
+      continue;
+    }
+    if (ch === "/" && next === "*") {
+      blockComment = true;
+      i += 1;
+      continue;
+    }
+    if (ch === ",") {
+      let k = i + 1;
+      while (/\s/.test(source[k] ?? "")) k += 1;
+      if (source[k] === "}" || source[k] === "]") continue;
+    }
+    json += ch;
+  }
+  return JSON.parse(json);
+}
+
+function deriveStaticServiceToken(clusterSecret, serviceName) {
+  return createHmac("sha256", clusterSecret)
+    .update(`dinqor-static-service-token:${serviceName}:v1`)
+    .digest("hex");
+}
+
+function runCommand(command, args, { cwd = workspace, stdinText, captureStdout = false, extraEnv = {} } = {}) {
+  return new Promise((resolvePromise, rejectPromise) => {
+    const stdoutChunks = [];
+    const child = spawn(command, args, {
+      cwd,
+      env: { ...process.env, ...extraEnv, CI: "1" },
+      stdio: [
+        stdinText !== undefined ? "pipe" : "ignore",
+        captureStdout ? "pipe" : "inherit",
+        "inherit",
+      ],
+      shell: process.platform === "win32" && !command.endsWith(".exe"),
+    });
+    child.once("error", rejectPromise);
+    if (captureStdout && child.stdout) {
+      child.stdout.on("data", (chunk) => stdoutChunks.push(chunk));
+    }
+    if (stdinText !== undefined && child.stdin) {
+      child.stdin.write(stdinText);
+      child.stdin.end();
+    }
+    child.once("exit", (code) => {
+      if (code === 0) {
+        resolvePromise(captureStdout ? Buffer.concat(stdoutChunks).toString("utf8") : "");
+      } else {
+        rejectPromise(new Error(`Command failed (${code ?? "unknown"}): ${command} ${args.join(" ")}`));
+      }
+    });
+  });
+}
+
+function wranglerInvocation() {
+  if (process.env.npm_execpath) {
+    return { cmd: process.execPath, prefix: [process.env.npm_execpath, "exec", "wrangler"] };
+  }
+  return { cmd: "pnpm", prefix: ["exec", "wrangler"] };
+}
+
+async function ensureDeployEnvFile() {
+  try {
+    await access(envFilePath);
+    return parseEnvFile(await readFile(envFilePath, "utf8"));
+  } catch {
+    const generated = {
+      MASTER_ENCRYPTION_KEY: randomBytes(32).toString("base64"),
+      CLUSTER_INTERNAL_SECRET: randomBytes(32).toString("base64url"),
+      JWT_SECRET: randomBytes(32).toString("base64url"),
+      AUTH_PASSWORD_PEPPER: randomBytes(32).toString("base64url"),
+    };
+    const content = [
+      "# Generated by `deploy-all.mjs` — git-ignored! Keep out of source control.",
+      "# Note: Existing secrets already present on live Cloudflare Workers (such as JWT_SECRET",
+      "# or AUTH_PASSWORD_PEPPER) are preserved automatically unless --force-secrets is passed.",
+      `MASTER_ENCRYPTION_KEY=${generated.MASTER_ENCRYPTION_KEY}`,
+      `CLUSTER_INTERNAL_SECRET=${generated.CLUSTER_INTERNAL_SECRET}`,
+      `JWT_SECRET=${generated.JWT_SECRET}`,
+      `AUTH_PASSWORD_PEPPER=${generated.AUTH_PASSWORD_PEPPER}`,
+      "",
+    ].join("\n");
+    await writeFile(envFilePath, content, { encoding: "utf8", flag: "wx" });
+    console.log(`Created git-ignored bootstrap file: ${envFilePath}`);
+    return generated;
+  }
+}
+
+function validateClusterKeys(envMap) {
+  const errors = [];
+  try {
+    const master = Buffer.from(envMap.MASTER_ENCRYPTION_KEY ?? "", "base64");
+    if (master.byteLength !== 32) {
+      errors.push("MASTER_ENCRYPTION_KEY must be a Base64-encoded 32-byte key.");
+    }
+  } catch {
+    errors.push("MASTER_ENCRYPTION_KEY is not valid Base64.");
+  }
+  if (
+    !envMap.CLUSTER_INTERNAL_SECRET ||
+    Buffer.byteLength(envMap.CLUSTER_INTERNAL_SECRET, "utf8") < 32
+  ) {
+    errors.push("CLUSTER_INTERNAL_SECRET must be at least 32 UTF-8 bytes.");
+  }
+  return errors;
+}
+
+async function resolveBackendAccountEnv(envMap) {
+  if (envMap.CLOUDFLARE_ACCOUNT_ID) {
+    return { CLOUDFLARE_ACCOUNT_ID: envMap.CLOUDFLARE_ACCOUNT_ID };
+  }
+  const targetAccountName = envMap.CF_WORKERS_ACCOUNT_NAME || "dinqor";
+  const { cmd, prefix } = wranglerInvocation();
+  try {
+    const out = await runCommand(cmd, [...prefix, "whoami"], { captureStdout: true });
+    for (const line of out.split(/\r?\n/)) {
+      const match = line.match(/│\s*([^│]+?)\s*│\s*([a-f0-9]{32})\s*│/i);
+      if (match && match[1].trim() === targetAccountName) {
+        return { CLOUDFLARE_ACCOUNT_ID: match[2].trim() };
+      }
+    }
+  } catch {
+    // Fall back to default single-account Wrangler session.
+  }
+  return {};
+}
+
+async function fetchRemoteD1Map(cfExtraEnv) {
+  const { cmd, prefix } = wranglerInvocation();
+  const stdout = await runCommand(cmd, [...prefix, "d1", "list", "--json"], {
+    captureStdout: true,
+    extraEnv: cfExtraEnv,
+  });
+  const list = JSON.parse(stdout);
+  const map = new Map();
+  for (const entry of list) {
+    if (entry && typeof entry.name === "string" && typeof entry.uuid === "string") {
+      map.set(entry.name, entry.uuid);
+    }
+  }
+  return map;
+}
+
+async function fetchExistingWorkerSecrets(workerName, cfExtraEnv) {
+  const { cmd, prefix } = wranglerInvocation();
+  try {
+    const stdout = await runCommand(
+      cmd,
+      [...prefix, "secret", "list", "--name", workerName, "--format", "json"],
+      { captureStdout: true, extraEnv: cfExtraEnv },
+    );
+    const list = JSON.parse(stdout);
+    return new Set(
+      Array.isArray(list)
+        ? list.map((item) => String(item.name ?? "")).filter(Boolean)
+        : [],
+    );
+  } catch {
+    return new Set();
+  }
+}
+
+async function writeEphemeralDeployConfig(step, baseConfig, remoteD1Id, tempFiles) {
+  const serviceDir = resolve(workspace, `services/${step.name}`);
+  const deployConfig = structuredClone(baseConfig);
+
+  // Preserve all live Cloudflare Dashboard vars without overwriting production overrides.
+  deployConfig.keep_vars = true;
+  delete deployConfig.vars;
+  // Secret validation is handled explicitly by `deploy-all.mjs` before deploy.
+  delete deployConfig.secrets;
+
+  if (step.hasD1 && step.remoteDatabaseName && remoteD1Id) {
+    deployConfig.d1_databases = [
+      {
+        binding: "DB",
+        database_name: step.remoteDatabaseName,
+        database_id: remoteD1Id,
+        migrations_dir: "migrations",
+      },
+    ];
+  }
+
+  const tempPath = resolve(
+    serviceDir,
+    `.wrangler.deploy-${randomBytes(8).toString("hex")}.jsonc`,
+  );
+  await writeFile(tempPath, `${JSON.stringify(deployConfig, null, 2)}\n`, {
+    encoding: "utf8",
+    flag: "wx",
+  });
+  tempFiles.push(tempPath);
+  return tempPath;
+}
+
+async function main() {
+  const args = new Set(process.argv.slice(2));
+  if (args.has("--init")) {
+    await ensureDeployEnvFile();
+    return;
+  }
+
+  const dryRun = args.has("--dry-run");
+  const skipMigrations = args.has("--skip-migrations");
+  const skipSecrets = args.has("--skip-secrets");
+  const forceSecrets = args.has("--force-secrets");
+  const offlineCheck = args.has("--offline");
+
+  let fileEnv = {};
+  if (dryRun) {
+    try {
+      fileEnv = parseEnvFile(await readFile(envFilePath, "utf8"));
+    } catch {
+      fileEnv = {
+        MASTER_ENCRYPTION_KEY: Buffer.alloc(32, 7).toString("base64"),
+        CLUSTER_INTERNAL_SECRET: "dry-run-placeholder-cluster-secret-32-bytes",
+        JWT_SECRET: "dry-run-placeholder-jwt-secret-with-32-bytes",
+        AUTH_PASSWORD_PEPPER: "dry-run-placeholder-password-pepper-32-bytes",
+      };
+    }
+  } else {
+    fileEnv = await ensureDeployEnvFile();
+  }
+  const envMap = { ...fileEnv, ...process.env };
+
+  const validationErrors = validateClusterKeys(envMap);
+  if (validationErrors.length > 0) {
+    for (const err of validationErrors) console.error(`Bootstrap validation error: ${err}`);
+    process.exitCode = 1;
+    return;
+  }
+
+  console.log("1/4 Verifying generated Gateway routes, access policy, and service catalog...");
+  await runCommand(process.execPath, [resolve(workspace, "scripts/generate-routes.mjs"), "--check"]);
+
+  const configs = new Map();
+  for (const step of DEPLOY_PLAN) {
+    const wranglerPath = resolve(workspace, `services/${step.name}/wrangler.jsonc`);
+    configs.set(step.name, parseJsonc(await readFile(wranglerPath, "utf8")));
+  }
+
+  let cfExtraEnv = {};
+  let remoteD1Map = new Map();
+  if (!offlineCheck) {
+    try {
+      cfExtraEnv = await resolveBackendAccountEnv(envMap);
+      remoteD1Map = await fetchRemoteD1Map(cfExtraEnv);
+    } catch (error) {
+      if (!dryRun) throw error;
+      console.warn("Could not query remote Cloudflare D1 list during dry-run; showing local placeholders.");
+    }
+  }
+
+  for (const step of DEPLOY_PLAN) {
+    if (step.hasD1 && remoteD1Map.size > 0 && !remoteD1Map.has(step.remoteDatabaseName)) {
+      throw new Error(`Missing remote D1 database '${step.remoteDatabaseName}' in Cloudflare account.`);
+    }
+  }
+
+  if (dryRun) {
+    console.log("\n[DRY RUN] Cluster Deployment Plan (Topological Order):");
+    for (const [index, step] of DEPLOY_PLAN.entries()) {
+      const d1Id = step.hasD1
+        ? remoteD1Map.get(step.remoteDatabaseName) ?? "(offline-placeholder)"
+        : "none";
+      console.log(
+        `  ${index + 1}. ${step.name} (${step.workerName}) | D1: ${step.remoteDatabaseName ?? "none"} [${d1Id}] | Root secrets: ${step.secrets.join(", ")}`,
+      );
+    }
+    console.log("\n[DRY RUN] All checks passed. Existing live Worker vars & secrets are preserved automatically.");
+    return;
+  }
+
+  const tempFiles = [];
+  const { cmd: wranglerCmd, prefix: wranglerPrefix } = wranglerInvocation();
+
+  try {
+    const deployConfigs = new Map();
+    for (const step of DEPLOY_PLAN) {
+      const tempConfig = await writeEphemeralDeployConfig(
+        step,
+        configs.get(step.name),
+        step.hasD1 ? remoteD1Map.get(step.remoteDatabaseName) : null,
+        tempFiles,
+      );
+      deployConfigs.set(step.name, tempConfig);
+    }
+
+    if (!skipMigrations) {
+      console.log("2/4 Applying pending remote D1 migrations...");
+      for (const step of DEPLOY_PLAN) {
+        if (!step.hasD1) continue;
+        const cwd = resolve(workspace, `services/${step.name}`);
+        const cfgFile = basename(deployConfigs.get(step.name));
+        await runCommand(wranglerCmd, [
+          ...wranglerPrefix,
+          "d1",
+          "migrations",
+          "apply",
+          step.remoteDatabaseName,
+          "--remote",
+          "--config",
+          cfgFile,
+        ], { cwd, extraEnv: cfExtraEnv });
+      }
+    }
+
+    if (!skipSecrets) {
+      console.log("3/4 Syncing missing root secrets (preserving existing live Worker secrets)...");
+      for (const step of DEPLOY_PLAN) {
+        const cwd = resolve(workspace, `services/${step.name}`);
+        const cfgFile = basename(deployConfigs.get(step.name));
+        const existingSecrets = forceSecrets
+          ? new Set()
+          : await fetchExistingWorkerSecrets(step.workerName, cfExtraEnv);
+
+        const candidateSecrets = {
+          JWT_SECRET: envMap.JWT_SECRET,
+          MASTER_ENCRYPTION_KEY: envMap.MASTER_ENCRYPTION_KEY,
+          CLUSTER_INTERNAL_SECRET: envMap.CLUSTER_INTERNAL_SECRET,
+          AUTH_PASSWORD_PEPPER: envMap.AUTH_PASSWORD_PEPPER,
+          INTERNAL_SERVICE_TOKEN: deriveStaticServiceToken(envMap.CLUSTER_INTERNAL_SECRET, step.name),
+        };
+
+        const requiredNames = [...step.secrets];
+        if (step.name === "gateway") {
+          for (const target of DEPLOY_PLAN.filter((item) => item.name !== "gateway")) {
+            const tokenKey = `${target.name.toUpperCase().replaceAll("-", "_")}_SERVICE_TOKEN`;
+            requiredNames.push(tokenKey);
+            candidateSecrets[tokenKey] = deriveStaticServiceToken(envMap.CLUSTER_INTERNAL_SECRET, target.name);
+          }
+        }
+
+        for (const secretName of requiredNames) {
+          if (existingSecrets.has(secretName)) {
+            console.log(`  [${step.workerName}] Keeping existing secret: ${secretName}`);
+            continue;
+          }
+          const value = candidateSecrets[secretName];
+          if (!value) {
+            throw new Error(`Missing required secret value '${secretName}' for ${step.workerName}.`);
+          }
+          console.log(`  [${step.workerName}] Injecting new secret: ${secretName}`);
+          await runCommand(wranglerCmd, [
+            ...wranglerPrefix,
+            "secret",
+            "put",
+            secretName,
+            "--config",
+            cfgFile,
+          ], { cwd, stdinText: value, extraEnv: cfExtraEnv });
+        }
+      }
+    }
+
+    console.log("4/4 Deploying all 7 Workers in topological dependency order...");
+    for (const step of DEPLOY_PLAN) {
+      const cwd = resolve(workspace, `services/${step.name}`);
+      const cfgFile = basename(deployConfigs.get(step.name));
+      console.log(`  -> Deploying ${step.workerName}...`);
+      await runCommand(wranglerCmd, [
+        ...wranglerPrefix,
+        "deploy",
+        "--config",
+        cfgFile,
+      ], { cwd, extraEnv: cfExtraEnv });
+    }
+
+    console.log("\nAll 7 Cloudflare Workers and 6 D1 databases are migrated, bound, and deployed!");
+  } finally {
+    for (const tempPath of tempFiles) {
+      try {
+        await unlink(tempPath);
+      } catch {
+        // Ignore already-deleted ephemeral config.
+      }
+    }
+  }
+}
+
+await main();

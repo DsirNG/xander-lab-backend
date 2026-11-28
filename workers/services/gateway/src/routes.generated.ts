@@ -38,6 +38,16 @@ export const ROUTES =
     "service": "agent"
   },
   {
+    "method": "GET",
+    "path": "/api/admin/runtime-settings/bloghtml-preview",
+    "service": "bloghtml-preview"
+  },
+  {
+    "method": "PUT",
+    "path": "/api/admin/runtime-settings/bloghtml-preview",
+    "service": "bloghtml-preview"
+  },
+  {
     "method": "POST",
     "path": "/api/publishing/juejin/authorization/cancel",
     "service": "platform-integration"
@@ -93,13 +103,33 @@ export const ROUTES =
     "service": "payment"
   },
   {
+    "method": "GET",
+    "path": "/api/admin/miniprogram-release/settings",
+    "service": "platform-integration"
+  },
+  {
+    "method": "PUT",
+    "path": "/api/admin/miniprogram-release/settings",
+    "service": "platform-integration"
+  },
+  {
     "method": "PATCH",
     "path": "/api/admin/notifications/test-broadcast",
     "service": "core"
   },
   {
     "method": "POST",
+    "path": "/api/admin/runtime-settings/shared/sync",
+    "service": "core"
+  },
+  {
+    "method": "POST",
     "path": "/api/mcp/oauth/authorize/requests/{requestId}/deny",
+    "service": "platform-integration"
+  },
+  {
+    "method": "POST",
+    "path": "/api/miniprogram-release/jobs/*/complete",
     "service": "platform-integration"
   },
   {
@@ -149,6 +179,11 @@ export const ROUTES =
   },
   {
     "method": "POST",
+    "path": "/api/miniprogram-release/jobs/*/claim",
+    "service": "platform-integration"
+  },
+  {
+    "method": "POST",
     "path": "/api/publishing/{platform:csdn|juejin|wechat_mp|weibo|zhihu|baijiahao|cnblogs|douyin|xiaohongshu|toutiao|51cto|jianshu|segmentfault|oschina|bilibili|tencent_dev|aliyun_dev}/authorization/start",
     "service": "platform-integration"
   },
@@ -173,8 +208,28 @@ export const ROUTES =
     "service": "core"
   },
   {
+    "method": "GET",
+    "path": "/api/admin/miniprogram-release/jobs",
+    "service": "platform-integration"
+  },
+  {
+    "method": "POST",
+    "path": "/api/admin/miniprogram-release/jobs",
+    "service": "platform-integration"
+  },
+  {
     "method": "PATCH",
     "path": "/api/admin/model-providers/{id}/enabled",
+    "service": "core"
+  },
+  {
+    "method": "GET",
+    "path": "/api/admin/runtime-settings/gateway",
+    "service": "core"
+  },
+  {
+    "method": "PUT",
+    "path": "/api/admin/runtime-settings/gateway",
     "service": "core"
   },
   {
@@ -210,6 +265,16 @@ export const ROUTES =
   {
     "method": "GET",
     "path": "/api/recitations/materials/{materialId}/quizzes",
+    "service": "core"
+  },
+  {
+    "method": "GET",
+    "path": "/api/admin/runtime-settings/shared",
+    "service": "core"
+  },
+  {
+    "method": "PUT",
+    "path": "/api/admin/runtime-settings/shared",
     "service": "core"
   },
   {
@@ -325,6 +390,11 @@ export const ROUTES =
   {
     "method": "POST",
     "path": "/api/admin/model-providers/test",
+    "service": "core"
+  },
+  {
+    "method": "PUT",
+    "path": "/api/admin/services/*/governance",
     "service": "core"
   },
   {
@@ -463,6 +533,11 @@ export const ROUTES =
     "service": "core"
   },
   {
+    "method": "GET",
+    "path": "/api/admin/services/topology",
+    "service": "core"
+  },
+  {
     "method": "DELETE",
     "path": "/api/admin/wechat-credential",
     "service": "core"
@@ -526,6 +601,11 @@ export const ROUTES =
     "method": "GET",
     "path": "/api/admin/operations/agent",
     "service": "agent"
+  },
+  {
+    "method": "GET",
+    "path": "/api/admin/services/traffic",
+    "service": "core"
   },
   {
     "method": "POST",

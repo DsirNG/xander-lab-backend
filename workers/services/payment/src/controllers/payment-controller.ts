@@ -183,7 +183,7 @@ export async function handlePaymentRequest(
     return null;
   }
   if (request.headers.get("x-user-role") !== "ADMIN") return apiError(403, "无权限访问");
-  if (request.method === "GET") return success(await service.get());
+  if (request.method === "GET") return success(await service.get(env.PAYMENT_SETTINGS_ENCRYPTION_KEY));
 
   const body = await readObject(request);
   if (body instanceof Response) return body;

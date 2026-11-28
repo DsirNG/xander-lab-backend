@@ -18,11 +18,18 @@ test("runtime configuration is encrypted, audited, revision guarded and isolated
       let view = await (await handleRuntimeSettings(request(owner), env, owner)).json();
       assert.equal(view.data.revision, 0);
       assert.equal(JSON.stringify(view).includes("environment-secret"), false);
+      if (name === "ALIYUN_OSS_ACCESS_KEY_SECRET") {
+        const secretField = view.data.fields.find((f) => f.key === name);
+        assert.equal(secretField.value, "");
+        assert.equal(secretField.maskedValue, "envi••••cret");
+      }
       const input = { revision: 0, values: { [name]: "write-only-secret" }, reset: [] };
       const saved = await handleRuntimeSettings(request(owner, input), env, owner);
       assert.equal(saved.status, 200);
       assert.equal(saved.headers.get("cache-control"), "no-store");
-      assert.equal(JSON.stringify(await saved.json()).includes("write-only-secret"), false);
+      const savedBody = await saved.json();
+      assert.equal(JSON.stringify(savedBody).includes("write-only-secret"), false);
+      assert.equal(savedBody.data.fields.find((f) => f.key === name).maskedValue, "writ••••cret");
       assert.equal((await resolveRuntimeSettings(env, owner))[name], "write-only-secret");
       assert.equal(env[name], name === "ALIYUN_OSS_ACCESS_KEY_SECRET" ? "environment-secret" : undefined);
       const row = db.sqlite.prepare("SELECT * FROM admin_runtime_settings").get();
@@ -72,5 +79,20 @@ test("Core ignores projected admin headers, validates live bearer identity and a
     assert.equal((await call("runtime-settings/core", admin, { revision: 0, values: { BILLING_GRANT_REGISTER: "7500" }, reset: [] })).status, 200);
     const settings = await (await call("billing/settings", admin)).json();
     assert.equal(settings.data.grantRegister, 7500);
+    const ingest = await coreWorker.fetch(new Request("https://core.test/internal/admin/gateway-traffic/ingest", {
+      method: "POST",
+      headers: { "x-dinqor-service-token": "service", "content-type": "application/json" },
+      body: JSON.stringify({
+        buckets: [{ minuteUtc: `${new Date().toISOString().slice(0, 16)}:00Z`, service: "agent", requests: 5, status2xx: 4, status4xx: 0, status5xx: 1, totalLatencyMs: 125, maxLatencyMs: 60 }],
+        errors: [{ occurredAt: new Date().toISOString(), traceId: "tr-1", service: "agent", method: "POST", routePattern: "/api/agent/conversations", status: 503, latencyMs: 60, reason: "upstream_503" }],
+      }),
+    }), env, { waitUntil() {} });
+    assert.equal(ingest.status, 200);
+    const report = await (await coreWorker.fetch(new Request("https://core.test/internal/admin/gateway-traffic/report?hours=24", {
+      headers: { "x-dinqor-service-token": "service" },
+    }), env, { waitUntil() {} })).json();
+    assert.equal(report.data.summary.totalRequests, 5);
+    assert.equal(report.data.summary.status5xx, 1);
+    assert.equal(report.data.recentErrors[0].traceId, "tr-1");
   } finally { db.close(); }
 });

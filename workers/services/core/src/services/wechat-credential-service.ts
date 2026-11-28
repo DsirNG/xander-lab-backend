@@ -1,3 +1,4 @@
+import { maskSecret } from "@dinqor/worker-runtime";
 import { decryptSecret, encryptSecret } from "./secret-service.js";
 import type { WechatCredentialRepository, WechatMiniappEnvironment } from "../interfaces/wechat-credential-repository.js";
 
@@ -13,9 +14,13 @@ export function wechatEnvironment(value?: string): WechatMiniappEnvironment {
 export class WechatCredentialService {
   constructor(private readonly credentials: WechatCredentialRepository, private readonly fallbackEnvironment?: string) {}
 
-  async adminView() {
+  async adminView(encryptionKey?: string) {
     const stored = await this.credentials.findWechatCredential();
+    const decrypted = stored?.encryptedAppSecret
+      ? await decryptSecret(stored.encryptedAppSecret, encryptionKey)
+      : null;
     return { appId: stored?.appId ?? null, secretConfigured: Boolean(stored?.encryptedAppSecret),
+      secretHint: maskSecret(decrypted),
       updatedAt: stored?.updatedAt ?? null, envVersion: stored?.envVersion ?? wechatEnvironment(this.fallbackEnvironment) };
   }
 
@@ -27,7 +32,9 @@ export class WechatCredentialService {
     if (!encryptedAppSecret) return { kind: "unconfigured" as const };
     const selected = envVersion ?? stored?.envVersion ?? wechatEnvironment(this.fallbackEnvironment);
     const saved = await this.credentials.saveWechatCredential(appId, encryptedAppSecret, selected);
+    const plainSecret = appSecret || (await decryptSecret(encryptedAppSecret, encryptionKey));
     return saved ? { kind: "saved" as const, view: { appId: saved.appId, secretConfigured: true,
+      secretHint: maskSecret(plainSecret),
       updatedAt: saved.updatedAt, envVersion: selected } } : { kind: "save_failed" as const };
   }
 

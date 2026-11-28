@@ -1,7 +1,14 @@
-import { handleRuntimeSettings, resolveRuntimeSettings } from "@dinqor/worker-runtime/settings";
+import {
+  handleControlPlaneSettings,
+  handleRuntimeSettings,
+  resolveRuntimeSettings,
+} from "@dinqor/worker-runtime/settings";
 import { handleAdminOperationsRequest } from "./controllers/admin-operations-controller.js";
+import { handleInternalClusterTrafficRequest } from "./controllers/internal-cluster-controller.js";
 import { AdminOperationsService } from "./services/admin-operations-service.js";
+import { ClusterTrafficService } from "./services/cluster-traffic-service.js";
 import { D1AdminOperationsMapper } from "./mappers/d1-admin-operations-mapper.js";
+import { D1ClusterTrafficMapper } from "./mappers/d1-cluster-traffic-mapper.js";
 import { AdminPointsNotificationMapper } from "./mappers/admin-points-notification-mapper.js";
 import {
   apiError,
@@ -227,12 +234,20 @@ async function handleCoreRequest(
   env: CoreEnvironment,
 ): Promise<Response | null> {
   try {
-    const runtimeResponse = await handleRuntimeSettings(request, env, "core", async () => {
+    const authorizeCoreAdmin = async () => {
       const user = await resolveCurrentUser(request, env, new IdentityAuthService(new D1IdentityMapper(env.DB)));
       return user instanceof Response ? user : user.role === "ADMIN" ? user.id : apiError(403, "无权访问");
-    });
+    };
+    const runtimeResponse = await handleRuntimeSettings(request, env, "core", authorizeCoreAdmin);
     if (runtimeResponse) return runtimeResponse;
+    const controlPlaneResponse = await handleControlPlaneSettings(request, env, authorizeCoreAdmin);
+    if (controlPlaneResponse) return controlPlaneResponse;
     env = await resolveRuntimeSettings(env, "core");
+    const clusterTrafficResponse = await handleInternalClusterTrafficRequest(
+      request,
+      new ClusterTrafficService(new D1ClusterTrafficMapper(env.DB)),
+    );
+    if (clusterTrafficResponse) return clusterTrafficResponse;
     const url = new URL(request.url);
     const identityMapper = new D1IdentityMapper(env.DB);
     const billingService = new BillingService(new D1BillingMapper(env.DB));

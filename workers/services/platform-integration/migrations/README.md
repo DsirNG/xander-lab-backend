@@ -49,3 +49,5 @@ pnpm exec wrangler d1 migrations apply dinqor-platform-integration-local --local
 `0006` 文件不会改变生产 D1，因此必须通过这条新迁移开放微信公众号等平台的授权任务。
 
 Migration 0010: Admin encrypted Resend settings and metadata-only attempt logs. Apply before deploying the new mail runtime. Configure MAIL_CREDENTIAL_ENCRYPTION_KEY or PLATFORM_CREDENTIAL_ENCRYPTION_KEY as a base64 32-byte key before saving keys. Existing environment keys are used only while no managed row exists. No historical log backfill.
+
+Migration 0012: Admin encrypted WeChat Mini Program upload key + GitHub Actions dispatch settings (`admin_miniprogram_release_settings`) and release jobs (`miniprogram_release_jobs`). Private keys and GitHub tokens are AES-GCM encrypted with `PLATFORM_CREDENTIAL_ENCRYPTION_KEY`; one-time job claim tokens are stored as SHA-256 hashes only.

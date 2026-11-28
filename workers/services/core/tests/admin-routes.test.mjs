@@ -186,6 +186,7 @@ test("model providers encrypt keys and never return plaintext or ciphertext", as
   assert.equal(created.status, 200);
   const payload = await created.json();
   assert.equal(payload.data.apiKeyConfigured, true);
+  assert.equal(payload.data.apiKeyHint, "secr••••-key");
   assert.equal("apiKey" in payload.data, false);
   assert.equal("encryptedApiKey" in payload.data, false);
   const stored = environment.DB.providers.get(payload.data.id);
@@ -236,6 +237,7 @@ test("WeChat and virtual-pay settings encrypt credentials and return configured 
   assert.equal(savedWechat.status, 200);
   const wechatPayload = (await savedWechat.json()).data;
   assert.equal(wechatPayload.secretConfigured, true);
+  assert.equal(wechatPayload.secretHint, "mini••••cret");
   assert.equal("appSecret" in wechatPayload, false);
   assert.equal(await decryptSecret(environment.DB.state.wechat.encrypted, encryptionKey), "mini-app-secret");
 
@@ -252,6 +254,7 @@ test("WeChat and virtual-pay settings encrypt credentials and return configured 
   assert.equal(savedPay.status, 200);
   const payPayload = (await savedPay.json()).data;
   assert.equal(payPayload.appKeyConfigured, true);
+  assert.equal(payPayload.appKeyHint, "virt••••cret");
   assert.equal("appKey" in payPayload, false);
   assert.equal(await decryptSecret(environment.DB.state.virtualPay.encryptedAppKey, encryptionKey), "virtual-pay-secret");
 });

@@ -181,6 +181,28 @@ export const ACCESS_POLICY =
       "note": "浏览器扩展只持有绑定单个、短时授权任务的一次性令牌，平台 Integration Worker 独立校验；不使用 DinQor 登录 JWT。"
     },
     {
+      "id": "excluded-miniprogram-release-claim",
+      "match": {
+        "method": "POST",
+        "path_pattern": "/api/miniprogram-release/jobs/*/claim"
+      },
+      "access": "excluded",
+      "identity_mode": "none",
+      "token_location": "n/a",
+      "note": "GitHub Actions 构建器持单次任务短时 Bearer 令牌向 Platform Integration Worker 一次性领取微信上传私钥，不使用 DinQor 登录 JWT。"
+    },
+    {
+      "id": "excluded-miniprogram-release-complete",
+      "match": {
+        "method": "POST",
+        "path_pattern": "/api/miniprogram-release/jobs/*/complete"
+      },
+      "access": "excluded",
+      "identity_mode": "none",
+      "token_location": "n/a",
+      "note": "GitHub Actions 构建器持同一任务短时 Bearer 令牌回传预览二维码与发布结果，由 Platform Integration Worker 独立校验。"
+    },
+    {
       "id": "excluded-studio-preview",
       "match": {
         "method": "ANY",

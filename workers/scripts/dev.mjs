@@ -127,6 +127,8 @@ const tokens = Object.fromEntries(services.slice(1).map((service) => [
   randomBytes(32).toString("hex"),
 ]));
 const localJwtSecret = randomBytes(32).toString("base64url");
+const localMasterEncryptionKey = process.env.MASTER_ENCRYPTION_KEY || randomBytes(32).toString("base64");
+const localClusterSecret = process.env.CLUSTER_INTERNAL_SECRET || randomBytes(32).toString("base64url");
 const paymentMessageToken = randomBytes(32).toString("hex");
 const createdFiles = [];
 const createdConfigs = [];
@@ -394,6 +396,17 @@ async function localConfigFor(service) {
     needsLocalConfig = true;
   }
 
+  if (config.secrets?.required) {
+    const bootstrapKeys = service.name === "gateway"
+      ? ["CLUSTER_INTERNAL_SECRET"]
+      : ["MASTER_ENCRYPTION_KEY", "CLUSTER_INTERNAL_SECRET"];
+    config.secrets = {
+      ...config.secrets,
+      required: [...new Set([...config.secrets.required, ...bootstrapKeys])],
+    };
+    needsLocalConfig = true;
+  }
+
   if (!needsLocalConfig) return "wrangler.jsonc";
   // A fixed wrangler.local.jsonc path can collide with a user's local override.
   // Give this run its own file and only remove the file this process created.
@@ -477,6 +490,7 @@ try {
     const values = service.name === "gateway"
       ? {
         JWT_SECRET: localJwtSecret,
+        CLUSTER_INTERNAL_SECRET: localClusterSecret,
         ...Object.fromEntries(services.slice(1).map((target) => {
           const key = target.name.toUpperCase().replaceAll("-", "_");
           return [`${key}_SERVICE_TOKEN`, tokens[target.name]];
@@ -484,6 +498,8 @@ try {
       }
       : {
         INTERNAL_SERVICE_TOKEN: tokens[service.name],
+        MASTER_ENCRYPTION_KEY: localMasterEncryptionKey,
+        CLUSTER_INTERNAL_SECRET: localClusterSecret,
         ...(service.name === "payment"
           ? {
             PAYMENT_SETTINGS_ENCRYPTION_KEY: randomBytes(32).toString("base64"),

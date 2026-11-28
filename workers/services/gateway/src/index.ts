@@ -5,11 +5,25 @@ import {
   verifyAccessToken,
   fetchWithServiceBinding,
   type AccessTokenClaims,
+  type WorkerExecutionContextLike,
   type WorkerServiceBinding,
 } from "@dinqor/worker-runtime";
 import { ACCESS_POLICY } from "./access-policy.generated.js";
 import { ROUTES } from "./routes.generated.js";
 import { localizeApiResponse } from "./api-language.js";
+import {
+  checkSoftRateLimit,
+  currentGatewayDynamicConfig,
+  fanoutSharedSettings,
+  handleGatewayTopologyRequest,
+  handleGatewayTrafficReportRequest,
+  handleServiceGovernanceUpdateRequest,
+  handleSharedSyncCommand,
+  recordGatewayTraffic,
+  resolveDownstreamTarget,
+  updateCachedGatewayConfigFromView,
+  type GatewayDynamicConfig,
+} from "./cluster-control.js";
 
 type ServiceName =
   | "core"
@@ -21,6 +35,7 @@ type ServiceName =
 
 interface GatewayEnvironment {
   JWT_SECRET?: string;
+  CLUSTER_INTERNAL_SECRET?: string;
   CORS_ALLOWED_ORIGINS?: string;
   GATEWAY_RATE_LIMIT_ENABLED?: string;
   GATEWAY_RATE_LIMITER?: {
@@ -360,39 +375,6 @@ function accessDecision(method: string, path: string): AccessDecision {
   };
 }
 
-function destination(service: ServiceName, env: GatewayEnvironment) {
-  switch (service) {
-    case "core":
-      return [env.CORE_SERVICE_URL, env.CORE_SERVICE_TOKEN, env.CORE_SERVICE] as const;
-    case "agent":
-      return [env.AGENT_SERVICE_URL, env.AGENT_SERVICE_TOKEN, env.AGENT_SERVICE] as const;
-    case "platform-integration":
-      return [env.PLATFORM_INTEGRATION_SERVICE_URL, env.PLATFORM_INTEGRATION_SERVICE_TOKEN, env.PLATFORM_INTEGRATION_SERVICE] as const;
-    case "content-automation":
-      return [env.CONTENT_AUTOMATION_SERVICE_URL, env.CONTENT_AUTOMATION_SERVICE_TOKEN, env.CONTENT_AUTOMATION_SERVICE] as const;
-    case "bloghtml-preview":
-      return [env.BLOGHTML_PREVIEW_SERVICE_URL, env.BLOGHTML_PREVIEW_SERVICE_TOKEN, env.BLOGHTML_PREVIEW_SERVICE] as const;
-    case "payment":
-      return [env.PAYMENT_SERVICE_URL, env.PAYMENT_SERVICE_TOKEN, env.PAYMENT_SERVICE] as const;
-  }
-}
-
-function serviceBaseUrl(value: string | undefined): URL | null {
-  if (!value) return null;
-  try {
-    const url = new URL(value);
-    const isLocalHttp = url.protocol === "http:"
-      && (url.hostname === "localhost" || url.hostname === "127.0.0.1");
-    if ((url.protocol !== "https:" && !isLocalHttp)
-      || url.username || url.password || url.search || url.hash || url.pathname !== "/") {
-      return null;
-    }
-    return url;
-  } catch {
-    return null;
-  }
-}
-
 function bearerToken(request: Request, location: string): string | null {
   const authorization = request.headers.get("authorization");
   if (authorization?.startsWith("Bearer ")) {
@@ -423,17 +405,16 @@ async function resolveActiveIdentity(
   identity: UserIdentity,
   env: GatewayEnvironment,
 ): Promise<AuthResolution> {
-  const [coreUrl, coreToken, coreBinding] = destination("core", env);
-  const baseUrl = serviceBaseUrl(coreUrl);
-  if ((!baseUrl && !coreBinding) || !coreToken) return "unavailable";
+  const core = await resolveDownstreamTarget("core", env);
+  if ((!core.baseUrl && !core.binding) || !core.token) return "unavailable";
 
   try {
-    const endpoint = new URL("/internal/agent/auth/resolve", baseUrl ?? "https://core.internal");
-    const response = await fetchWithServiceBinding(coreBinding, endpoint, {
+    const endpoint = new URL("/internal/agent/auth/resolve", core.baseUrl ?? "https://core.internal");
+    const response = await fetchWithServiceBinding(core.binding, endpoint, {
       method: "POST",
       headers: {
         "content-type": "application/json",
-        "x-dinqor-service-token": coreToken,
+        "x-dinqor-service-token": core.token,
       },
       body: JSON.stringify({ accessToken: token }),
       redirect: "manual",
@@ -454,6 +435,8 @@ async function authorize(
   route: Route,
   decision: AccessDecision,
   env: GatewayEnvironment,
+  dynamicConfig: GatewayDynamicConfig,
+  requireGatewayActiveSession = false,
 ): Promise<UserIdentity | null | Response> {
   const mayReadToken = decision.access !== "excluded" && decision.identityMode !== "none";
   const token = mayReadToken ? bearerToken(request, decision.tokenLocation) : null;
@@ -473,14 +456,14 @@ async function authorize(
     }
   }
 
-  const limited = await applyCoarseRateLimit(request, route, identity, env);
+  const limited = await applyCoarseRateLimit(request, route, identity, env, dynamicConfig);
   if (limited) return limited;
   if (authenticationFailure) return authenticationFailure;
   if (!identity || !token) return null;
 
   // Core owns its API session checks, so let it validate Core routes once instead of
   // resolving the same token here and again inside the Core controller.
-  if (route.service === "core") {
+  if (route.service === "core" && !requireGatewayActiveSession) {
     if (decision.access === "admin" && identity.role !== "ADMIN") {
       return apiError(403, "无权限访问");
     }
@@ -502,12 +485,23 @@ async function applyCoarseRateLimit(
   route: Route,
   identity: UserIdentity | null,
   env: GatewayEnvironment,
+  dynamicConfig: GatewayDynamicConfig,
 ): Promise<Response | null> {
-  if (env.GATEWAY_RATE_LIMIT_ENABLED !== "true") return null;
-  if (!env.GATEWAY_RATE_LIMITER) return apiError(503, "请求限流服务尚未配置");
-
   const actor = identity?.userId || request.headers.get("cf-connecting-ip")?.trim() || "unknown";
   const key = `${route.service}:${route.method}:${route.path}:${actor}`;
+
+  if (!checkSoftRateLimit(key, dynamicConfig.softRateLimitPerMinute)) {
+    const limited = apiError(429, "请求过于频繁，请稍后再试");
+    limited.headers.set("retry-after", "60");
+    return limited;
+  }
+
+  const rateLimitEnabled = dynamicConfig.rateLimitEnabled !== undefined
+    ? dynamicConfig.rateLimitEnabled
+    : env.GATEWAY_RATE_LIMIT_ENABLED === "true";
+  if (!rateLimitEnabled) return null;
+  if (!env.GATEWAY_RATE_LIMITER) return apiError(503, "请求限流服务尚未配置");
+
   try {
     const result = await env.GATEWAY_RATE_LIMITER.limit({ key });
     if (result.success) return null;
@@ -524,12 +518,17 @@ function correlationId(value: string | null): string {
   return candidate && SAFE_CORRELATION_ID.test(candidate) ? candidate : crypto.randomUUID();
 }
 
-function corsContext(request: Request, env: GatewayEnvironment): CorsContext {
+function corsContext(
+  request: Request,
+  env: GatewayEnvironment,
+  dynamicConfig: GatewayDynamicConfig,
+): CorsContext {
   const origin = request.headers.get("origin");
   const preflight = request.method === "OPTIONS";
   if (!origin) return { origin: null, allowed: true, preflight };
 
-  const configured = (env.CORS_ALLOWED_ORIGINS || "https://dinqor.cn")
+  const rawOrigins = dynamicConfig.corsAllowedOrigins || env.CORS_ALLOWED_ORIGINS || "https://dinqor.cn";
+  const configured = rawOrigins
     .split(",")
     .map((candidate) => candidate.trim())
     .filter(Boolean);
@@ -616,13 +615,18 @@ function validPreflightMethod(request: Request): boolean {
 }
 
 export default {
-  async fetch(request: Request, env: GatewayEnvironment): Promise<Response> {
+  async fetch(
+    request: Request,
+    env: GatewayEnvironment,
+    context?: WorkerExecutionContextLike,
+  ): Promise<Response> {
     const started = performance.now();
     const timings: string[] = [];
     const url = new URL(request.url);
     const traceId = correlationId(request.headers.get("x-trace-id"));
     const requestId = correlationId(request.headers.get("x-request-id"));
-    const cors = corsContext(request, env);
+    const dynamicConfig = currentGatewayDynamicConfig(env, context);
+    const cors = corsContext(request, env, dynamicConfig);
     const finish = async (response: Response) => {
       const result = finishResponse(await localizeApiResponse(response, request), traceId, cors, request);
       // Durations only: no identities, tokens or request payloads in diagnostics.
@@ -660,18 +664,82 @@ export default {
       && candidate.matcher.test(url.pathname));
     if (!route) return finish(apiError(404, "Route not found"));
 
+    const governanceMatch = url.pathname.match(/^\/api\/admin\/services\/([a-z0-9-]+)\/governance$/);
+    const isGatewayOrchestrated =
+      (request.method === "GET" && url.pathname === "/api/admin/services/topology")
+      || (request.method === "GET" && url.pathname === "/api/admin/services/traffic")
+      || (request.method === "POST" && url.pathname === "/api/admin/runtime-settings/shared/sync")
+      || Boolean(request.method === "PUT" && governanceMatch);
+
     const authStarted = performance.now();
-    const identity = await authorize(request, route, accessDecision(request.method, url.pathname), env);
+    const identity = await authorize(
+      request,
+      route,
+      accessDecision(request.method, url.pathname),
+      env,
+      dynamicConfig,
+      isGatewayOrchestrated,
+    );
     timings.push(`auth;dur=${(performance.now() - authStarted).toFixed(1)}`);
     if (identity instanceof Response) return finish(identity);
 
-    const [serviceUrl, serviceToken, serviceBinding] = destination(route.service, env);
-    const baseUrl = serviceBaseUrl(serviceUrl);
-    if ((!baseUrl && !serviceBinding) || !serviceToken) {
+    if (isGatewayOrchestrated) {
+      if (url.pathname === "/api/admin/services/topology") {
+        return finish(await handleGatewayTopologyRequest(env));
+      }
+      if (url.pathname === "/api/admin/services/traffic") {
+        return finish(await handleGatewayTrafficReportRequest(request, env));
+      }
+      if (url.pathname === "/api/admin/runtime-settings/shared/sync") {
+        return finish(await handleSharedSyncCommand(env));
+      }
+      if (governanceMatch && identity) {
+        return finish(await handleServiceGovernanceUpdateRequest(
+          request,
+          governanceMatch[1],
+          Number(identity.userId),
+          env,
+        ));
+      }
+    }
+
+    const serviceRule = dynamicConfig.governance[route.service];
+    const isAdminRoute = url.pathname.startsWith("/api/admin/");
+    if (serviceRule?.maintenance && !isAdminRoute) {
+      const msg = serviceRule.maintenanceMessage
+        || dynamicConfig.defaultMaintenanceMessage
+        || "该服务当前处于维护模式，请稍后再试";
+      recordGatewayTraffic({
+        service: route.service,
+        method: request.method,
+        routePattern: route.path,
+        status: 503,
+        latencyMs: performance.now() - started,
+        traceId,
+        errorReason: "maintenance",
+      }, env, context);
+      return finish(apiError(503, msg));
+    }
+
+    const dest = await resolveDownstreamTarget(
+      route.service,
+      env,
+      serviceRule?.upstreamUrlOverride,
+    );
+    if ((!dest.baseUrl && !dest.binding) || !dest.token) {
+      recordGatewayTraffic({
+        service: route.service,
+        method: request.method,
+        routePattern: route.path,
+        status: 503,
+        latencyMs: performance.now() - started,
+        traceId,
+        errorReason: "service_unconfigured",
+      }, env, context);
       return finish(apiError(503, `Service ${route.service} is not configured`));
     }
 
-    const upstreamUrl = new URL(`${url.pathname}${url.search}`, baseUrl ?? `https://${route.service}.internal`);
+    const upstreamUrl = new URL(`${url.pathname}${url.search}`, dest.baseUrl ?? `https://${route.service}.internal`);
     try {
       const upstreamRequest = new Request(upstreamUrl, request);
       removeUntrustedHeaders(upstreamRequest.headers);
@@ -680,12 +748,59 @@ export default {
       upstreamRequest.headers.set("x-request-id", requestId);
       const edgeClientIp = request.headers.get("cf-connecting-ip");
       if (edgeClientIp) upstreamRequest.headers.set("x-dinqor-client-ip", edgeClientIp);
-      upstreamRequest.headers.set("x-dinqor-service-token", serviceToken);
+      upstreamRequest.headers.set("x-dinqor-service-token", dest.token);
       const upstreamStarted = performance.now();
-      const response = await fetchWithServiceBinding(serviceBinding, upstreamRequest);
-      timings.push(`upstream;dur=${(performance.now() - upstreamStarted).toFixed(1)}`);
+      let response = await fetchWithServiceBinding(dest.binding, upstreamRequest);
+      const upstreamDur = performance.now() - upstreamStarted;
+      timings.push(`upstream;dur=${upstreamDur.toFixed(1)}`);
+
+      if (
+        request.method === "PUT"
+        && (url.pathname === "/api/admin/runtime-settings/shared"
+          || url.pathname === "/api/admin/runtime-settings/gateway")
+        && response.ok
+      ) {
+        const payload: unknown = await response.clone().json().catch(() => null);
+        if (isRecord(payload) && isRecord(payload.data)) {
+          if (url.pathname === "/api/admin/runtime-settings/shared" && isRecord(payload.data._fanoutValues)) {
+            const fanoutValues = payload.data._fanoutValues;
+            const cleanedData = { ...payload.data };
+            delete cleanedData._fanoutValues;
+            const syncResults = await fanoutSharedSettings(
+              Number(cleanedData.revision ?? 0),
+              fanoutValues,
+              env,
+            );
+            response = new Response(
+              JSON.stringify({ ...payload, data: { ...cleanedData, syncResults } }),
+              { status: response.status, headers: response.headers },
+            );
+          } else if (url.pathname === "/api/admin/runtime-settings/gateway") {
+            updateCachedGatewayConfigFromView(env, payload.data);
+          }
+        }
+      }
+
+      recordGatewayTraffic({
+        service: route.service,
+        method: request.method,
+        routePattern: route.path,
+        status: response.status,
+        latencyMs: performance.now() - started,
+        traceId,
+        ...(response.status >= 500 ? { errorReason: `upstream_${response.status}` } : {}),
+      }, env, context);
       return finish(response);
     } catch {
+      recordGatewayTraffic({
+        service: route.service,
+        method: request.method,
+        routePattern: route.path,
+        status: 502,
+        latencyMs: performance.now() - started,
+        traceId,
+        errorReason: "upstream_unavailable",
+      }, env, context);
       return finish(apiError(502, `Service ${route.service} is unavailable`));
     }
   },

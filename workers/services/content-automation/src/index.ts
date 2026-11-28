@@ -149,6 +149,11 @@ export default {
   async fetch(request: Request, env: ContentEnvironment, context: WorkerExecutionContextLike): Promise<Response> {
     const url = new URL(request.url);
     if (request.method === "GET" && url.pathname.startsWith(PUBLIC_MEDIA_PATH)) {
+      try {
+        env = await resolveRuntimeSettings(env, "content-automation");
+      } catch {
+        return apiError(503, "Runtime settings are unavailable");
+      }
       const response = await handleBlogMediaRequest(
         request, createBlogMediaService(env), env.CONTENT_MEDIA_PUBLIC_BASE_URL,
       );

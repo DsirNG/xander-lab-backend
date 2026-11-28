@@ -1,3 +1,4 @@
+import { maskSecret } from "@dinqor/worker-runtime";
 import type {
   PaymentProduct,
   PointsProduct,
@@ -14,6 +15,7 @@ export interface PaymentSettingsView {
   enabled: boolean;
   offerId: string;
   appKeyConfigured: boolean;
+  appKeyHint: string | null;
   plus: PaymentProduct;
   pro: PaymentProduct;
   ultra: PaymentProduct;
@@ -148,13 +150,14 @@ function pointsProductsFromRow(row: PaymentSettingsRecord | null): PointsProduct
     : [];
 }
 
-function view(row: PaymentSettingsRecord | null): PaymentSettingsView {
+function view(row: PaymentSettingsRecord | null, appKeyHint: string | null): PaymentSettingsView {
   return {
     pointsProducts: pointsProductsFromRow(row),
     pointsProductId: row?.pointsProductId ?? "",
     enabled: Boolean(row?.enabled),
     offerId: row?.offerId ?? "",
     appKeyConfigured: Boolean(row?.encryptedAppKey),
+    appKeyHint,
     plus: productFromRow(row, "plus"),
     pro: productFromRow(row, "pro"),
     ultra: productFromRow(row, "ultra"),
@@ -222,8 +225,12 @@ function productRows(row: PaymentSettingsRecord | null): CatalogProduct[] {
 export class PaymentSettingsService {
   constructor(private readonly repository: PaymentSettingsRepository) {}
 
-  async get(): Promise<PaymentSettingsView> {
-    return view(await this.repository.findSettings());
+  async get(encryptionKey?: string): Promise<PaymentSettingsView> {
+    const row = await this.repository.findSettings();
+    const decrypted = row?.encryptedAppKey
+      ? await decryptAppKey(row.encryptedAppKey, encryptionKey)
+      : null;
+    return view(row, maskSecret(decrypted));
   }
 
   async catalog(): Promise<PaymentCatalog> {
@@ -288,6 +295,6 @@ export class PaymentSettingsService {
     }
     const saveInput: PaymentSettingsInput = { ...input, encryptedAppKey };
     if (!(await this.repository.saveSettings(saveInput))) return { kind: "save_failed" };
-    return { kind: "saved", view: await this.get() };
+    return { kind: "saved", view: await this.get(encryptionKey) };
   }
 }

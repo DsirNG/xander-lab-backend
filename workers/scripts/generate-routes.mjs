@@ -7,6 +7,7 @@ const inventoryPath = resolve(workspace, "../docs/route-inventory.yaml");
 const outputPath = resolve(workspace, "services/gateway/src/routes.generated.ts");
 const policyPath = resolve(workspace, "../docs/auth-policy.yaml");
 const policyOutputPath = resolve(workspace, "services/gateway/src/access-policy.generated.ts");
+const catalogOutputPath = resolve(workspace, "services/gateway/src/service-catalog.generated.ts");
 const ownerToService = {
   identity: "core",
   billing: "core",
@@ -27,6 +28,11 @@ const routeToService = {
 };
 const workersOwnedRoutes = [
   { method: "GET", path: "/api/admin/billing/settings", service: "core" },
+  { method: "GET", path: "/api/admin/runtime-settings/shared", service: "core" },
+  { method: "PUT", path: "/api/admin/runtime-settings/shared", service: "core" },
+  { method: "POST", path: "/api/admin/runtime-settings/shared/sync", service: "core" },
+  { method: "GET", path: "/api/admin/runtime-settings/gateway", service: "core" },
+  { method: "PUT", path: "/api/admin/runtime-settings/gateway", service: "core" },
   { method: "GET", path: "/api/admin/runtime-settings/core", service: "core" },
   { method: "PUT", path: "/api/admin/runtime-settings/core", service: "core" },
   { method: "GET", path: "/api/admin/runtime-settings/agent", service: "agent" },
@@ -37,6 +43,11 @@ const workersOwnedRoutes = [
   { method: "PUT", path: "/api/admin/runtime-settings/content-automation", service: "content-automation" },
   { method: "GET", path: "/api/admin/runtime-settings/platform-integration", service: "platform-integration" },
   { method: "PUT", path: "/api/admin/runtime-settings/platform-integration", service: "platform-integration" },
+  { method: "GET", path: "/api/admin/runtime-settings/bloghtml-preview", service: "bloghtml-preview" },
+  { method: "PUT", path: "/api/admin/runtime-settings/bloghtml-preview", service: "bloghtml-preview" },
+  { method: "GET", path: "/api/admin/services/topology", service: "core" },
+  { method: "GET", path: "/api/admin/services/traffic", service: "core" },
+  { method: "PUT", path: "/api/admin/services/*/governance", service: "core" },
   { method: "GET", path: "/api/admin/operations/overview", service: "core" },
   { method: "GET", path: "/api/admin/operations/ledger", service: "core" },
   { method: "GET", path: "/api/admin/users/*/overview", service: "core" },
@@ -48,6 +59,12 @@ const workersOwnedRoutes = [
   { method: "GET", path: "/api/admin/mail", service: "platform-integration" },
   { method: "PUT", path: "/api/admin/mail", service: "platform-integration" },
   { method: "GET", path: "/api/admin/mail/logs", service: "platform-integration" },
+  { method: "GET", path: "/api/admin/miniprogram-release/settings", service: "platform-integration" },
+  { method: "PUT", path: "/api/admin/miniprogram-release/settings", service: "platform-integration" },
+  { method: "GET", path: "/api/admin/miniprogram-release/jobs", service: "platform-integration" },
+  { method: "POST", path: "/api/admin/miniprogram-release/jobs", service: "platform-integration" },
+  { method: "POST", path: "/api/miniprogram-release/jobs/*/claim", service: "platform-integration" },
+  { method: "POST", path: "/api/miniprogram-release/jobs/*/complete", service: "platform-integration" },
 
   { method: "GET", path: "/api/agent/presentations/*", service: "agent" },
   { method: "POST", path: "/api/agent/presentations/*/revise", service: "agent" },
@@ -151,6 +168,152 @@ const policyContent = [
   "",
 ].join("\n");
 
+function parseJsonc(source) {
+  let json = "";
+  let inString = false;
+  let escaped = false;
+  let lineComment = false;
+  let blockComment = false;
+  for (let i = 0; i < source.length; i += 1) {
+    const ch = source[i];
+    const next = source[i + 1];
+    if (lineComment) {
+      if (ch === "\n" || ch === "\r") {
+        lineComment = false;
+        json += ch;
+      }
+      continue;
+    }
+    if (blockComment) {
+      if (ch === "*" && next === "/") {
+        blockComment = false;
+        i += 1;
+      } else if (ch === "\n" || ch === "\r") {
+        json += ch;
+      }
+      continue;
+    }
+    if (inString) {
+      json += ch;
+      if (escaped) escaped = false;
+      else if (ch === "\\") escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      json += ch;
+      continue;
+    }
+    if (ch === "/" && next === "/") {
+      lineComment = true;
+      i += 1;
+      continue;
+    }
+    if (ch === "/" && next === "*") {
+      blockComment = true;
+      i += 1;
+      continue;
+    }
+    if (ch === ",") {
+      let k = i + 1;
+      while (/\s/.test(source[k] ?? "")) k += 1;
+      if (source[k] === "}" || source[k] === "]") continue;
+    }
+    json += ch;
+  }
+  return JSON.parse(json);
+}
+
+const workerCatalogOrder = [
+  "gateway",
+  "core",
+  "agent",
+  "payment",
+  "platform-integration",
+  "content-automation",
+  "bloghtml-preview",
+];
+const sharedInheritedServices = new Set([
+  "core",
+  "agent",
+  "content-automation",
+  "platform-integration",
+  "bloghtml-preview",
+]);
+
+function extractRoutePrefix(routePath) {
+  const segments = routePath.split("/").filter(Boolean);
+  if (segments[0] === "api" && segments[1] === "admin" && segments[2]) {
+    return `/api/admin/${segments[2]}`;
+  }
+  if (segments[0] === "api" && segments[1]) {
+    return `/api/${segments[1]}`;
+  }
+  return segments[0] ? `/${segments[0]}` : "/";
+}
+
+const catalogEntries = [];
+for (const name of workerCatalogOrder) {
+  const wranglerPath = resolve(workspace, `services/${name}/wrangler.jsonc`);
+  const wrangler = parseJsonc(await readFile(wranglerPath, "utf8"));
+  const ownedRoutes = name === "gateway"
+    ? []
+    : routes.filter((r) => r.service === name);
+  const prefixes = [...new Set(ownedRoutes.map((r) => extractRoutePrefix(r.path)))].sort();
+  const d1 = wrangler.d1_databases?.[0] ?? null;
+  const serviceBindings = (wrangler.services ?? []).map((b) =>
+    String(b.service ?? "").replace(/^dinqor-/, ""),
+  );
+  const durableObjects = (wrangler.durable_objects?.bindings ?? []).map((b) => String(b.name));
+  catalogEntries.push({
+    name,
+    workerName: String(wrangler.name ?? `dinqor-${name}`),
+    kind: name === "gateway" ? "gateway" : "worker",
+    port: Number(wrangler.dev?.port ?? 0) || null,
+    placementRegion: wrangler.placement?.region ?? null,
+    hasDatabase: Boolean(d1),
+    databaseName: d1 ? String(d1.database_name) : null,
+    crons: Array.isArray(wrangler.triggers?.crons) ? wrangler.triggers.crons : [],
+    durableObjects,
+    serviceBindings,
+    supportsRuntimeSettings: true,
+    inheritsSharedSettings: sharedInheritedServices.has(name),
+    publicRouteCount: name === "gateway" ? routes.length : ownedRoutes.length,
+    routePrefixes: prefixes,
+    sampleRoutes: ownedRoutes.slice(0, 12).map((r) => ({ method: r.method, path: r.path })),
+  });
+}
+
+catalogEntries.push({
+  name: "ppt-renderer",
+  workerName: "dinqor-ppt-renderer",
+  kind: "external",
+  port: 8080,
+  placementRegion: null,
+  hasDatabase: false,
+  databaseName: null,
+  crons: [],
+  durableObjects: [],
+  serviceBindings: [],
+  supportsRuntimeSettings: false,
+  inheritsSharedSettings: false,
+  publicRouteCount: 0,
+  routePrefixes: ["/v1/render", "/v1/normalize-image"],
+  sampleRoutes: [
+    { method: "POST", path: "/v1/render" },
+    { method: "POST", path: "/v1/normalize-image" },
+  ],
+});
+
+const catalogContent = [
+  "// Generated from services/*/wrangler.jsonc and docs/route-inventory.yaml by scripts/generate-routes.mjs.",
+  "// Do not edit this file directly.",
+  "export const SERVICE_CATALOG =",
+  `${JSON.stringify(catalogEntries, null, 2)} as const;`,
+  "",
+].join("\n");
+
 if (process.argv.includes("--check")) {
   let existing = "";
   try {
@@ -172,8 +335,19 @@ if (process.argv.includes("--check")) {
     console.error("Gateway access policy is stale. Run `pnpm generate:routes`.");
     process.exitCode = 1;
   }
+  let existingCatalog = "";
+  try {
+    existingCatalog = await readFile(catalogOutputPath, "utf8");
+  } catch {
+    // A missing generated service catalog uses the same stale-output error below.
+  }
+  if (existingCatalog !== catalogContent) {
+    console.error("Gateway service catalog is stale. Run `pnpm generate:routes`.");
+    process.exitCode = 1;
+  }
 } else {
   await writeFile(outputPath, content, "utf8");
   await writeFile(policyOutputPath, policyContent, "utf8");
-  console.log(`Generated ${routes.length} public routes for the Worker Gateway.`);
+  await writeFile(catalogOutputPath, catalogContent, "utf8");
+  console.log(`Generated ${routes.length} public routes and ${catalogEntries.length} service catalog entries for the Worker Gateway.`);
 }

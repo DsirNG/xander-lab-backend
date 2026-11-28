@@ -22,7 +22,10 @@
     "deploy:payment": "pnpm --filter @dinqor/payment-worker deploy",
     "deploy:integration": "pnpm --filter @dinqor/platform-integration-worker deploy",
     "deploy:content": "pnpm --filter @dinqor/content-automation-worker deploy",
-    "deploy:preview": "pnpm --filter @dinqor/bloghtml-preview-worker deploy"
+    "deploy:preview": "pnpm --filter @dinqor/bloghtml-preview-worker deploy",
+    "deploy:init": "node scripts/deploy-all.mjs --init",
+    "deploy:dry-run": "node scripts/deploy-all.mjs --dry-run",
+    "deploy:all": "node scripts/deploy-all.mjs"
   },
   "devDependencies": {
     "typescript": "5.9.3",

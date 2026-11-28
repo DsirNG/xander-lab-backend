@@ -1,14 +1,15 @@
 import { ModelProbeService } from "./services/model-probe-service.js";
 import { HttpModelProbeMapper } from "./mappers/http-model-probe-mapper.js";
-import { apiError, jsonResponse } from "@dinqor/worker-runtime";
+import { apiError, jsonResponse, maskSecret } from "@dinqor/worker-runtime";
 import type { ModelProviderRecord } from "./interfaces/model-provider-repository.js";
 import type { FeatureModelConfigRecord } from "./interfaces/feature-model-config-repository.js";
 import { ModelProviderService, type ModelProviderMutation } from "./services/model-provider-service.js";
 import { FeatureModelConfigService, MODEL_FEATURES } from "./services/feature-model-config-service.js";
 import { WechatCredentialService } from "./services/wechat-credential-service.js";
 import { VirtualPaySettingsService } from "./services/virtual-pay-settings-service.js";
+import { decryptSecret } from "./services/secret-service.js";
 
-export { decryptSecret } from "./services/secret-service.js";
+export { decryptSecret };
 
 export interface AdminUser {
   id: number;
@@ -96,13 +97,17 @@ function parseProviderModels(value: unknown): string | undefined | null {
   return JSON.stringify([...new Set(value.map((model: string) => model.trim()))]);
 }
 
-function providerView(row: ModelProviderRecord) {
+async function providerView(row: ModelProviderRecord, encryptionKey?: string) {
+  const decrypted = row.encryptedApiKey
+    ? await decryptSecret(row.encryptedApiKey, encryptionKey)
+    : null;
   return {
     id: Number(row.id),
     name: row.name,
     vendor: row.vendor,
     baseUrl: row.baseUrl,
     apiKeyConfigured: Boolean(row.encryptedApiKey),
+    apiKeyHint: maskSecret(decrypted),
     models: JSON.parse(row.modelsJson ?? "[]"),
     description: row.description,
     enabled: Boolean(row.enabled),
@@ -139,7 +144,8 @@ async function modelProviders(
   }
 
   if (collection && request.method === "GET") {
-    return success((await service.list()).map(providerView));
+    const rows = await service.list();
+    return success(await Promise.all(rows.map((row) => providerView(row, env.MODEL_PROVIDER_ENCRYPTION_KEY))));
   }
 
   if (collection && request.method === "POST") {
@@ -178,7 +184,7 @@ async function modelProviders(
     }, env.MODEL_PROVIDER_ENCRYPTION_KEY);
     const error = providerMutationError(result);
     if (error) return error;
-    return result.kind === "saved" ? success(providerView(result.provider)) : apiError(503, "供应商保存失败");
+    return result.kind === "saved" ? success(await providerView(result.provider, env.MODEL_PROVIDER_ENCRYPTION_KEY)) : apiError(503, "供应商保存失败");
   }
 
   const id = Number((enabledMatch ?? itemMatch)?.[1]);
@@ -191,7 +197,7 @@ async function modelProviders(
     const result = await service.setEnabled(id, body.enabled);
     const error = providerMutationError(result);
     if (error) return error;
-    return result.kind === "saved" ? success(providerView(result.provider)) : apiError(404, "供应商不存在");
+    return result.kind === "saved" ? success(await providerView(result.provider, env.MODEL_PROVIDER_ENCRYPTION_KEY)) : apiError(404, "供应商不存在");
   }
 
   if (itemMatch && request.method === "DELETE") {
@@ -237,7 +243,7 @@ async function modelProviders(
   }, env.MODEL_PROVIDER_ENCRYPTION_KEY);
   const error = providerMutationError(result);
   if (error) return error;
-  return result.kind === "saved" ? success(providerView(result.provider)) : apiError(404, "供应商不存在");
+  return result.kind === "saved" ? success(await providerView(result.provider, env.MODEL_PROVIDER_ENCRYPTION_KEY)) : apiError(404, "供应商不存在");
 }
 
 function featureView(row: FeatureModelConfigRecord) {
@@ -317,7 +323,7 @@ async function wechatCredential(
     || !["GET", "PUT", "DELETE"].includes(request.method)) return null;
   const auth = await requireAdmin(request, env.resolveUser!);
   if (auth) return auth;
-  if (request.method === "GET") return success(await service.adminView());
+  if (request.method === "GET") return success(await service.adminView(env.WECHAT_CREDENTIAL_ENCRYPTION_KEY));
   if (request.method === "DELETE") {
     await service.deleteAdminCredential();
     return success(null);
@@ -358,7 +364,7 @@ async function virtualPaySettings(
   if (url.pathname !== "/api/admin/virtual-pay-settings" || !["GET", "PUT"].includes(request.method)) return null;
   const auth = await requireAdmin(request, env.resolveUser!);
   if (auth) return auth;
-  if (request.method === "GET") return success(await service.get());
+  if (request.method === "GET") return success(await service.get(env.WECHAT_CREDENTIAL_ENCRYPTION_KEY));
   const body = await readObject(request);
   if (body instanceof Response) return body;
   if (typeof body.enabled !== "boolean") return apiError(400, "enabled 必须为布尔值");

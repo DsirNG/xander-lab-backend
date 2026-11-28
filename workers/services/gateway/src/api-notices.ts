@@ -1,8 +1,38 @@
 /** Additional public business notices shared by the API language boundary. */
 export const businessNotices: Record<string, string> = Object.fromEntries(`
+该服务当前处于维护模式，请稍后再试|This service is currently under maintenance. Please try again later
+目标服务不存在|Target service does not exist
+上游服务地址必须使用无凭据的 HTTPS 协议|The upstream service URL must use HTTPS without credentials
+集群配置中心暂不可用|The cluster configuration service is temporarily unavailable
 未知的功能标识|Unknown feature identifier
 可用积分不足，未执行扣除|Insufficient available points. No points were deducted
 图片输出格式不支持|Unsupported image output format
+无法连接 GitHub Actions，请稍后重试|Unable to connect to GitHub Actions. Please try again later
+GitHub Token 无效或缺少 Actions 触发权限|Invalid GitHub token or missing Actions workflow dispatch permission
+GitHub 仓库、工作流文件或分支不存在|The GitHub repository, workflow file or branch was not found
+触发 GitHub Actions 失败，请稍后重试|Failed to trigger GitHub Actions. Please try again later
+二维码图片格式无效或体积过大|Invalid QR code image format or file size exceeds limit
+小程序发布凭据加密密钥未正确配置|Mini program release credential encryption key is not configured
+小程序发布凭据无法读取，请重新保存密钥|Unable to read mini program release credentials. Save the keys again
+小程序发布配置参数不合法|Invalid mini program release settings
+回调 API 地址必须是有效的 HTTPS 地址|The callback API base URL must be a valid HTTPS URL
+小程序上传私钥格式不正确|Invalid WeChat mini program upload private key format
+GitHub Token 格式不正确|Invalid GitHub token format
+小程序发布操作类型不合法|Invalid mini program release action
+请先配置并保存微信小程序上传私钥|Configure and save the WeChat mini program upload private key first
+请先配置并保存 GitHub Token|Configure and save the GitHub token first
+请先配置有效的回调 API 地址|Configure a valid callback API base URL first
+构建分支名称不合法|Invalid build branch name
+CI 机器人编号须为 1 到 30|CI robot number must be between 1 and 30
+上传体验版需要有效版本号，例如 1.0.1|Uploading a trial build requires a valid version such as 1.0.1
+发布任务令牌无效或已过期|The release job token is invalid or expired
+发布任务令牌无效、已使用或已过期|The release job token is invalid, already used or expired
+微信小程序上传私钥未配置|The WeChat mini program upload private key is not configured
+发布任务结果状态不合法|Invalid release job completion status
+发布任务令牌无效或任务已结束|The release job token is invalid or the job has already finished
+请求体必须是 JSON 对象|The request body must be a JSON object
+小程序发布服务暂不可用|The mini program release service is temporarily unavailable
+小程序发布管理暂不可用，请检查数据库迁移|Mini program release management is unavailable. Check database migrations
 图片画幅比例不支持|Unsupported image aspect ratio
 本批图片均未能生成，请检查模型配置后重试|None of the images in this batch could be generated. Check the model configuration and try again
 模型响应超时，请稍后重试|The model response timed out. Please try again later

@@ -1,3 +1,4 @@
+import { maskSecret } from "@dinqor/worker-runtime";
 import type { MailSettingsRepository } from "../interfaces/mail-settings-repository.js";
 export class MailSettingsError extends Error {
   constructor(
@@ -79,12 +80,25 @@ export class MailSettingsService {
   }
   async view() {
     const row = await this.repository.find();
+    let rawKey: string | null = null;
+    if (row) {
+      if (row.encryptedApiKey) {
+        try {
+          rawKey = await this.decrypt(row.encryptedApiKey);
+        } catch {
+          rawKey = null;
+        }
+      }
+    } else {
+      rawKey = this.env.RESEND_API_KEY ?? null;
+    }
     return {
       provider: "resend",
       enabled:
         row?.enabled ?? !!(this.env.RESEND_API_KEY && this.env.MAIL_FROM),
       sender: row?.sender ?? this.env.MAIL_FROM ?? "",
       apiKeyConfigured: row ? !!row.encryptedApiKey : !!this.env.RESEND_API_KEY,
+      apiKeyHint: maskSecret(rawKey),
       encryptionReady: !!this.keyBytes(),
       source: row ? "admin" : "environment",
       updatedAt: row?.updatedAt ?? null,

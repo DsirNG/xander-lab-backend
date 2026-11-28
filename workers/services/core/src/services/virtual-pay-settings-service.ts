@@ -1,15 +1,17 @@
+import { maskSecret } from "@dinqor/worker-runtime";
 import type {
   VirtualPayProduct,
   VirtualPaySettingsInput,
   VirtualPaySettingsRecord,
   VirtualPaySettingsRepository,
 } from "../interfaces/virtual-pay-settings-repository.js";
-import { encryptSecret } from "./secret-service.js";
+import { decryptSecret, encryptSecret } from "./secret-service.js";
 
 export interface VirtualPaySettingsView {
   enabled: boolean;
   offerId: string;
   appKeyConfigured: boolean;
+  appKeyHint: string | null;
   plus: VirtualPayProduct;
   pro: VirtualPayProduct;
   ultra: VirtualPayProduct;
@@ -29,11 +31,12 @@ function productFromRow(row: VirtualPaySettingsRecord | null, tier: "plus" | "pr
   };
 }
 
-function view(row: VirtualPaySettingsRecord | null): VirtualPaySettingsView {
+function view(row: VirtualPaySettingsRecord | null, appKeyHint: string | null): VirtualPaySettingsView {
   return row ? {
     enabled: Boolean(row.enabled),
     offerId: row.offerId,
     appKeyConfigured: Boolean(row.encryptedAppKey),
+    appKeyHint,
     plus: productFromRow(row, "plus"),
     pro: productFromRow(row, "pro"),
     ultra: productFromRow(row, "ultra"),
@@ -42,6 +45,7 @@ function view(row: VirtualPaySettingsRecord | null): VirtualPaySettingsView {
     enabled: false,
     offerId: "",
     appKeyConfigured: false,
+    appKeyHint: null,
     plus: { productId: "", priceCents: 0, durationDays: 30 },
     pro: { productId: "", priceCents: 0, durationDays: 30 },
     ultra: { productId: "", priceCents: 0, durationDays: 30 },
@@ -52,8 +56,12 @@ function view(row: VirtualPaySettingsRecord | null): VirtualPaySettingsView {
 export class VirtualPaySettingsService {
   constructor(private readonly settings: VirtualPaySettingsRepository) {}
 
-  async get(): Promise<VirtualPaySettingsView> {
-    return view(await this.settings.findVirtualPaySettings());
+  async get(encryptionKey?: string): Promise<VirtualPaySettingsView> {
+    const row = await this.settings.findVirtualPaySettings();
+    const decrypted = row?.encryptedAppKey
+      ? await decryptSecret(row.encryptedAppKey, encryptionKey)
+      : null;
+    return view(row, maskSecret(decrypted));
   }
 
   async save(
@@ -83,6 +91,6 @@ export class VirtualPaySettingsService {
       ultra: input.ultra,
     };
     if (!await this.settings.saveVirtualPaySettings(saveInput)) return { kind: "save_failed" };
-    return { kind: "saved", view: await this.get() };
+    return { kind: "saved", view: await this.get(encryptionKey) };
   }
 }

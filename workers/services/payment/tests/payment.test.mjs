@@ -103,7 +103,9 @@ test("Payment public catalog and admin settings use the Java response envelope a
     body: JSON.stringify(enabledSettings()),
   }), env, service);
   assert.equal(saved.status, 200);
-  assert.equal((await saved.json()).data.appKeyConfigured, true);
+  const savedData = (await saved.json()).data;
+  assert.equal(savedData.appKeyConfigured, true);
+  assert.equal(savedData.appKeyHint, "live••••-key");
 
   const response = await handlePaymentRequest(
     new Request("https://payment.example/api/virtual-pay/products"), env, service,

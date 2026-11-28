@@ -27,10 +27,12 @@ test("managed mail persists encrypted keys, retains on blank edits, and disables
     );
     const stored = await repository.find();
     assert.equal(stored.encryptedApiKey.includes("managed-secret"), false);
+    const mailView = await service.view();
     assert.equal(
-      JSON.stringify(await service.view()).includes("managed-secret"),
+      JSON.stringify(mailView).includes("managed-secret"),
       false,
     );
+    assert.equal(mailView.apiKeyHint, "mana••••cret");
     await service.save(
       { enabled: true, sender: "mail@example.com", apiKey: "" },
       1,

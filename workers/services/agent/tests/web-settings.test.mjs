@@ -27,6 +27,7 @@ test("admin settings encrypt API keys, keep empty updates, replace/remove explic
   assert.ok(!JSON.stringify(f.row).includes("tvly-test-key"));
   assert.ok(!JSON.stringify(saved).includes("tvly-test-key"));
   assert.equal(saved.apiKeyConfigured, true);
+  assert.equal(saved.apiKeyHint, "tvly••••-key");
   assert.equal(saved.source, "admin");
   assert.equal((await f.service.runtime()).apiKey, "tvly-test-key");
   const original = f.row.encryptedApiKey;

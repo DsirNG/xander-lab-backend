@@ -2,6 +2,10 @@ import { handleRuntimeSettings, resolveRuntimeSettings } from "@dinqor/worker-ru
 import { handleAdminMailRequest } from "./controllers/admin-mail-controller.js";
 import { MailSettingsService } from "./services/mail-settings-service.js";
 import { D1MailSettingsMapper } from "./mappers/d1-mail-settings-mapper.js";
+import { handleMiniprogramReleaseRequest } from "./controllers/miniprogram-release-controller.js";
+import { MiniprogramReleaseService } from "./services/miniprogram-release-service.js";
+import { D1MiniprogramReleaseMapper } from "./mappers/d1-miniprogram-release-mapper.js";
+import { HttpGitHubWorkflowDispatcher } from "./mappers/github-actions-dispatch-mapper.js";
 import { apiError, createBusinessService } from "@dinqor/worker-runtime";
 import { handlePlatformConnectionRequest } from "./controllers/platform-connection-controller.js";
 import { PlatformConnectionService } from "./services/platform-connection-service.js";
@@ -51,6 +55,15 @@ const platformWorker = createBusinessService<PlatformEnvironment>("platform-inte
   const mailSettings = new MailSettingsService(new D1MailSettingsMapper(env.DB), env);
   const adminMail = await handleAdminMailRequest(request, mailSettings);
   if (adminMail) return adminMail;
+  const miniprogramRelease = await handleMiniprogramReleaseRequest(
+    request,
+    new MiniprogramReleaseService(
+      new D1MiniprogramReleaseMapper(env.DB),
+      new HttpGitHubWorkflowDispatcher(),
+      env,
+    ),
+  );
+  if (miniprogramRelease) return miniprogramRelease;
   const credentialService = new PlatformCredentialService(
     new D1PlatformCredentialMapper(env.DB), env.PLATFORM_CREDENTIAL_ENCRYPTION_KEY,
   );
@@ -142,6 +155,11 @@ const platformWorker = createBusinessService<PlatformEnvironment>("platform-inte
   if (reminderMailResponse) return reminderMailResponse;
   return handleVerificationMailRequest(request, mailService);
 }, async (request, env) => {
+  try {
+    env = await resolveRuntimeSettings(env, "platform-integration");
+  } catch {
+    return apiError(503, "Runtime settings are unavailable");
+  }
   const fileService = new PlatformFileService(
     new D1PlatformFileMapper(env.DB),
     new AliyunPlatformFileStorageMapper(env),
