@@ -1,4 +1,5 @@
-import type { AgentGeneratedImage, AgentImageGenerationPort } from "../interfaces/agent-image-generation-port.js";
+import { inspectAnimatedGif } from "@dinqor/worker-runtime/gif";
+import type { AgentGeneratedImage, AgentImageGenerationOptions, AgentImageGenerationPort } from "../interfaces/agent-image-generation-port.js";
 import type { AgentImageModelEndpoint } from "../interfaces/agent-image-model-gateway.js";
 import { AgentImageProviderError } from "../interfaces/agent-image-provider-error.js";
 
@@ -34,6 +35,8 @@ function imageData(value: unknown): { bytes: Uint8Array; contentType: string } {
   } else {
     const root = record(value);
     const data = Array.isArray(root.data) ? record(root.data[0]) : {};
+    const format = data.output_format ?? root.output_format;
+    if (["png", "jpeg", "webp", "gif"].includes(String(format))) contentType = `image/${format}`;
     const choices = Array.isArray(root.choices) ? record(root.choices[0]) : {};
     const message = record(choices.message);
     const content = message.content;
@@ -59,6 +62,8 @@ function imageData(value: unknown): { bytes: Uint8Array; contentType: string } {
   if (binary.length === 0 || binary.length > MAX_IMAGE_BYTES) throw new Error("Generated image exceeds the 20MB limit");
   const bytes = new Uint8Array(binary.length);
   for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index);
+  // GPT Image returns bare base64, often without MIME metadata.
+  if (bytes.length >= 6 && /^GIF8[79]a$/.test(new TextDecoder().decode(bytes.subarray(0, 6)))) contentType = "image/gif";
   return { bytes, contentType };
 }
 
@@ -114,18 +119,27 @@ export class OpenAiAgentImageMapper implements AgentImageGenerationPort {
   // Workers requires the global receiver when fetch is stored on an instance.
   constructor(private readonly fetcher: typeof fetch = fetch.bind(globalThis)) {}
 
-  async generate(endpoint: AgentImageModelEndpoint, prompt: string): Promise<AgentGeneratedImage> {
+  async generate(endpoint: AgentImageModelEndpoint, prompt: string, options?: AgentImageGenerationOptions): Promise<AgentGeneratedImage> {
+    const gif = options?.outputFormat === "gif";
+    const frameCount = options?.frameCount ?? 9;
+    const frameDurationMs = options?.frameDurationMs ?? 200;
+    if (gif && (endpoint.apiStyle !== "IMAGES_GENERATIONS" || !Number.isInteger(frameCount) || frameCount < 2 || frameCount > 16
+      || !Number.isInteger(frameDurationMs) || frameDurationMs < 20 || frameDurationMs > 2000)) {
+      throw new AgentImageProviderError("request");
+    }
     const path = endpoint.apiStyle === "IMAGES_GENERATIONS" ? "/images/generations" : "/chat/completions";
     const payload = endpoint.apiStyle === "IMAGES_GENERATIONS"
-      ? { model: endpoint.model, prompt, size: "1024x1024", n: 1, response_format: "b64_json" }
+      ? { model: endpoint.model, prompt, size: options?.size ?? (gif ? "auto" : "1024x1024"), n: 1,
+        ...(gif ? { output_format: "gif", frame_count: frameCount, frame_duration_ms: frameDurationMs }
+          : /^gpt-image-/i.test(endpoint.model) ? {} : { response_format: "b64_json" }) }
       : endpoint.apiStyle === "CHAT_COMPLETIONS"
-        ? { model: endpoint.model, messages: [{ role: "user", content: prompt }], modalities: ["image"], size: "1024x1024", n: 1 }
-        : { model: endpoint.model, prompt, size: "1024x1024", n: 1 };
+        ? { model: endpoint.model, messages: [{ role: "user", content: prompt }], modalities: ["image"], size: options?.size ?? "1024x1024", n: 1 }
+        : { model: endpoint.model, prompt, size: options?.size ?? "1024x1024", n: 1 };
     let response: Response;
     try {
       response = await this.fetcher(endpoint.baseUrl.replace(/\/+$/, "") + path, {
         method: "POST", headers: { authorization: `Bearer ${endpoint.apiKey}`, "content-type": "application/json" },
-        body: JSON.stringify(payload), redirect: "manual", signal: AbortSignal.timeout(90_000),
+        body: JSON.stringify(payload), redirect: "manual", signal: AbortSignal.timeout(gif ? 180_000 : 90_000),
       });
     } catch (error) {
       const timeout = error instanceof Error && ["TimeoutError", "AbortError"].includes(error.name);
@@ -139,13 +153,20 @@ export class OpenAiAgentImageMapper implements AgentImageGenerationPort {
     try { value = await readProviderJson(response); }
     catch { throw new AgentImageProviderError("response", response.status); }
     const parsed = decodedImage(value);
+    let animation: AgentGeneratedImage["animation"];
+    if (gif) {
+      try {
+        animation = inspectAnimatedGif(parsed.bytes);
+        if (parsed.contentType !== "image/gif") throw new Error("Expected GIF");
+      } catch { throw new AgentImageProviderError("image"); }
+    }
     const root = record(value);
     const usage = parsed.usage;
     const size = typeof record(Array.isArray(root.data) ? root.data[0] : null).size === "string"
-      ? record(Array.isArray(root.data) ? root.data[0] : null).size as string : "1024x1024";
+      ? record(Array.isArray(root.data) ? root.data[0] : null).size as string : animation ? `${animation.width}x${animation.height}` : "1024x1024";
     return {
       bytes: parsed.bytes, contentType: parsed.contentType, extension: extension(parsed.contentType),
-      model: endpoint.model, size, usage,
+      model: endpoint.model, size, usage, ...(animation ? { animation } : {}),
     };
   }
 }

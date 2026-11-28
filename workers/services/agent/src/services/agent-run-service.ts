@@ -85,6 +85,7 @@ function safeModelError(status: number): Error {
 
 const MAX_ANSWER_CHARS = 200_000;
 const MAX_TOOL_ARGUMENT_CHARS = 75_000;
+const MODEL_STREAM_TIMEOUT_MS = 120_000;
 
 async function consumeChatStream(
   response: Response,
@@ -1152,9 +1153,10 @@ export class AgentRunService {
           const toolEventId = await appendEvent(conversationId, runVersion, "tool_result", toolEvent);
           onEvent(toolEventId, "tool_result", toolEvent);
           let portraitSaved = false;
-          if (this.memory && isAssistantPortraitSaveRequest(history) && Number.isSafeInteger(result.assetId)) {
+          const resultAssetId = "assetId" in result ? result.assetId : undefined;
+          if (this.memory && isAssistantPortraitSaveRequest(history) && Number.isSafeInteger(resultAssetId)) {
             try {
-              await this.memory.saveAssistantPortrait(userId, result.assetId, conversationId);
+              await this.memory.saveAssistantPortrait(userId, resultAssetId as number, conversationId);
               portraitSaved = true;
             } catch (error) {
               console.warn("Agent assistant portrait memory save failed", {
@@ -1163,8 +1165,11 @@ export class AgentRunService {
               });
             }
           }
-          const answerText = `![${result.title}](${result.url})`
-            + (portraitSaved ? "\n\n已将这张图片保存为我的形象照，之后你说“给我你的形象”时我会直接发送它。" : "");
+          const answerText = "images" in result
+            ? result.images.flatMap(image => typeof image.url === "string"
+              ? [`![${String(image.title || "AI 生成图片")}](${image.url})`] : []).join("\n\n")
+            : `![${result.title}](${result.url})`
+              + (portraitSaved ? "\n\n已将这张图片保存为我的形象照，之后你说“给我你的形象”时我会直接发送它。" : "");
           const terminal = await finishTurn(answerText);
           onEvent(terminal.completeEventId, "complete", { status: "ready" });
           await this.chargeTurnQuietly(userId, conversationId, runVersion, modelResult);
@@ -1640,6 +1645,7 @@ export class AgentRunService {
       let firstDeltaMs: number | undefined;
       let upstreamStatus: number | undefined;
       let ok = false;
+      const requestSignal = AbortSignal.any([signal, AbortSignal.timeout(MODEL_STREAM_TIMEOUT_MS)]);
       try {
         const chatCompletions = endpoint.apiStyle === "CHAT_COMPLETIONS";
         const endpointUrl = endpoint.baseUrl.replace(/\/+$/, "")
@@ -1682,7 +1688,7 @@ export class AgentRunService {
           },
           body: JSON.stringify(payload),
           redirect: "manual",
-          signal,
+          signal: requestSignal,
         });
         headersMs = performance.now() - started;
         upstreamStatus = response.status;
@@ -1694,7 +1700,9 @@ export class AgentRunService {
         ok = true;
         return { ...completion, model: endpoint.model };
       } catch (error) {
-        lastError = error instanceof Error ? error : safeModelError(502);
+        lastError = signal.aborted ? (error instanceof Error ? error : safeModelError(502))
+          : requestSignal.aborted ? new ResponseError(504, "模型响应超时，请稍后重试")
+          : error instanceof Error ? error : safeModelError(502);
         if (signal.aborted || visibleDelta) throw lastError;
       } finally {
         console.info("agent.model.timing", { attempt: attempt + 1, model: endpoint.model,

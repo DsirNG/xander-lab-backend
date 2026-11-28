@@ -1,4 +1,8 @@
-import { createBusinessService } from "@dinqor/worker-runtime";
+import { handleRuntimeSettings, resolveRuntimeSettings } from "@dinqor/worker-runtime/settings";
+import { handleAdminMailRequest } from "./controllers/admin-mail-controller.js";
+import { MailSettingsService } from "./services/mail-settings-service.js";
+import { D1MailSettingsMapper } from "./mappers/d1-mail-settings-mapper.js";
+import { apiError, createBusinessService } from "@dinqor/worker-runtime";
 import { handlePlatformConnectionRequest } from "./controllers/platform-connection-controller.js";
 import { PlatformConnectionService } from "./services/platform-connection-service.js";
 import { handleCsdnPublicationRequest } from "./controllers/csdn-publication-controller.js";
@@ -40,6 +44,13 @@ import { VerificationMailService } from "./services/verification-mail-service.js
 import { TransactionalMailService } from "./services/transactional-mail-service.js";
 
 const platformWorker = createBusinessService<PlatformEnvironment>("platform-integration", async (request, env) => {
+  const runtimeResponse = await handleRuntimeSettings(request, env, "platform-integration");
+  if (runtimeResponse) return runtimeResponse;
+  try { env = await resolveRuntimeSettings(env, "platform-integration"); } catch { return apiError(503, "Runtime settings are unavailable"); }
+
+  const mailSettings = new MailSettingsService(new D1MailSettingsMapper(env.DB), env);
+  const adminMail = await handleAdminMailRequest(request, mailSettings);
+  if (adminMail) return adminMail;
   const credentialService = new PlatformCredentialService(
     new D1PlatformCredentialMapper(env.DB), env.PLATFORM_CREDENTIAL_ENCRYPTION_KEY,
   );
@@ -117,8 +128,16 @@ const platformWorker = createBusinessService<PlatformEnvironment>("platform-inte
   const csdnPublication = await handleCsdnPublicationRequest(request, csdnPublicationService);
   if (csdnPublication) return csdnPublication;
 
-  const mailService = new VerificationMailService(new ResendVerificationMailMapper(env));
-  const reminderMail = new TransactionalMailService(new ResendTransactionalMailMapper(env));
+  const mailPath = new URL(request.url).pathname;
+  const managedMail = mailPath === "/internal/platform-integration/mail/reminder"
+    || mailPath === "/internal/mail/verification-code";
+  let mailEnv = env;
+  if (managedMail) {
+    try { mailEnv = { ...env, ...await mailSettings.runtime() }; }
+    catch { return apiError(503, "邮件配置暂不可用"); }
+  }
+  const mailService = new VerificationMailService(new ResendVerificationMailMapper(mailEnv, managedMail ? mailSettings : undefined));
+  const reminderMail = new TransactionalMailService(new ResendTransactionalMailMapper(mailEnv, managedMail ? mailSettings : undefined));
   const reminderMailResponse = await handleTransactionalMailRequest(request, env, reminderMail);
   if (reminderMailResponse) return reminderMailResponse;
   return handleVerificationMailRequest(request, mailService);
@@ -159,6 +178,7 @@ export default {
     env: PlatformEnvironment,
     context?: ScheduledContextLike,
   ): Promise<void> {
+    env = await resolveRuntimeSettings(env, "platform-integration");
     const now = new Date(controller.scheduledTime).toISOString();
     const work = Promise.all([
       new D1McpOAuthMapper(env.DB).cleanupExpired(now),

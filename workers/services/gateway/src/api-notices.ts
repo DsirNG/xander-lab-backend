@@ -1,5 +1,18 @@
 /** Additional public business notices shared by the API language boundary. */
 export const businessNotices: Record<string, string> = Object.fromEntries(`
+未知的功能标识|Unknown feature identifier
+可用积分不足，未执行扣除|Insufficient available points. No points were deducted
+图片输出格式不支持|Unsupported image output format
+图片画幅比例不支持|Unsupported image aspect ratio
+本批图片均未能生成，请检查模型配置后重试|None of the images in this batch could be generated. Check the model configuration and try again
+模型响应超时，请稍后重试|The model response timed out. Please try again later
+指定的图片模型无效|Invalid requested image model
+指定的模型未配置当前图片生成能力|The requested model is not configured for this image capability
+GIF 生成模型尚未配置，请在功能模型配置中启用 GIF 生成|GIF generation is not configured. Enable it in Feature Model Configs
+GIF 帧数须为 2 到 16，帧间隔须为 20 到 2000 毫秒，且仅用于 GIF 输出|GIF requires 2 to 16 frames and a frame delay of 20 to 2000 ms. These controls only apply to GIF output
+GIF 帧数须为 2 到 16，帧间隔须为 20 到 2000 毫秒|GIF requires 2 to 16 frames and a frame delay of 20 to 2000 ms
+GIF 生成功能只支持 IMAGES_GENERATIONS 接口风格|GIF generation only supports the IMAGES_GENERATIONS API style
+动画参数仅用于 GIF 输出|Animation controls only apply to GIF output
 PPT 素材下载失败，请选择其他来源|Could not download the image. Choose another source.
 PPT 素材文件过大|The source image is too large.
 PPT 素材重定向无效|Invalid image redirect.

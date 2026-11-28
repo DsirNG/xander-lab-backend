@@ -8,9 +8,17 @@
       "types": "./src/index.ts",
       "default": "./src/index.ts"
     },
+    "./gif": {
+      "types": "./src/gif.ts",
+      "default": "./src/gif.ts"
+    },
     "./oss": {
       "types": "./src/oss.ts",
       "default": "./src/oss.ts"
+    },
+    "./settings": {
+      "types": "./src/settings.ts",
+      "default": "./src/settings.ts"
     }
   }
 }

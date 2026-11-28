@@ -582,3 +582,92 @@ test("internal immediate-email sending is never exposed through the public Gatew
     }), environment());
   assert.equal(response.status, 404);
 });
+
+
+test("operations, quota and mail routes require admin and route to the owning service", async () => {
+  const routes = [
+    ["GET", "/runtime-settings/core", "core"],
+    ["PUT", "/runtime-settings/core", "core"],
+    ["GET", "/runtime-settings/agent", "agent"],
+    ["PUT", "/runtime-settings/agent", "agent"],
+    ["GET", "/runtime-settings/payment", "payment"],
+    ["PUT", "/runtime-settings/payment", "payment"],
+    ["GET", "/runtime-settings/content-automation", "content"],
+    ["PUT", "/runtime-settings/content-automation", "content"],
+    ["GET", "/runtime-settings/platform-integration", "integration"],
+    ["PUT", "/runtime-settings/platform-integration", "integration"],
+    ["GET", "/operations/overview", "core"],
+    ["GET", "/operations/ledger", "core"],
+    ["GET", "/users/2/overview", "core"],
+    ["POST", "/users/2/points-grants", "core"],
+    ["GET", "/operations/agent", "agent"],
+    ["GET", "/operations/payment", "payment"],
+    ["GET", "/operations/content", "content"],
+    ["GET", "/mail", "integration"],
+    ["PUT", "/mail", "integration"],
+    ["GET", "/mail/logs", "integration"],
+  ];
+  const forwarded = [];
+  await withFetch(
+    async (input, init) => {
+      const req = asRequest(input, init);
+      if (new URL(req.url).pathname === "/internal/agent/auth/resolve")
+        return authResolverResponse(17);
+      forwarded.push(req);
+      return Response.json({ code: 200, message: "success", data: {} });
+    },
+    async () => {
+      for (const [method, path, owner] of routes) {
+        const url = "https://gateway.example/api/admin" + path;
+        assert.equal(
+          (
+            await gatewayWorker.fetch(
+              new Request(url, {
+                method,
+                headers: { "x-user-id": "1", "x-user-role": "ADMIN" },
+              }),
+              environment(),
+            )
+          ).status,
+          401,
+        );
+        assert.equal(
+          (
+            await gatewayWorker.fetch(
+              new Request(url, {
+                method,
+                headers: { authorization: `Bearer ${signToken()}` },
+              }),
+              environment(),
+            )
+          ).status,
+          403,
+        );
+        const res = await gatewayWorker.fetch(
+          new Request(url, {
+            method,
+            headers: {
+              authorization: `Bearer ${signToken({ role: "ADMIN" })}`,
+              "x-user-id": "999",
+              "x-user-role": "USER",
+            },
+          }),
+          environment(),
+        );
+        assert.equal(res.status, 200);
+        assert.equal(
+          new URL(forwarded.at(-1).url).origin,
+          `https://${owner}.example`,
+        );
+        assert.equal(
+          forwarded.at(-1).headers.get("x-user-id"),
+          owner === "core" ? null : "17",
+        );
+        assert.equal(
+          forwarded.at(-1).headers.get("x-user-role"),
+          owner === "core" ? null : "ADMIN",
+        );
+      }
+    },
+  );
+});

@@ -13,6 +13,8 @@ export interface ModelProbeInput {
   imageDataUrl?: string;
   maxOutputTokens?: number;
   imageSize?: string;
+  frameCount?: number;
+  frameDurationMs?: number;
 }
 export interface ModelProbeError {
   message: string;

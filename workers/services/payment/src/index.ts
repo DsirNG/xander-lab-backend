@@ -1,4 +1,8 @@
-import { createBusinessService } from "@dinqor/worker-runtime";
+import { handleRuntimeSettings, resolveRuntimeSettings } from "@dinqor/worker-runtime/settings";
+import { handleAdminReportRequest } from "./controllers/admin-report-controller.js";
+import { AdminReportService } from "./services/admin-report-service.js";
+import { D1AdminReportMapper } from "./mappers/d1-admin-report-mapper.js";
+import { apiError, createBusinessService } from "@dinqor/worker-runtime";
 import { handlePaymentRequest } from "./controllers/payment-controller.js";
 import type { PaymentEnvironment } from "./interfaces/payment-environment.js";
 import { CorePaymentMapper } from "./mappers/core-payment-mapper.js";
@@ -17,6 +21,13 @@ import { AlipayOrderService } from "./services/alipay-order-service.js";
 import { D1PaymentRefundMapper } from "./mappers/d1-payment-refund-mapper.js";
 import { PaymentRefundService } from "./services/payment-refund-service.js";
 const paymentWorker = createBusinessService<PaymentEnvironment>("payment", async (request, env) => {
+
+  const runtimeResponse = await handleRuntimeSettings(request, env, "payment");
+  if (runtimeResponse) return runtimeResponse;
+  try { env = await resolveRuntimeSettings(env, "payment"); } catch { return apiError(503, "Runtime settings are unavailable"); }
+  const adminReport = await handleAdminReportRequest(request,
+    new AdminReportService(new D1AdminReportMapper(env.DB)));
+  if (adminReport) return adminReport;
   const settings = new PaymentSettingsService(new D1PaymentSettingsMapper(env.DB));
   const core = new CorePaymentMapper(env);
   const alipayResponse = await handleAlipayRequest(request, () => {
@@ -38,6 +49,7 @@ const paymentWorker = createBusinessService<PaymentEnvironment>("payment", async
 export default {
   ...paymentWorker,
   async scheduled(_event: unknown, env: PaymentEnvironment) {
+    env = await resolveRuntimeSettings(env, "payment");
     const core=new CorePaymentMapper(env);
     await new PaymentRefundService(new D1PaymentOrderMapper(env.DB),new D1PaymentRefundMapper(env.DB),core,
       new WechatVirtualPayMapper(env,core),new PaymentSettingsService(new D1PaymentSettingsMapper(env.DB)),env).sweep();

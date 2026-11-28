@@ -1,11 +1,29 @@
 import type { AgentImageTask, AgentImageTaskStorage } from "../interfaces/agent-image-task.js";
 import type { AgentTurnRepository } from "../interfaces/agent-run-repository.js";
-import { AgentImageError, type AgentImageService } from "./agent-image-service.js";
+import { AgentImageError, imageBatchItemArgs, type AgentImageService } from "./agent-image-service.js";
 
-interface StoredTask extends AgentImageTask { started: boolean; done: boolean }
+interface BatchImage {
+  index: number;
+  status: "completed" | "failed";
+  result?: Record<string, unknown>;
+  error?: string;
+}
+
+interface StoredTask extends AgentImageTask {
+  started: boolean;
+  done: boolean;
+  requestedCount: number;
+  nextIndex: number;
+  images: BatchImage[];
+  startedAt: number;
+  expiresAt: number;
+}
+
 const INTERRUPTED = "图片生成任务已中断，请重试。";
+const SINGLE_IMAGE_WATCHDOG_MS = 8 * 60_000;
+const BATCH_IMAGE_WATCHDOG_MS = 35 * 60_000;
 
-/** Durable execution never repeats a provider request after an uncertain interruption. */
+/** Durable execution advances one image per alarm so each result survives worker restarts. */
 export class AgentImageTaskService {
   constructor(
     private readonly storage: AgentImageTaskStorage,
@@ -16,7 +34,15 @@ export class AgentImageTaskService {
   async start(task: AgentImageTask): Promise<void> {
     const existing = await this.storage.get<StoredTask>("task");
     if (existing?.done) return;
-    if (!existing) await this.storage.put("task", { ...task, started: false, done: false });
+    if (!existing) {
+      const requestedCount = this.images.batchCount(task.args);
+      const startedAt = Date.now();
+      const watchdog = requestedCount > 1 ? BATCH_IMAGE_WATCHDOG_MS : SINGLE_IMAGE_WATCHDOG_MS;
+      await this.storage.put("task", {
+        ...task, started: false, done: false, requestedCount, nextIndex: 0, images: [],
+        startedAt, expiresAt: startedAt + watchdog,
+      } satisfies StoredTask);
+    }
     // The alarm is durable before start is acknowledged to the HTTP caller.
     // Retrying start must not move a running task's watchdog forward.
     if (!existing?.started) await this.storage.setAlarm(Date.now() + 1);
@@ -36,8 +62,14 @@ export class AgentImageTaskService {
       await this.finish(task);
       return;
     }
-    await this.storage.put("task", { ...task, started: true });
-    await this.storage.setAlarm(Date.now() + 8 * 60_000);
+    if (Date.now() >= task.expiresAt) {
+      await this.repository.failTurn(userId, conversationId, runVersion, "图片批量生成超时，请减少数量后重试。");
+      await this.finish(task);
+      return;
+    }
+
+    const index = task.nextIndex;
+    const requestedCount = task.requestedCount;
     const invocationId = `image-${conversationId}-${runVersion}`;
     const startedAt = new Date().toISOString();
     const append = (type: string, data: unknown) => this.repository.appendEvent(conversationId, runVersion, type, data);
@@ -46,30 +78,78 @@ export class AgentImageTaskService {
         throw new DOMException("The operation was aborted", "AbortError");
       }
     };
+    await this.storage.put("task", { ...task, started: true });
+    const watchdog = requestedCount > 1 ? BATCH_IMAGE_WATCHDOG_MS : SINGLE_IMAGE_WATCHDOG_MS;
+    await this.storage.setAlarm(Math.min(task.expiresAt, Date.now() + watchdog));
+
     let progressQueue = Promise.resolve();
     const progress = (percent: number, stage: string) => {
       progressQueue = progressQueue.then(async () => {
         await append("tool_progress", { tool: "image_generate", invocationId, outputType: "image",
-          progress: percent, estimated: percent < 100, stage, startedAt });
+          progress: percent, estimated: percent < 100, stage, startedAt,
+          requestedCount, currentIndex: index + 1, completedCount: task.images.filter(image => image.status === "completed").length });
       });
       return progressQueue;
     };
     let timer: ReturnType<typeof setInterval> | undefined;
     try {
       if (conversation.cancelRequested) throw new AgentImageError(409, "图片生成已停止。");
-      await append("tool_start", { tool: "image_generate", invocationId, phase: "start", startedAt, outputType: "image" });
-      await progress(5, "generating");
-      const started = Date.now();
+      if (index === 0) await append("tool_start", { tool: "image_generate", invocationId, phase: "start", startedAt,
+        outputType: "image", requestedCount, request: task.args });
+      await progress(Math.floor(index / requestedCount * 100), "generating");
+      const imageStarted = Date.now();
       timer = setInterval(() => {
-        void progress(Math.min(90, Math.floor(5 + 85 * (1 - Math.exp(-(Date.now() - started) / 35_000)))),
-          "generating").catch(() => { clearInterval(timer); });
+        const local = Math.min(0.9, 0.85 * (1 - Math.exp(-(Date.now() - imageStarted) / 35_000)));
+        void progress(Math.floor((index + local) / requestedCount * 100), "generating").catch(() => { clearInterval(timer); });
       }, 2_000);
-      const result = await this.images.generate(userId, conversationId, runVersion, task.args, undefined, ensureActive);
+
+      let item: BatchImage;
+      try {
+        const result = await this.images.generateOne(userId, conversationId, runVersion,
+          imageBatchItemArgs(task.args, index, requestedCount), undefined, ensureActive);
+        item = { index, status: "completed", result };
+      } catch (error) {
+        if (await this.repository.isCancellationRequested(userId, conversationId, runVersion)) {
+          await this.finish(task);
+          return;
+        }
+        item = { index, status: "failed", error: error instanceof AgentImageError ? error.message : "图片生成失败" };
+      }
       clearInterval(timer);
+      await progressQueue.catch(() => {});
       await ensureActive();
-      await progress(100, "completed");
+      const images = [...task.images, item];
+      const nextIndex = index + 1;
+      const updated: StoredTask = { ...task, started: false, nextIndex, images };
+      await progress(Math.floor(nextIndex / requestedCount * 100), nextIndex === requestedCount ? "completed" : "generating");
+      await progressQueue;
+
+      if (nextIndex < requestedCount) {
+        await this.storage.put("task", updated);
+        await this.storage.setAlarm(Date.now() + 1);
+        return;
+      }
+
+      const successful = images.filter((image): image is BatchImage & { result: Record<string, unknown> } =>
+        image.status === "completed" && Boolean(image.result));
+      if (!successful.length) {
+        const message = images.find(image => image.error)?.error || "本批图片均未能生成，请检查模型配置后重试";
+        await append("tool_error", { tool: "image_generate", invocationId, error: message });
+        await this.repository.failTurn(userId, conversationId, runVersion, message);
+        await this.finish(updated);
+        return;
+      }
+
+      const result = requestedCount === 1
+        ? successful[0].result
+        : { ok: true, requestedCount, completedCount: successful.length, failedCount: requestedCount - successful.length,
+          images: images.map(image => image.status === "completed"
+            ? { index: image.index, status: image.status, ...image.result }
+            : { index: image.index, status: image.status, error: image.error || "图片生成失败" }) };
       await append("tool_result", { tool: "image_generate", invocationId, result });
-      await this.repository.finishTurn(userId, conversationId, runVersion, `![${result.title}](${result.url})`);
+      const answer = successful.map(({ result: image }) => `![${String(image.title || "AI 生成图片")}](${String(image.url)})`).join("\n\n");
+      await this.repository.finishTurn(userId, conversationId, runVersion, answer);
+      await this.finish(updated);
     } catch (error) {
       clearInterval(timer);
       await progressQueue.catch(() => {});
@@ -80,14 +160,14 @@ export class AgentImageTaskService {
       const message = error instanceof AgentImageError ? error.message : "图片生成失败，请重试。";
       await append("tool_error", { tool: "image_generate", invocationId, error: message });
       await this.repository.failTurn(userId, conversationId, runVersion, message);
+      await this.finish(task);
     } finally {
       clearInterval(timer);
     }
-    await this.finish(task);
   }
 
   private async finish(task: StoredTask) {
-    await this.storage.put("task", { ...task, done: true });
+    await this.storage.put("task", { ...task, done: true, started: false });
     await this.storage.deleteAlarm();
   }
 }

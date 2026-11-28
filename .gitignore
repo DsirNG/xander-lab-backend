@@ -44,4 +44,12 @@ apps/core-host/src/main/resources/application-local.yml
 
 # Local Wrangler email deployment snapshot (dependencies, cache, and logs).
 /.wrangler-email-deploy/
+/.wrangler/
+workers/.temp-*
+workers/.tmp-*
+workers/services/*/.admin-release.jsonc
+workers/services/*/.ppt-*.json
+workers/services/*/.ppt-*.jsonc
+workers/services/*/.release-current-*
+workers/services/*/.wrangler.security.deploy.jsonc
 

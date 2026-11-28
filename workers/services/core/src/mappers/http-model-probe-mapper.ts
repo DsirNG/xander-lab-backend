@@ -1,4 +1,5 @@
 import type { ModelProbeError, ModelProbeInput, ModelProbePort, ModelProbeResult } from "../interfaces/model-probe.js";
+import { inspectAnimatedGif } from "@dinqor/worker-runtime/gif";
 
 const MAX_RESPONSE_BYTES = 20 * 1024 * 1024;
 const MAX_ERROR_BYTES = 64 * 1024;
@@ -66,7 +67,11 @@ function imageOutput(body: Record<string, unknown>, message: Record<string, unkn
   const add = (value: unknown) => { const image = safeImage(value); if (image && !images.includes(image) && images.length < 4) images.push(image); };
   for (const raw of [...(Array.isArray(body.data) ? body.data : []), ...(Array.isArray(message.images) ? message.images : []), ...(Array.isArray(message.content) ? message.content : [])]) {
     const item = record(raw);
-    if (typeof item.b64_json === "string") add(`data:image/png;base64,${item.b64_json}`);
+    if (typeof item.b64_json === "string") {
+      const format = item.output_format ?? body.output_format;
+      const mime = item.b64_json.startsWith("R0lGOD") ? "gif" : ["jpeg", "webp", "gif"].includes(String(format)) ? String(format) : "png";
+      add(`data:image/${mime};base64,${item.b64_json}`);
+    }
     add(item.url ?? record(item.image_url).url ?? item.image_url);
   }
   if (typeof message.content === "string") {
@@ -109,9 +114,12 @@ export class HttpModelProbeMapper implements ModelProbePort {
     if (base.protocol !== "https:" || base.username || base.password || base.search || base.hash
       || !host.includes(".") || host.endsWith(".local") || host.endsWith(".localhost")
       || host.endsWith(".internal") || host.includes(":") || /^[\d.]+$/.test(host)) return result(false, "invalid_url");
-    const image = input.featureKey === "blog_agent_image";
+    const gif = input.featureKey === "blog_agent_gif";
+    const image = input.featureKey === "blog_agent_image" || gif;
     const vision = input.featureKey === "img2three_vision";
     const style = input.apiStyle;
+    if (gif && (style !== "IMAGES_GENERATIONS" || !Number.isInteger(input.frameCount ?? 9) || (input.frameCount ?? 9) < 2 || (input.frameCount ?? 9) > 16
+      || !Number.isInteger(input.frameDurationMs ?? 200) || (input.frameDurationMs ?? 200) < 20 || (input.frameDurationMs ?? 200) > 2000)) return result(false, "invalid_response");
     if (input.model && !input.prompt?.trim()) return result(false, "prompt_required");
     if (style === "DASHSCOPE_ASR") return result(false, "audio_required");
     if (vision && !input.imageDataUrl) return result(false, "image_required");
@@ -123,6 +131,7 @@ export class HttpModelProbeMapper implements ModelProbePort {
       if (style === "IMAGES_GENERATIONS" || style === "CHAT_PROMPT") {
         path = style === "IMAGES_GENERATIONS" ? "/images/generations" : "/chat/completions";
         payload = { model: input.model, prompt, n: 1, ...dimensions };
+        if (gif) Object.assign(payload, { output_format: "gif", size: input.imageSize || "auto", frame_count: input.frameCount ?? 9, frame_duration_ms: input.frameDurationMs ?? 200 });
       } else if (style === "RESPONSES") {
         path = "/responses";
         payload = { model: input.model, stream: false, input: [...previous, { role: "user", content: vision
@@ -136,7 +145,7 @@ export class HttpModelProbeMapper implements ModelProbePort {
       }
     }
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), image ? 90_000 : 60_000);
+    const timer = setTimeout(() => controller.abort(), gif ? 180_000 : image ? 90_000 : 60_000);
     try {
       const response = await this.fetcher(input.baseUrl.replace(/\/+$/, "") + path, {
         method: payload ? "POST" : "GET", redirect: "manual", signal: controller.signal,
@@ -164,6 +173,13 @@ export class HttpModelProbeMapper implements ModelProbePort {
       const choice = record(Array.isArray(body.choices) ? body.choices[0] : undefined);
       const message = record(choice.message);
       const images = imageOutput(body, message);
+      if (gif) {
+        // A successful HTTP response or .gif URL alone does not prove animation support.
+        try {
+          if (!images.length || !images[0].startsWith("data:image/gif;base64,")) throw new Error("Expected inline GIF");
+          inspectAnimatedGif(Uint8Array.from(atob(images[0].split(",")[1]), char => char.charCodeAt(0)));
+        } catch { return result(false, "invalid_response", response); }
+      }
       let text = textOutput(body, choice, message);
       if (style === "RESPONSES") {
         text = typeof body.output_text === "string" ? body.output_text : (Array.isArray(body.output) ? body.output : [])

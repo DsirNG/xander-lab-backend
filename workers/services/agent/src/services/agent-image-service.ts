@@ -4,22 +4,89 @@ import type { AgentImageMediaPort } from "../interfaces/agent-image-media-port.j
 import type { AgentImageModelGateway } from "../interfaces/agent-image-model-gateway.js";
 import { AgentImageProviderError } from "../interfaces/agent-image-provider-error.js";
 import type { AgentImagePreview } from "../interfaces/agent-image-preview.js";
+import type { AgentImageGenerationOptions } from "../interfaces/agent-image-generation-port.js";
+import { inspectAnimatedGif } from "@dinqor/worker-runtime/gif";
 
-const IMAGE_STYLE = "生成一张构图完整、风格鲜明、适合展示的知识插图或封面图，画面主次分明、层次丰富，不添加水印；如包含文字，保持简短清晰。用户要求：";
+const IMAGE_STYLE = "生成一张完整、清晰、符合用户指定主题与用途的图片，遵循指定风格、构图和画幅，不添加水印；如包含文字，按提示词准确呈现。用户要求：";
+export const MAX_IMAGE_BATCH_COUNT = 10;
+
+const ASPECT_RATIO_SIZES: Record<string, string> = {
+  "1:1": "1024x1024",
+  "9:16": "864x1536",
+  "16:9": "1536x864",
+  "4:5": "1024x1280",
+  "3:4": "768x1024",
+  "3:2": "1536x1024",
+  "2:3": "1024x1536",
+};
+
+export function imageBatchCount(input: unknown, maxCount = MAX_IMAGE_BATCH_COUNT): number {
+  if (!input || typeof input !== "object" || Array.isArray(input)) throw new AgentImageError(400, "图片生成参数无效");
+  const count = (input as Record<string, unknown>).count ?? 1;
+  if (typeof count !== "number" || !Number.isInteger(count) || count < 1 || count > maxCount) {
+    throw new AgentImageError(400, `图片数量须为 1 到 ${maxCount} 张`);
+  }
+  return count;
+}
+
+export function imageBatchItemArgs(input: unknown, index: number, count: number): Record<string, unknown> {
+  if (!input || typeof input !== "object" || Array.isArray(input)) throw new AgentImageError(400, "图片生成参数无效");
+  const value = input as Record<string, unknown>;
+  const args = { ...value };
+  delete args.count;
+  if (count > 1) {
+    const prompt = typeof value.prompt === "string" ? value.prompt.trim() : "";
+    const variation = `\n\n这是 ${count} 个独立设计方案中的第 ${index + 1} 个。保持主题与品牌要求一致，但让视觉构思明显不同；只生成一个完整画面，不要拼版或展示多款缩略图。 Create variation ${index + 1} of ${count}: keep the same subject and brand requirements while changing the visual concept clearly. Generate one standalone image, not a collage or contact sheet.`;
+    args.prompt = prompt.slice(0, 2_000 - variation.length) + variation;
+    const title = typeof value.title === "string" ? value.title.trim() : "AI 生成图片";
+    args.title = `${title} ${index + 1}`.slice(0, 120);
+  }
+  return args;
+}
 
 export class AgentImageError extends Error {
   constructor(readonly status: number, message: string) { super(message); }
 }
 
 export class AgentImageService {
+  readonly maxBatchCount: number;
+
   constructor(
     private readonly gateway: AgentImageModelGateway,
     private readonly generator: AgentImageGenerationPort,
     private readonly media: AgentImageMediaPort,
     private readonly billing: AgentBillingPort,
-  ) {}
+    maxBatchCount?: string,
+  ) {
+    const configuredLimit = maxBatchCount === undefined ? MAX_IMAGE_BATCH_COUNT : Number(maxBatchCount);
+    this.maxBatchCount = Number.isInteger(configuredLimit) && configuredLimit >= 1 && configuredLimit <= MAX_IMAGE_BATCH_COUNT
+      ? configuredLimit : MAX_IMAGE_BATCH_COUNT;
+  }
+
+  batchCount(input: unknown): number { return imageBatchCount(input, this.maxBatchCount); }
 
   async generate(userId: number, conversationId: number, runVersion: number, input: unknown,
+    onPreview?: (preview: AgentImagePreview) => Promise<void>,
+    ensureActive: () => Promise<void> = async () => {}) {
+    const count = this.batchCount(input);
+    if (count === 1) return this.generateOne(userId, conversationId, runVersion, input, onPreview, ensureActive);
+    const images: Array<Record<string, unknown>> = [];
+    for (let index = 0; index < count; index++) {
+      await ensureActive();
+      try {
+        const result = await this.generateOne(userId, conversationId, runVersion,
+          imageBatchItemArgs(input, index, count), undefined, ensureActive);
+        images.push({ index, status: "completed", ...result });
+      } catch {
+        images.push({ index, status: "failed", error: "图片生成失败" });
+      }
+    }
+    const completedCount = images.filter(image => image.status === "completed").length;
+    if (!completedCount) throw new AgentImageError(502, "本批图片均未能生成，请检查模型配置后重试");
+    return { ok: true, requestedCount: count, completedCount, failedCount: count - completedCount, images };
+  }
+
+  async generateOne(userId: number, conversationId: number, runVersion: number, input: unknown,
     onPreview?: (preview: AgentImagePreview) => Promise<void>,
     ensureActive: () => Promise<void> = async () => {}) {
     if (!Number.isSafeInteger(userId) || userId < 1 || !input || typeof input !== "object" || Array.isArray(input)) {
@@ -29,20 +96,52 @@ export class AgentImageService {
     const prompt = typeof value.prompt === "string" ? value.prompt.trim() : "";
     const title = typeof value.title === "string" ? value.title.trim().slice(0, 120) : "";
     if (!prompt || prompt.length > 2_000) throw new AgentImageError(400, "图片生成工具缺少有效参数 prompt");
+    const outputFormat = value.output_format ?? "png";
+    if (outputFormat !== "png" && outputFormat !== "gif") throw new AgentImageError(400, "图片输出格式不支持");
+    const gif = outputFormat === "gif";
+    const aspectRatio = value.aspect_ratio ?? "1:1";
+    if (typeof aspectRatio !== "string" || !ASPECT_RATIO_SIZES[aspectRatio]) throw new AgentImageError(400, "图片画幅比例不支持");
+    const frameCount = value.frame_count ?? 9;
+    const frameDurationMs = value.frame_duration_ms ?? 200;
+    if (gif && (typeof frameCount !== "number" || !Number.isInteger(frameCount) || frameCount < 2 || frameCount > 16
+      || typeof frameDurationMs !== "number" || !Number.isInteger(frameDurationMs) || frameDurationMs < 20 || frameDurationMs > 2000)
+      || !gif && (value.frame_count !== undefined || value.frame_duration_ms !== undefined)) {
+      throw new AgentImageError(400, "GIF 帧数须为 2 到 16，帧间隔须为 20 到 2000 毫秒，且仅用于 GIF 输出");
+    }
+    if (value.model !== undefined && (typeof value.model !== "string" || !value.model.trim() || value.model.length > 100)) {
+      throw new AgentImageError(400, "指定的图片模型无效");
+    }
+    const options: AgentImageGenerationOptions = { outputFormat, size: ASPECT_RATIO_SIZES[aspectRatio],
+      ...(gif ? { frameCount: frameCount as number, frameDurationMs: frameDurationMs as number } : {}) };
 
     let configured: Awaited<ReturnType<AgentImageModelGateway["candidates"]>>;
-    try { configured = await this.gateway.candidates(); }
+    try { configured = await this.gateway.candidates(outputFormat); }
     catch { throw new AgentImageError(503, "图片生成模型配置暂不可用"); }
-    if (configured.managed && configured.endpoints.length === 0) {
-      throw new AgentImageError(503, "图片生成模型尚未配置");
+    let endpoints = configured.endpoints.filter(endpoint => !gif || endpoint.apiStyle === "IMAGES_GENERATIONS");
+    if (!endpoints.length) throw new AgentImageError(503, gif ? "GIF 生成模型尚未配置，请在功能模型配置中启用 GIF 生成" : "图片生成模型尚未配置");
+    if (typeof value.model === "string") {
+      const requested = value.model.trim().toLowerCase();
+      endpoints = endpoints.filter(endpoint => endpoint.model.toLowerCase() === requested
+        || /^\d+\.\d+$/.test(requested) && (endpoint.model.toLowerCase() === `gpt-image-${requested}`
+          || endpoint.model.toLowerCase().startsWith(`gpt-image-${requested}-`)));
+      if (!endpoints.length) throw new AgentImageError(400, "指定的模型未配置当前图片生成能力");
     }
-    if (configured.endpoints.length === 0) throw new AgentImageError(503, "图片生成模型尚未配置");
 
     let generated: Awaited<ReturnType<AgentImageGenerationPort["generate"]>> | null = null;
-    for (const endpoint of configured.endpoints) {
+    for (const endpoint of endpoints) {
       await ensureActive();
       try {
-        generated = await this.generator.generate(endpoint, IMAGE_STYLE + prompt);
+        const ratioPrompt = `请严格使用 ${aspectRatio} 画幅（${ASPECT_RATIO_SIZES[aspectRatio]} 像素），不要在方形画布中留白模拟。`;
+        const candidate = await this.generator.generate(endpoint, gif
+          ? "生成一段动作连贯、首尾自然衔接的循环 GIF 动画，不要生成分镜拼图。用户要求：" + ratioPrompt + prompt
+          : IMAGE_STYLE + ratioPrompt + prompt, options);
+        if (gif) {
+          try {
+            if (candidate.contentType !== "image/gif" || candidate.extension !== "gif") throw new Error("Expected GIF");
+            candidate.animation = inspectAnimatedGif(candidate.bytes);
+          } catch { throw new AgentImageProviderError("image"); }
+        }
+        generated = candidate;
         break;
       } catch (error) {
         console.warn("Agent image provider failed", {
@@ -58,7 +157,7 @@ export class AgentImageService {
     if (!generated) throw new AgentImageError(502, "图片生成模型调用失败，请检查图片模型接口配置或供应商状态");
     await ensureActive();
 
-    const resolvedTitle = title || "AI 生成图片";
+    const resolvedTitle = title || (gif ? "AI 生成 GIF" : "AI 生成图片");
     if (onPreview) {
       // The provider supplied inline bytes. Deliver them before any storage/billing work.
       const chunks: string[] = [];
@@ -70,7 +169,8 @@ export class AgentImageService {
     }
     const originalName = `agent-image-${Date.now()}.${generated.extension}`;
     const generationMeta = JSON.stringify({
-      title: resolvedTitle, prompt, style: "tool", model: generated.model, size: generated.size,
+      title: resolvedTitle, prompt, style: "tool", model: generated.model, size: generated.size, aspectRatio,
+      ...(gif ? { outputFormat, animation: generated.animation } : {}),
     });
     let asset: Awaited<ReturnType<AgentImageMediaPort["recordGenerated"]>>;
     await ensureActive();
@@ -98,6 +198,16 @@ export class AgentImageService {
     return {
       ok: true, assetId: asset.id, url: asset.url, title: resolvedTitle,
       width: asset.width ?? -1, height: asset.height ?? -1, contentType: asset.contentType,
+      model: generated.model, ...(gif ? { animation: generated.animation } : {}),
+      upstreamRequest: {
+        model: generated.model, size: options.size, outputFormat,
+        ...(gif ? { frameCount, frameDurationMs } : {}),
+      },
+      upstreamResponse: {
+        status: "success", model: generated.model, size: generated.size,
+        contentType: generated.contentType, usage: generated.usage,
+        ...(gif ? { animation: generated.animation } : {}),
+      },
       hint: "图片已生成并保存到你的素材库。如需生成其他图片，请继续描述要求。",
       conversationId, runVersion,
     };

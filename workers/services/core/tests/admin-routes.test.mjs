@@ -144,6 +144,37 @@ test("Core admin settings reject non-admin users and keep service authentication
   assert.equal(missingServiceAuth.status, 401);
 });
 
+test("GIF admin configuration persists separately and the internal contract selects only its own candidates", async () => {
+  const environment = env();
+  const created = await coreWorker.fetch(await request("/api/admin/model-providers", { method: "POST", body: {
+    name: "Animation", vendor: "OPENAI_COMPATIBLE", baseUrl: "https://models.example/v1", apiKey: "private-gif-key",
+  } }), environment);
+  assert.equal(created.status, 200);
+  const providerId = (await created.json()).data.id;
+  const config = { enabled: true, primaryProviderId: providerId, primaryModel: "gpt-image-2.6-flare", primaryApiStyle: "IMAGES_GENERATIONS" };
+  const save = await coreWorker.fetch(await request("/api/admin/feature-model-configs/blog_agent_gif", { method: "PUT", body: config }), environment);
+  assert.equal(save.status, 200);
+  for (const primaryApiStyle of ["CHAT_COMPLETIONS", "CHAT_PROMPT", "RESPONSES"]) {
+    const invalid = await coreWorker.fetch(await request("/api/admin/feature-model-configs/blog_agent_gif", { method: "PUT", body: { ...config, primaryApiStyle } }), environment);
+    assert.equal(invalid.status, 400);
+  }
+  const internal = async (body, token = serviceToken) => coreWorker.fetch(new Request("https://core.test/internal/agent/image-model-config", {
+    method: "POST", headers: { "content-type": "application/json", "x-dinqor-service-token": token }, body: JSON.stringify(body),
+  }), environment);
+  assert.equal((await internal({ outputFormat: "gif" }, "wrong")).status, 401);
+  const gif = await (await internal({ outputFormat: "gif" })).json();
+  assert.equal(gif.candidates[0].model, config.primaryModel);
+  assert.equal(gif.candidates[0].apiKey, "private-gif-key");
+  assert.deepEqual((await (await internal({})).json()).candidates, []);
+  assert.equal((await internal({ outputFormat: "webm" })).status, 400);
+  for (const body of [{ ...config, prompt: "cat waving", frameCount: 17 }, { ...config, prompt: "cat waving", frameDurationMs: 1 }]) {
+    const response = await coreWorker.fetch(await request("/api/admin/feature-model-configs/blog_agent_gif/test", { method: "POST", body: {
+      ...body, providerId, model: config.primaryModel, apiStyle: config.primaryApiStyle,
+    } }), environment);
+    assert.equal(response.status, 400);
+  }
+});
+
 test("model providers encrypt keys and never return plaintext or ciphertext", async () => {
   const environment = env();
   const created = await coreWorker.fetch(await request("/api/admin/model-providers", {
@@ -167,7 +198,7 @@ test("feature model settings return stable defaults and enforce slot/provider ru
   const list = await coreWorker.fetch(await request("/api/admin/feature-model-configs"), environment);
   const defaults = (await list.json()).data;
   assert.deepEqual(defaults.map((item) => item.featureKey), [
-    "agent", "blog_agent", "blog_agent_image", "img2three_vision", "recitation_asr",
+    "agent", "blog_agent", "blog_agent_image", "blog_agent_gif", "img2three_vision", "recitation_asr",
   ]);
   assert.equal(defaults.every((item) => item.enabled === false), true);
 

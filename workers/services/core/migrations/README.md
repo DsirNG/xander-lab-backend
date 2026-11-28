@@ -55,3 +55,5 @@ Migration 0014 stores the managed WeChat QR environment (develop/trial/release).
 Apply it before deploying Core. Admin selection takes precedence over the legacy
 WECHAT_MINIAPP_ENV_VERSION fallback; new records default to trial. Changing only
 the environment preserves the encrypted AppSecret.
+
+Migration 0015: Admin UTC-window user and ledger indexes; no data rewrite.

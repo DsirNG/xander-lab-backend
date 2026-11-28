@@ -8,9 +8,29 @@ export const ROUTES =
     "service": "platform-integration"
   },
   {
+    "method": "GET",
+    "path": "/api/admin/runtime-settings/platform-integration",
+    "service": "platform-integration"
+  },
+  {
+    "method": "PUT",
+    "path": "/api/admin/runtime-settings/platform-integration",
+    "service": "platform-integration"
+  },
+  {
     "method": "POST",
     "path": "/api/publishing/{platform:csdn|juejin|wechat_mp|weibo|zhihu|baijiahao|cnblogs|douyin|xiaohongshu|toutiao|51cto|jianshu|segmentfault|oschina|bilibili|tencent_dev|aliyun_dev}/authorization/extension/*/cancel",
     "service": "platform-integration"
+  },
+  {
+    "method": "GET",
+    "path": "/api/admin/runtime-settings/content-automation",
+    "service": "content-automation"
+  },
+  {
+    "method": "PUT",
+    "path": "/api/admin/runtime-settings/content-automation",
+    "service": "content-automation"
   },
   {
     "method": "POST",
@@ -159,6 +179,21 @@ export const ROUTES =
   },
   {
     "method": "GET",
+    "path": "/api/admin/runtime-settings/payment",
+    "service": "payment"
+  },
+  {
+    "method": "PUT",
+    "path": "/api/admin/runtime-settings/payment",
+    "service": "payment"
+  },
+  {
+    "method": "POST",
+    "path": "/api/admin/users/*/points-deductions",
+    "service": "core"
+  },
+  {
+    "method": "GET",
     "path": "/api/agent/conversations/{id}/approvals",
     "service": "agent"
   },
@@ -208,6 +243,16 @@ export const ROUTES =
     "service": "core"
   },
   {
+    "method": "GET",
+    "path": "/api/admin/runtime-settings/agent",
+    "service": "agent"
+  },
+  {
+    "method": "PUT",
+    "path": "/api/admin/runtime-settings/agent",
+    "service": "agent"
+  },
+  {
     "method": "POST",
     "path": "/api/blog-agent/tasks/{id}/run/stream",
     "service": "content-automation"
@@ -235,6 +280,16 @@ export const ROUTES =
   {
     "method": "GET",
     "path": "/api/admin/feature-model-configs",
+    "service": "core"
+  },
+  {
+    "method": "GET",
+    "path": "/api/admin/runtime-settings/core",
+    "service": "core"
+  },
+  {
+    "method": "PUT",
+    "path": "/api/admin/runtime-settings/core",
     "service": "core"
   },
   {
@@ -270,6 +325,11 @@ export const ROUTES =
   {
     "method": "POST",
     "path": "/api/admin/model-providers/test",
+    "service": "core"
+  },
+  {
+    "method": "POST",
+    "path": "/api/admin/users/*/points-grants",
     "service": "core"
   },
   {
@@ -318,6 +378,11 @@ export const ROUTES =
     "service": "payment"
   },
   {
+    "method": "GET",
+    "path": "/api/admin/operations/overview",
+    "service": "core"
+  },
+  {
     "method": "POST",
     "path": "/api/agent/conversations/{id}/fork",
     "service": "agent"
@@ -358,6 +423,16 @@ export const ROUTES =
     "service": "agent"
   },
   {
+    "method": "GET",
+    "path": "/api/admin/operations/content",
+    "service": "content-automation"
+  },
+  {
+    "method": "GET",
+    "path": "/api/admin/operations/payment",
+    "service": "payment"
+  },
+  {
     "method": "DELETE",
     "path": "/api/agent/conversations/{id}/pin",
     "service": "agent"
@@ -381,6 +456,11 @@ export const ROUTES =
     "method": "GET",
     "path": "/api/blog-agent/tasks/{id}/events",
     "service": "content-automation"
+  },
+  {
+    "method": "GET",
+    "path": "/api/admin/operations/ledger",
+    "service": "core"
   },
   {
     "method": "DELETE",
@@ -428,6 +508,11 @@ export const ROUTES =
     "service": "agent"
   },
   {
+    "method": "GET",
+    "path": "/api/admin/billing/settings",
+    "service": "core"
+  },
+  {
     "method": "DELETE",
     "path": "/api/admin/model-providers/{id}",
     "service": "core"
@@ -436,6 +521,11 @@ export const ROUTES =
     "method": "PUT",
     "path": "/api/admin/model-providers/{id}",
     "service": "core"
+  },
+  {
+    "method": "GET",
+    "path": "/api/admin/operations/agent",
+    "service": "agent"
   },
   {
     "method": "POST",
@@ -470,6 +560,11 @@ export const ROUTES =
   {
     "method": "POST",
     "path": "/api/admin/model-providers",
+    "service": "core"
+  },
+  {
+    "method": "GET",
+    "path": "/api/admin/users/*/overview",
     "service": "core"
   },
   {
@@ -814,6 +909,11 @@ export const ROUTES =
   },
   {
     "method": "GET",
+    "path": "/api/admin/mail/logs",
+    "service": "platform-integration"
+  },
+  {
+    "method": "GET",
     "path": "/api/alipay/products",
     "service": "payment"
   },
@@ -981,6 +1081,16 @@ export const ROUTES =
     "method": "ANY",
     "path": "/api/blog-plans/**",
     "service": "content-automation"
+  },
+  {
+    "method": "GET",
+    "path": "/api/admin/mail",
+    "service": "platform-integration"
+  },
+  {
+    "method": "PUT",
+    "path": "/api/admin/mail",
+    "service": "platform-integration"
   },
   {
     "method": "POST",

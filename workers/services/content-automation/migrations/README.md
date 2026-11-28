@@ -24,3 +24,5 @@ Migration `0016` distinguishes scheduled reminders from immediate email. Apply i
 before deploying Content or Agent changes. Immediate requests are persisted before
 delivery, claimed at most once, and never automatically resent after an uncertain
 delivery. Existing reminders default to `SCHEDULED`.
+
+Migration 0014: Admin UTC-window publication, generation and reminder indexes.

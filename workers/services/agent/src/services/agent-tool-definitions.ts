@@ -202,12 +202,18 @@ export const PLAN_TASKS_TOOLS: AgentFunctionTool[] = [{
 
 export const IMAGE_GENERATION_TOOLS: AgentFunctionTool[] = [{
   name: "image_generate",
-  description: "根据当前对话描述生成新图片，包括人物形象照、虚构角色自拍、插画、封面和示意图，保存到用户素材库。只有用户明确要求生成、画或重新制作新图时调用。‘发一张你的形象照’和讨论你的外貌后‘给我看看’是查看已保存形象照，必须使用 image_resend 的 assistant_portrait，不能自动生成。生成新图不要求用户先上传图片。不得将生成的角色形象宣称为真实拍摄的照片。",
+  description: "根据当前对话描述生成普通图片或原生 GIF 动图，包括人物形象照、虚构角色自拍、插画、封面和循环动画，保存到用户素材库。用户明确要求多张时将数量填入 count（默认 1，最多 10），每张需是独立方案而不是拼图；明确指定画幅时将其填入 aspect_ratio。用户要求动图时设置 output_format=gif；未指定模型时由后端按能力选择已配置主备模型。只有用户明确要求生成、画或重新制作新图时调用。‘发一张你的形象照’和讨论你的外貌后‘给我看看’是查看已保存形象照，必须使用 image_resend 的 assistant_portrait，不能自动生成。生成新图不要求用户先上传图片。不得将生成的角色形象宣称为真实拍摄的照片。",
   parameters: {
     type: "object",
     properties: {
       prompt: { type: "string", minLength: 1, maxLength: 2_000, description: "图片内容的详细描述，包含主题、风格和构图" },
       title: { type: "string", maxLength: 120, description: "素材库中显示的图片标题，可选" },
+      count: { type: "integer", minimum: 1, maximum: 10, description: "独立图片数量，默认 1，单批最多 10 张；每张单独生成、保存和计费" },
+      aspect_ratio: { type: "string", enum: ["1:1", "9:16", "16:9", "4:5", "3:4", "3:2", "2:3"], description: "图片画幅比例；仅用户明确指定时填写。平台会请求对应尺寸，供应商须支持该尺寸" },
+      output_format: { type: "string", enum: ["png", "gif"], description: "普通图片用 png；用户要求 GIF、动图、循环动画或让画面动起来时必须选 gif。按完整对话判断需求，不要用静态图片代替动画。后端按能力自动选主备模型。" },
+      frame_count: { type: "integer", minimum: 2, maximum: 16, description: "仅用于 GIF，默认 9 帧" },
+      frame_duration_ms: { type: "integer", minimum: 20, maximum: 2000, description: "仅用于 GIF，每帧停留毫秒数，默认 200；结合帧数满足用户要求的时长" },
+      model: { type: "string", maxLength: 100, description: "仅当用户明确指定模型时填写模型 ID 或版本号（如 2.6）；否则省略，由平台按输出能力及优先级选择。不能编造供应商或切换到未配置模型。" },
     },
     required: ["prompt"],
     additionalProperties: false,

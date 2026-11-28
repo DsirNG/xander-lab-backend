@@ -67,3 +67,5 @@ to continue after disconnect while its Worker invocation remains alive; a run
 stopped by runtime termination is not automatically requeued.
 
 - `0011_agent_conversation_forks.sql`: 分支来源与用户级幂等索引；部署新 Agent 前执行。
+
+Migration 0013: Admin UTC-window message and tool execution indexes.

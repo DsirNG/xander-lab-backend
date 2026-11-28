@@ -1,3 +1,5 @@
+import { testD1 } from "../../../scripts/test-d1.mjs";
+const databases = [];
 import assert from "node:assert/strict";
 import test, { afterEach, mock } from "node:test";
 import integrationWorker from "../.test-build/index.js";
@@ -16,7 +18,10 @@ function request(body, { token = serviceToken } = {}) {
 }
 
 function environment(overrides = {}) {
+  const db = testD1(new URL("../migrations/", import.meta.url));
+  databases.push(db);
   return {
+    DB: db.binding,
     INTERNAL_SERVICE_TOKEN: serviceToken,
     RESEND_API_KEY: "test-resend-key",
     MAIL_FROM: "noreply@example.com",
@@ -24,7 +29,10 @@ function environment(overrides = {}) {
   };
 }
 
-afterEach(() => mock.restoreAll());
+afterEach(() => {
+  mock.restoreAll();
+  for (const db of databases.splice(0)) db.close();
+});
 
 test("verification mail validates its caller and request before delivery", async () => {
   const unauthenticated = await integrationWorker.fetch(

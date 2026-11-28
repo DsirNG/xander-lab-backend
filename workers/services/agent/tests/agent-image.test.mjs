@@ -163,7 +163,7 @@ test("Agent image service records generated assets in Content and charges the Co
   assert.equal(result.url, "https://cdn.example/99.png");
   assert.deepEqual(JSON.parse(calls[0][5]), {
     title: "D1 illustration", prompt: "small database diagram", style: "tool",
-    model: "image-model", size: "1024x1024",
+    model: "image-model", size: "1024x1024", aspectRatio: "1:1",
   });
   assert.deepEqual(calls[1][1], {
     userId: 42, bizType: "blog-agent-illustration", bizKey: "agent-image:99", bizRef: "asset:99",

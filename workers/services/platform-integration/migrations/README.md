@@ -47,3 +47,5 @@ pnpm exec wrangler d1 migrations apply dinqor-platform-integration-local --local
 `0009_expand_platform_extension_authorization_platforms.sql` 重建短时扩展授权任务表并保留现有任务，
 将平台约束扩展到全部支持账号绑定的平台。线上旧表的约束仍只允许 CSDN 和掘金；修改已执行的
 `0006` 文件不会改变生产 D1，因此必须通过这条新迁移开放微信公众号等平台的授权任务。
+
+Migration 0010: Admin encrypted Resend settings and metadata-only attempt logs. Apply before deploying the new mail runtime. Configure MAIL_CREDENTIAL_ENCRYPTION_KEY or PLATFORM_CREDENTIAL_ENCRYPTION_KEY as a base64 32-byte key before saving keys. Existing environment keys are used only while no managed row exists. No historical log backfill.

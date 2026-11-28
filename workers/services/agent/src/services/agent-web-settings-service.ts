@@ -1,3 +1,4 @@
+import { WEB_RESEARCH_BUDGET } from "./agent-web-research-service.js";
 import type { AgentWebSettingsRepository } from "../interfaces/agent-web-settings-repository.js";
 import type { AgentWebResearchEnvironment, AgentWebResearchPort } from "../interfaces/agent-web-research-port.js";
 
@@ -19,7 +20,7 @@ export class AgentWebSettingsService {
 
   async view() {
     const row = await this.repository.find();
-    return { provider: "tavily", enabled: row ? row.enabled : this.env.AGENT_WEB_SEARCH_ENABLED !== "false" && !!this.env.TAVILY_API_KEY?.trim(),
+    return { budgets: WEB_RESEARCH_BUDGET, provider: "tavily", enabled: row ? row.enabled : this.env.AGENT_WEB_SEARCH_ENABLED !== "false" && !!this.env.TAVILY_API_KEY?.trim(),
       apiKeyConfigured: row ? !!row.encryptedApiKey : !!this.env.TAVILY_API_KEY?.trim(),
       encryptionReady: !!this.keyBytes(), source: row ? "admin" : "environment", updatedAt: row?.updatedAt ?? null };
   }

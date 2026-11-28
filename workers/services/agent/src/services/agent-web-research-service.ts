@@ -1,3 +1,4 @@
+export const WEB_RESEARCH_BUDGET = { searches: 3, reads: 5, imageSearches: 5, contentCharacters: 48000 } as const;
 import { AgentWebResearchError, type AgentWebResearchPort, type AgentWebSource, type AgentWebProviderSource, type AgentWebSearchInput } from "../interfaces/agent-web-research-port.js";
 
 export { AgentWebResearchError };
@@ -50,7 +51,7 @@ export class AgentWebResearchSession {
   private readonly imageCandidates = new Map<string, { url: string; description: string; sourceUrl: string }>();
   private searches = 0;
   private reads = 0;
-  private remainingContent = 48_000;
+  private remainingContent: number = WEB_RESEARCH_BUDGET.contentCharacters;
   private readonly sources = new Map<string, AgentWebSource>();
   private readonly searchCache = new Map<string, AgentWebSource[]>();
   private readonly readCache = new Map<string, AgentWebSource>();
@@ -61,7 +62,7 @@ export class AgentWebResearchSession {
     const query = typeof args.query === "string" ? clean(args.query, 501) : "";
     if (!query || query.length > 500) throw new AgentWebResearchError("WEB_INVALID_ARGUMENTS", "搜索关键词需要 1 至 500 个字符");
     if (!this.provider.images) throw new AgentWebResearchError("WEB_PROVIDER_UNAVAILABLE", "图片搜索服务尚未配置");
-    if (++this.imageSearches > 5) throw new AgentWebResearchError("WEB_SEARCH_BUDGET", "本轮图片搜索预算已用完");
+    if (++this.imageSearches > WEB_RESEARCH_BUDGET.imageSearches) throw new AgentWebResearchError("WEB_SEARCH_BUDGET", "本轮图片搜索预算已用完");
     const domains = Array.isArray(args.domains) ? args.domains.slice(0, 5).map(value => new URL(publicWebUrl(`https://${value}`)).hostname) : undefined;
     const raw = await this.provider.images({ query, limit: 8, domains }, signal);
     const results = [];
@@ -102,7 +103,7 @@ export class AgentWebResearchSession {
     const key = JSON.stringify(input);
     let results = this.searchCache.get(key);
     if (!results) {
-      if (this.searches >= 3) throw new AgentWebResearchError("WEB_SEARCH_BUDGET", "本轮搜索次数已用完，请基于已有资料回答并说明未确认事项");
+      if (this.searches >= WEB_RESEARCH_BUDGET.searches) throw new AgentWebResearchError("WEB_SEARCH_BUDGET", "本轮搜索次数已用完，请基于已有资料回答并说明未确认事项");
       this.searches++;
       const raw = await this.provider.search(input, signal);
       results = [];
@@ -126,7 +127,7 @@ export class AgentWebResearchSession {
     const key = `${url}:${maxChars}`;
     let source = this.readCache.get(key);
     if (!source) {
-      if (this.reads >= 5 || this.remainingContent <= 0) throw new AgentWebResearchError("WEB_READ_BUDGET", "本轮网页读取预算已用完，请基于已有资料回答");
+      if (this.reads >= WEB_RESEARCH_BUDGET.reads || this.remainingContent <= 0) throw new AgentWebResearchError("WEB_READ_BUDGET", "本轮网页读取预算已用完，请基于已有资料回答");
       this.reads++;
       const raw = await this.provider.read(url, signal);
       // Validate redirected/extracted URLs too; the provider is the only network reader.

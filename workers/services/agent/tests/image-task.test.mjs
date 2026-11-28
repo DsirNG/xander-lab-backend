@@ -20,7 +20,7 @@ function fixture(generate) {
     async failTurn() { status = 'failed'; events.push({ type: 'error' }); },
   };
   return { storage, repository, values, events, status: () => status,
-    service: new AgentImageTaskService(storage, repository, { generate }) };
+    service: new AgentImageTaskService(storage, repository, { generateOne: generate, batchCount: () => 1 }) };
 }
 const task = { userId: 42, conversationId: 234, runVersion: 3, args: { prompt: 'dog' } };
 
@@ -28,9 +28,9 @@ test('persisted image task finishes without the originating HTTP request and dup
   let calls = 0;
   const f = fixture(async () => { calls++; return { title: 'dog', url: 'https://example.test/dog.png' }; });
   await f.service.start(task);
-  const recreated = new AgentImageTaskService(f.storage, f.repository, { generate: async () => {
+  const recreated = new AgentImageTaskService(f.storage, f.repository, { generateOne: async () => {
     calls++; return { title: 'dog', url: 'https://example.test/dog.png' };
-  } });
+  }, batchCount: () => 1 });
   await recreated.alarm();
   await recreated.start(task);
   await recreated.alarm();

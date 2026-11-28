@@ -8,6 +8,23 @@ import { encryptSecret } from "../.test-build/services/secret-service.js";
 const input = { baseUrl: "https://models.example/v1", apiKey: "test-secret", prompt: "Explain this model test." };
 const json = (body, status = 200) => new Response(JSON.stringify(body), { status });
 
+test("GIF probe sends native animation parameters and only accepts an actual animated GIF", async () => {
+  const animated = "R0lGODlhAgACAIEAAP8AAAAAAAAAAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQAFAAAACwAAAAAAgACAAAIBgABCAQQEAAh+QQBFAABACwAAAAAAgACAIEAAP8AAAAAAAAAAAAIBgABCAQQEAA7";
+  const mapper = new HttpModelProbeMapper(async (url, init) => {
+    assert.ok(url.endsWith("/images/generations"));
+    assert.deepEqual(JSON.parse(init.body), { model: "gpt-image-2.6-flare", prompt: input.prompt, n: 1,
+      size: "auto", output_format: "gif", frame_count: 2, frame_duration_ms: 200 });
+    return json({ data: [{ b64_json: animated }] });
+  });
+  const gifInput = { ...input, model: "gpt-image-2.6-flare", apiStyle: "IMAGES_GENERATIONS", featureKey: "blog_agent_gif", frameCount: 2, frameDurationMs: 200 };
+  const result = await mapper.probe(gifInput);
+  assert.equal(result.ok, true);
+  assert.equal(result.output.images[0], `data:image/gif;base64,${animated}`);
+  for (const data of [{ b64_json: "iVBOR" }, { url: "https://cdn.example/static.gif" }, { b64_json: "R0lGODlh", output_format: "gif" }]) {
+    assert.equal((await new HttpModelProbeMapper(async () => json({ data: [data] })).probe(gifInput)).ok, false);
+  }
+});
+
 test("provider probe validates models response and does not follow redirects", async () => {
   const mapper = new HttpModelProbeMapper(async (url, init) => {
     assert.equal(url, "https://models.example/v1/models");

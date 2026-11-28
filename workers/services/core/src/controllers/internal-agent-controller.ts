@@ -1,4 +1,5 @@
-import { jsonResponse } from "@dinqor/worker-runtime";
+import { apiError, jsonResponse } from "@dinqor/worker-runtime";
+import { readJsonObject } from "./http-input.js";
 import type { IdentityAuthEnvironment } from "./identity-auth-controller.js";
 import { resolveCurrentUser } from "./identity-auth-controller.js";
 import type { IdentityAuthService } from "../services/identity-auth-service.js";
@@ -19,9 +20,17 @@ export async function handleInternalAgentModelConfig(
   if (url.pathname !== "/internal/agent/model-config"
     && url.pathname !== "/internal/agent/image-model-config") return null;
   if (request.method !== "POST") return null;
-  return jsonResponse(url.pathname === "/internal/agent/image-model-config"
-    ? await resolveFeatureModelGateway(env, "blog_agent_image")
-    : await resolveAgentModelGateway(env));
+  if (url.pathname === "/internal/agent/image-model-config") {
+    const body = await readJsonObject(request, 1024);
+    if (body instanceof Response) return body;
+    if (body.outputFormat !== undefined && !["png", "gif"].includes(String(body.outputFormat))) {
+      return apiError(400, "图片输出格式不支持");
+    }
+    const gif = body.outputFormat === "gif";
+    const result = await resolveFeatureModelGateway(env, gif ? "blog_agent_gif" : "blog_agent_image");
+    return jsonResponse(gif ? { ...result, candidates: result.candidates.filter(item => item.apiStyle === "IMAGES_GENERATIONS") } : result);
+  }
+  return jsonResponse(await resolveAgentModelGateway(env));
 }
 
 export async function handleInternalAgentAuthResolve(

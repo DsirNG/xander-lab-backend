@@ -394,7 +394,7 @@ async function modelProbe(request: Request, env: AdminEnvironment, url: URL, pro
   if (Number.isNaN(providerId) || (baseUrl && baseUrl.length > 255) || (apiKey && apiKey.length > 4096)) return apiError(400, "测试参数格式不正确");
   if (providerTest && !providerId && (!baseUrl || !apiKey)) return apiError(400, "请填写基础地址和 API 密钥");
   if (featureKey) {
-    const styles = featureKey === "recitation_asr" ? ["DASHSCOPE_ASR"] : featureKey === "blog_agent_image"
+    const styles = featureKey === "blog_agent_gif" ? ["IMAGES_GENERATIONS"] : featureKey === "recitation_asr" ? ["DASHSCOPE_ASR"] : featureKey === "blog_agent_image"
       ? ["IMAGES_GENERATIONS", "CHAT_COMPLETIONS", "CHAT_PROMPT"] : ["CHAT_COMPLETIONS", "RESPONSES"];
     if (!MODEL_FEATURES.includes(featureKey) || !providerId || !model || model.length > 100 || !apiStyle || !styles.includes(apiStyle)) return apiError(400, "请完整填写供应商、模型和接口风格");
   }
@@ -403,6 +403,13 @@ async function modelProbe(request: Request, env: AdminEnvironment, url: URL, pro
   const imageDataUrl = text(body.imageDataUrl) || undefined;
   const maxOutputTokens = body.maxOutputTokens;
   const imageSize = text(body.imageSize) || undefined;
+  const frameCount = body.frameCount;
+  const frameDurationMs = body.frameDurationMs;
+  if ((frameCount !== undefined || frameDurationMs !== undefined) && featureKey !== "blog_agent_gif") return apiError(400, "动画参数仅用于 GIF 输出");
+  if (frameCount !== undefined && (typeof frameCount !== "number" || !Number.isInteger(frameCount) || frameCount < 2 || frameCount > 16)
+    || frameDurationMs !== undefined && (typeof frameDurationMs !== "number" || !Number.isInteger(frameDurationMs) || frameDurationMs < 20 || frameDurationMs > 2000)) {
+    return apiError(400, "GIF 帧数须为 2 到 16，帧间隔须为 20 到 2000 毫秒");
+  }
   if (featureKey) {
     if (!prompt || prompt.length > 8000) return apiError(400, "请输入提示词，且不超过 8000 个字符");
     if (!Array.isArray(messages) || messages.length > 16 || messages.some((message) => {
@@ -410,7 +417,7 @@ async function modelProbe(request: Request, env: AdminEnvironment, url: URL, pro
       return !["user", "assistant"].includes(String(row.role)) || typeof row.content !== "string" || row.content.length > 24000;
     }) || JSON.stringify(messages).length > 32000) return apiError(400, "测试对话历史过长或格式不正确，请清空对话后重试");
     if (maxOutputTokens !== undefined && (typeof maxOutputTokens !== "number" || !Number.isSafeInteger(maxOutputTokens) || maxOutputTokens < 1 || maxOutputTokens > 8192)) return apiError(400, "输出 token 上限必须为 1 到 8192 的整数");
-    if (imageSize && !["256x256", "512x512", "1024x1024", "1024x1536", "1536x1024", "1792x1024", "1024x1792"].includes(imageSize)) return apiError(400, "图片尺寸不支持");
+    if (imageSize && !(featureKey === "blog_agent_gif" ? ["auto", "256x256", "512x512"] : ["256x256", "512x512", "1024x1024", "1024x1536", "1536x1024", "1792x1024", "1024x1792"]).includes(imageSize)) return apiError(400, "图片尺寸不支持");
     if (imageDataUrl && (imageDataUrl.length > 2_800_000 || !/^data:image\/(png|jpeg|webp);base64,[a-z0-9+/]+={0,2}$/i.test(imageDataUrl))) return apiError(400, "测试图片必须为不超过 2MB 的 PNG、JPEG 或 WebP 图片");
     if (featureKey === "img2three_vision" && !imageDataUrl) return apiError(400, "请上传用于视觉模型测试的图片");
   }
@@ -418,7 +425,7 @@ async function modelProbe(request: Request, env: AdminEnvironment, url: URL, pro
     providerId: providerId ?? undefined, baseUrl: providerTest ? baseUrl : undefined,
     apiKey: providerTest ? apiKey : undefined, model: featureKey ? model : undefined,
     apiStyle: featureKey ? apiStyle : undefined, featureKey,
-    ...(featureKey ? { prompt, messages: messages as import("./interfaces/model-probe.js").ModelProbeMessage[], imageDataUrl, maxOutputTokens: maxOutputTokens as number | undefined, imageSize } : {}),
+    ...(featureKey ? { prompt, messages: messages as import("./interfaces/model-probe.js").ModelProbeMessage[], imageDataUrl, maxOutputTokens: maxOutputTokens as number | undefined, imageSize, frameCount: frameCount as number | undefined, frameDurationMs: frameDurationMs as number | undefined } : {}),
   }, env.MODEL_PROVIDER_ENCRYPTION_KEY);
   return jsonResponse({ code: 200, message: result.ok ? "测试通过" : "测试未通过", data: result });
 }

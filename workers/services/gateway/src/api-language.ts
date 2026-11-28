@@ -36,6 +36,20 @@ const notices: Record<string, string> = {
 
 // Exact notices retain actionable validation details without interpreting user content.
 const chineseNotices: Record<string, string> = {
+  "管理数据暂不可用，请检查服务及数据库迁移":
+    "Admin data is unavailable. Check service configuration and database migrations",
+  请求内容与原请求不一致: "This request conflicts with the original request",
+  "邮件管理暂不可用，请检查数据库迁移":
+    "Mail administration is unavailable. Check database migrations",
+  邮件配置暂不可用: "Mail configuration is unavailable",
+  邮件凭据加密密钥未正确配置:
+    "Mail credential encryption key is not configured correctly",
+  "邮件凭据无法读取，请重新保存 API Key":
+    "Mail credentials cannot be read. Save the API key again",
+  邮件配置参数不合法: "Invalid mail configuration",
+  "请先配置邮件 API Key": "Configure a mail API key first",
+
+
   "助手形象图片素材 ID 无效": "Invalid assistant avatar image asset ID",
   "订阅状态暂不可用": "Subscription status is temporarily unavailable",
   "积分请求无效": "Invalid points request",

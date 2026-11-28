@@ -12,7 +12,14 @@ export class D1UserAdminMapper implements UserAdminRepository {
     const { filter, bindings } = this.filter(query.keyword);
     const result = await this.db.prepare(`
       SELECT id, username, nickname, email, role, status,
-             created_at AS createdAt
+             created_at AS createdAt,
+             CASE WHEN tier_expires_at IS NOT NULL AND julianday(tier_expires_at)<=julianday('now') THEN 'FREE' ELSE tier END AS tier,
+             tier_expires_at AS tierExpiresAt,
+             COALESCE((SELECT balance FROM available_points WHERE user_id=sys_user.id),0) AS balanceMilli,
+             COALESCE((SELECT subscription_balance FROM available_points WHERE user_id=sys_user.id),0) AS subscriptionMilli,
+             COALESCE((SELECT permanent_balance FROM available_points WHERE user_id=sys_user.id),0) AS permanentMilli,
+             (SELECT MAX(created_at) FROM points_ledger WHERE user_id=sys_user.id AND biz_type NOT IN ('grant','admin-deduct','subscription-expire','subscription-grant','points-purchase','refund-hold','refund-release','merge-credit','merge-debit')) AS lastBilledAt,
+             (SELECT COALESCE(SUM(amount),0) FROM points_ledger WHERE user_id=sys_user.id AND created_at>=strftime('%Y-%m-%dT%H:%M:%fZ','now','-30 days') AND biz_type NOT IN ('grant','admin-deduct','subscription-expire','subscription-grant','points-purchase','refund-hold','refund-release','merge-credit','merge-debit')) AS consumedMilli
       FROM sys_user${filter}
       ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?
     `).bind(...bindings, query.limit, query.offset).all<UserAdminRecord>();

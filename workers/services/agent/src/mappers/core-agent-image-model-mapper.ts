@@ -31,7 +31,7 @@ function localEndpoint(env: AgentImageModelEnvironment): AgentImageModelEndpoint
 export class CoreAgentImageModelMapper implements AgentImageModelGateway {
   constructor(private readonly env: AgentImageModelEnvironment) {}
 
-  async candidates(): Promise<{ managed: boolean; endpoints: AgentImageModelEndpoint[] }> {
+  async candidates(outputFormat: "png" | "gif" = "png"): Promise<{ managed: boolean; endpoints: AgentImageModelEndpoint[] }> {
     if (this.env.CORE_SERVICE_URL && this.env.CORE_SERVICE_TOKEN) {
       let url: URL;
       try { url = new URL("/internal/agent/image-model-config", this.env.CORE_SERVICE_URL); }
@@ -42,7 +42,7 @@ export class CoreAgentImageModelMapper implements AgentImageModelGateway {
       const request = new Request(url, {
         method: "POST",
         headers: { "content-type": "application/json", "x-dinqor-service-token": this.env.CORE_SERVICE_TOKEN },
-        body: "{}", redirect: "manual", signal: AbortSignal.timeout(5_000),
+        body: JSON.stringify({ outputFormat }), redirect: "manual", signal: AbortSignal.timeout(5_000),
       });
       const response = this.env.CORE_SERVICE ? await this.env.CORE_SERVICE.fetch(request) : await fetch(request);
       if (!response.ok) throw new Error("Image model configuration is unavailable");
@@ -55,7 +55,8 @@ export class CoreAgentImageModelMapper implements AgentImageModelGateway {
       const endpoints = result.candidates.filter(endpoint);
       if (result.managed) return { managed: true, endpoints };
     }
-    const fallback = localEndpoint(this.env);
+    // GIF must be explicitly enabled; never fall back to an unverified static-image model.
+    const fallback = outputFormat === "gif" ? null : localEndpoint(this.env);
     return { managed: false, endpoints: fallback ? [fallback] : [] };
   }
 }

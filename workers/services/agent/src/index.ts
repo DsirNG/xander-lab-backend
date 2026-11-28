@@ -1,3 +1,7 @@
+import { handleRuntimeSettings, resolveRuntimeSettings } from "@dinqor/worker-runtime/settings";
+import { handleAdminReportRequest } from "./controllers/admin-report-controller.js";
+import { AdminReportService } from "./services/admin-report-service.js";
+import { D1AdminReportMapper } from "./mappers/d1-admin-report-mapper.js";
 import { PresentationMaterialService } from "./services/presentation-material-service.js";
 import { HttpPresentationMaterialMapper } from "./mappers/http-presentation-material-mapper.js";
 import { OssAgentImageUrlMapper } from "./mappers/oss-agent-image-url-mapper.js";
@@ -6,7 +10,7 @@ export { AgentImageTaskObject } from "./controllers/agent-image-task-object.js";
 export { AgentPresentationTaskObject } from "./controllers/agent-presentation-task-object.js";
 import { DurableAgentPresentationMapper } from "./mappers/durable-agent-presentation-mapper.js";
 import { handleAgentPresentationRequest } from "./controllers/agent-presentation-controller.js";
-import { createBusinessService, type WorkerExecutionContextLike } from "@dinqor/worker-runtime";
+import { apiError, createBusinessService, type WorkerExecutionContextLike } from "@dinqor/worker-runtime";
 import { handleAgentOssSmokeTestRequest } from "./controllers/agent-oss-smoke-test-controller.js";
 import { handleAgentAttachmentSmokeTestRequest } from "./controllers/agent-attachment-smoke-test-controller.js";
 import { handleAgentConversationRequest } from "./controllers/agent-conversation-controller.js";
@@ -58,6 +62,13 @@ import { AgentWebSettingsService } from "./services/agent-web-settings-service.j
 import { handleAgentWebSettingsRequest } from "./controllers/agent-web-settings-controller.js";
 
 const agentService = createBusinessService<AgentEnvironment>("agent", async (request, env, context) => {
+
+  const runtimeResponse = await handleRuntimeSettings(request, env, "agent");
+  if (runtimeResponse) return runtimeResponse;
+  try { env = await resolveRuntimeSettings(env, "agent"); } catch { return apiError(503, "Runtime settings are unavailable"); }
+  const adminReport = await handleAdminReportRequest(request,
+    new AdminReportService(new D1AdminReportMapper(env.DB)));
+  if (adminReport) return adminReport;
   const auth = new AgentAuthService(env.JWT_SECRET, new CoreAuthMapper(env));
   const resolveUser = () => auth.currentUserId(request);
   const presentations = env.PRESENTATION_TASKS && env.PPT_RENDERER_URL && env.PPT_RENDERER_TOKEN
@@ -98,7 +109,7 @@ const agentService = createBusinessService<AgentEnvironment>("agent", async (req
     new ContentAgentBlogAgentMapper(env),
     new AgentPlanService(new D1AgentPlanMapper(env.DB)),
     mcpService,
-    new AgentImageService(new CoreAgentImageModelMapper(env), new OpenAiAgentImageMapper(), contentMedia, billing),
+    new AgentImageService(new CoreAgentImageModelMapper(env), new OpenAiAgentImageMapper(), contentMedia, billing, env.AGENT_IMAGE_BATCH_MAX_COUNT),
     contentTools,
     env.IMAGE_TASKS ? new DurableAgentImageTaskMapper(env.IMAGE_TASKS) : undefined,
     new DocumentArtifactService(attachmentService),

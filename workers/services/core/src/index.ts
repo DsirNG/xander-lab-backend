@@ -1,3 +1,8 @@
+import { handleRuntimeSettings, resolveRuntimeSettings } from "@dinqor/worker-runtime/settings";
+import { handleAdminOperationsRequest } from "./controllers/admin-operations-controller.js";
+import { AdminOperationsService } from "./services/admin-operations-service.js";
+import { D1AdminOperationsMapper } from "./mappers/d1-admin-operations-mapper.js";
+import { AdminPointsNotificationMapper } from "./mappers/admin-points-notification-mapper.js";
 import {
   apiError,
   createBusinessService,
@@ -222,6 +227,12 @@ async function handleCoreRequest(
   env: CoreEnvironment,
 ): Promise<Response | null> {
   try {
+    const runtimeResponse = await handleRuntimeSettings(request, env, "core", async () => {
+      const user = await resolveCurrentUser(request, env, new IdentityAuthService(new D1IdentityMapper(env.DB)));
+      return user instanceof Response ? user : user.role === "ADMIN" ? user.id : apiError(403, "无权访问");
+    });
+    if (runtimeResponse) return runtimeResponse;
+    env = await resolveRuntimeSettings(env, "core");
     const url = new URL(request.url);
     const identityMapper = new D1IdentityMapper(env.DB);
     const billingService = new BillingService(new D1BillingMapper(env.DB));
@@ -285,6 +296,13 @@ async function handleCoreRequest(
     );
     const sessionSettings = refreshSettings(env);
     const userAdmin = new UserAdminService(new D1UserAdminMapper(env.DB));
+    const operationsResponse = await handleAdminOperationsRequest(request,
+      new AdminOperationsService(new D1AdminOperationsMapper(env.DB)),
+      authRequest => resolveCurrentUser(authRequest, env, identityAuth));
+    if (operationsResponse) {
+      if (request.method === 'POST' && operationsResponse.ok) await new AdminPointsNotificationMapper(env.DB,env).flush();
+      return operationsResponse;
+    }
     const internalAuthResolve = await handleInternalAgentAuthResolve(request, env, identityAuth);
     if (internalAuthResolve) return internalAuthResolve;
     const internalAgentRecitation = await handleAgentRecitationRequest(request, agentRecitation);
@@ -421,6 +439,7 @@ export default {
     env: CoreEnvironment,
     context?: { waitUntil(task: Promise<unknown>): void },
   ): Promise<void> {
+    env = await resolveRuntimeSettings(env, "core");
     const sessions = new IdentitySessionService(new D1IdentityMapper(env.DB));
     const recitationRepository = new D1RecitationMapper(env.DB);
     const storage = new OssRecitationAudioMapper(env);
@@ -441,6 +460,7 @@ export default {
       sessions.cleanupExpiredRevocations(now),
       sessions.cleanupRefreshData(now),
       worker.process(),
+      new AdminPointsNotificationMapper(env.DB,env).flush(),
     ]);
     if (context) context.waitUntil(work);
     else await work;

@@ -92,13 +92,17 @@ export class D1ContentNotificationMapper implements ContentNotificationRepositor
       INSERT INTO blog_notification
         (user_id, type, title, message, plan_id, run_id, resource_type, resource_id)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT DO NOTHING
       RETURNING id
     `).bind(
       input.userId, input.type, input.title, input.message,
       input.planId ?? null, input.runId ?? null,
       input.resourceType ?? null, input.resourceId ?? null,
     ).first<{ id: number }>();
-    const id = result?.id;
+    const existing = !result && input.resourceType === 'admin-points'
+      ? await this.db.prepare("SELECT id FROM blog_notification WHERE user_id=? AND resource_type='admin-points' AND resource_id=?")
+        .bind(input.userId, input.resourceId ?? null).first<{ id: number }>() : null;
+    const id = result?.id ?? existing?.id;
     if (id === undefined || !Number.isSafeInteger(id) || id < 1) {
       throw new Error("Content notification could not be persisted");
     }

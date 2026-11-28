@@ -563,6 +563,12 @@ export async function handleBillingRequest(
     const user = await resolveUser(request);
     return user instanceof Response ? user : publicPriceList(env, billing);
   }
+  if (url.pathname === "/api/admin/billing/settings" && request.method === "GET") {
+    const user = await resolveUser(request);
+    if (user instanceof Response) return user;
+    if (user.role !== "ADMIN") return apiError(403, "无权访问");
+    return success({ ...settings(env), source: "environment", unit: "milli-points" });
+  }
   if (url.pathname === "/api/admin/billing/model-prices"
     || url.pathname.startsWith("/api/admin/billing/model-prices/")) {
     const user = await resolveUser(request);

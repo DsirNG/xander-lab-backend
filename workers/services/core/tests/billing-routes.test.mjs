@@ -160,3 +160,31 @@ test("model prices expose Java-compatible defaults and admin upsert requires ADM
   assert.equal(savedData.enabled, false);
   assert.equal(savedData.remark, "manual");
 });
+
+
+test("global billing defaults are readable by admins only with real HTTP authorization statuses", async () => {
+  const path = "/api/admin/billing/settings";
+  assert.equal(
+    (await coreWorker.fetch(request(path), environment())).status,
+    401,
+  );
+  assert.equal(
+    (
+      await coreWorker.fetch(
+        request(path, { accessToken: await token("USER") }),
+        environment(),
+      )
+    ).status,
+    403,
+  );
+  const response = await coreWorker.fetch(
+    request(path, { accessToken: await token("ADMIN") }),
+    environment("ADMIN"),
+  );
+  assert.equal(response.status, 200);
+  const data = (await response.json()).data;
+  assert.equal(data.source, "environment");
+  assert.equal(data.grantRegister, 2000000);
+  assert.equal(data.preCheckMinBalance, 1000);
+  assert.equal(data.flat["email-reminder"], 5000);
+});

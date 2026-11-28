@@ -15,6 +15,7 @@ export interface AgentEnvironment extends ServiceEnvironment, AgentModelEnvironm
   JWT_SECRET?: string;
   AGENT_MEDIA_PUBLIC_BASE_URL?: string;
   AGENT_GENERATED_MEDIA_OSS_PREFIX?: string;
+  AGENT_IMAGE_BATCH_MAX_COUNT?: string;
   ALIYUN_OSS_ENDPOINT?: string;
   ALIYUN_OSS_BUCKET?: string;
   ALIYUN_OSS_LEGACY_BUCKET?: string;

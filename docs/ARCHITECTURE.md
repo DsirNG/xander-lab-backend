@@ -684,3 +684,51 @@ access token and retries once with a newly fetched token. A second failure is
 logged normally; no unbounded retry or credential change occurs.
 
 Presentation delivery now defers one task card until after the turn answer. Native scene text supports contextual Noto sans/serif/mono fonts shared by measurement, preview and PPTX. Turn-scoped image search candidates can be imported through an isolated, bounded normalization endpoint with provenance and owner checks. The web editor manipulates scene elements directly and saves through version-checked revisions; legacy pages remain compatible.
+
+## Admin operations and configuration
+
+`/api/admin/operations/overview` and `/ledger` belong to Core; `/agent`,
+`/payment` and `/content` belong to their respective services. The frontend
+loads each independently and shows an unavailable state for a failed service.
+No admin report reads another service's D1. Gateway's admin-prefix policy checks
+access and removes forged identity headers. Core resolves the live account;
+other services consume the Gateway identity only behind service authentication.
+
+Periods are 1/7/30/90 UTC calendar days including the current day. Registration
+counts use creation time. Agent active users count distinct owners with a user
+message during the period. Billed operations count consumption ledger entries;
+credits, transfers, purchases, expiry and refund holds/releases are excluded.
+These metrics are not app-wide DAU, all API requests, or retention. Subscription
+counts and wallets represent the current effective state. Paid order value uses
+order creation time, includes later refunds, and is not net revenue. Alipay
+reports exclude sandbox orders. Report responses contain operational metadata,
+not prompts, task bodies, upstream payloads, cookies or payment identity data.
+
+Core user details expose the available_points view, including expired-lot
+exclusion. Admin point grants are positive permanent credits, require a reason,
+and write the operator ID into the existing ledger. The unique admin/request
+business key and balance trigger apply once; reuse with changed arguments is a
+409. Browser retries retain the intent ID until success or an explicit edit.
+Global billing defaults are read-only environment configuration in the admin UI;
+model pricing remains editable through the existing model-price API.
+
+Platform Integration owns encrypted Resend settings and attempt metadata.
+Explicit disable/key removal never falls back to environment credentials.
+MAIL_CREDENTIAL_ENCRYPTION_KEY is a base64 32-byte AES-GCM key, falling back to
+PLATFORM_CREDENTIAL_ENCRYPTION_KEY. Encrypted v1 values bind to mail:resend:v1.
+The API never returns keys. Verification and reminder sending both resolve the
+managed configuration and journal actual attempts. Logs retain kind, masked
+recipient domain, HTTP status and timestamps only. ACCEPTED means provider API
+acceptance, not inbox delivery; transport errors are UNKNOWN and are not retried
+from this UI. PENDING can represent an interrupted Worker. No historical log
+backfill, delivery webhook, supplier quota API or live test mail is added.
+
+Apply migrations before deploying the changed services: Core 0015, Agent 0013,
+Payment 0006, Content Automation 0014 and Platform Integration 0010. Earlier
+migrations remain prerequisites. Mail migration is required before the new
+sending runtime; a missing/corrupt configuration fails closed with a safe 503.
+No migrations or production deployment are performed by this implementation.
+
+## 对话图片与动画
+
+Agent 的 `image_generate` 按输出能力读取 Core 的普通生图或 GIF 主备模型配置；原生 GIF 的参数校验、动画容器检查和原始文件保存见 [agent-image-generation.md](agent-image-generation.md)。服务边界与素材所有权保持由 Core / Agent / Content 分别负责。

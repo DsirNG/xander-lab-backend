@@ -1,4 +1,8 @@
-import { createBusinessService, type WorkerExecutionContextLike } from "@dinqor/worker-runtime";
+import { handleRuntimeSettings, resolveRuntimeSettings } from "@dinqor/worker-runtime/settings";
+import { handleAdminReportRequest } from "./controllers/admin-report-controller.js";
+import { AdminReportService } from "./services/admin-report-service.js";
+import { D1AdminReportMapper } from "./mappers/d1-admin-report-mapper.js";
+import { apiError, createBusinessService, type WorkerExecutionContextLike } from "@dinqor/worker-runtime";
 import { handleBlogPublicRequest } from "./controllers/blog-public-controller.js";
 import { handleBlogPostCreationRequest } from "./controllers/blog-post-creation-controller.js";
 import { handleExternalPublicationRequest } from "./controllers/external-publication-controller.js";
@@ -49,6 +53,13 @@ function createBlogMediaService(env: ContentEnvironment): BlogMediaService {
 }
 
 const contentService = createBusinessService<ContentEnvironment>("content-automation", async (request, env, context) => {
+
+  const runtimeResponse = await handleRuntimeSettings(request, env, "content-automation");
+  if (runtimeResponse) return runtimeResponse;
+  try { env = await resolveRuntimeSettings(env, "content-automation"); } catch { return apiError(503, "Runtime settings are unavailable"); }
+  const adminReport = await handleAdminReportRequest(request,
+    new AdminReportService(new D1AdminReportMapper(env.DB)));
+  if (adminReport) return adminReport;
   const contentReader = new OssArticleContentMapper(env);
   const postCreationService = new BlogPostCreationService(
     new D1BlogPostCreationMapper(env.DB), contentReader,
@@ -150,6 +161,7 @@ export default {
     env: ContentEnvironment,
     context?: WorkerExecutionContextLike,
   ): Promise<void> {
+    env = await resolveRuntimeSettings(env, "content-automation");
     const repo = new D1BlogPlanMapper(env.DB);
     const materials = new CoreBlogPlanMaterialMapper(env);
     const contentReader = new OssArticleContentMapper(env);

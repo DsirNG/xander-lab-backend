@@ -291,3 +291,92 @@ export function createBusinessService<E extends ServiceEnvironment = ServiceEnvi
     },
   };
 }
+
+export interface AdminReportQuery {
+  start: string;
+  end: string;
+  days: number;
+  page: number;
+  size: number;
+  offset: number;
+  userId: number | null;
+  scope: "all" | "search";
+}
+/** Only call behind createBusinessService's service authentication. Gateway replaces these headers after session validation. */
+export function projectedAdmin(request: Request): number | Response {
+  const id = Number(request.headers.get("x-user-id"));
+  if (!Number.isSafeInteger(id) || id < 1)
+    return apiError(401, "未登录或登录已过期");
+  return request.headers.get("x-user-role") === "ADMIN"
+    ? id
+    : apiError(403, "无权访问");
+}
+export function adminReportQuery(
+  url: URL,
+  now = new Date(),
+): AdminReportQuery | Response {
+  const days = Number(url.searchParams.get("days") ?? 30),
+    page = Number(url.searchParams.get("page") ?? 1),
+    size = Number(url.searchParams.get("size") ?? 20);
+  const scope = url.searchParams.get("scope") ?? "all";
+  if (scope !== "all" && scope !== "search")
+    return apiError(400, "请求内容格式不正确");
+  const raw = url.searchParams.get("userId"),
+    userId = raw === null ? null : Number(raw);
+  if (
+    ![1, 7, 30, 90].includes(days) ||
+    !Number.isSafeInteger(page) ||
+    page < 1 ||
+    !Number.isSafeInteger(size) ||
+    size < 1 ||
+    size > 100 ||
+    !Number.isSafeInteger((page - 1) * size) ||
+    (userId !== null && (!Number.isSafeInteger(userId) || userId < 1))
+  )
+    return apiError(400, "分页参数超出范围");
+  const end = new Date(now);
+  end.setUTCHours(0, 0, 0, 0);
+  end.setUTCDate(end.getUTCDate() + 1);
+  return {
+    days,
+    page,
+    size,
+    scope,
+    offset: (page - 1) * size,
+    userId,
+    start: new Date(end.getTime() - days * 86400000).toISOString(),
+    end: end.toISOString(),
+  };
+}
+export function adminSuccess(data: unknown): Response {
+  const response = jsonResponse({ code: 200, message: "success", data });
+  response.headers.set("cache-control", "no-store");
+  return response;
+}
+export async function adminObject(
+  request: Request,
+): Promise<Record<string, unknown> | Response> {
+  if (!request.body) return apiError(400, "请求内容格式不正确");
+  const reader = request.body.getReader();
+  let count = 0,
+    raw = "";
+  const decoder = new TextDecoder();
+  try {
+    while (true) {
+      const item = await reader.read();
+      if (item.done) break;
+      count += item.value.length;
+      if (count > 8192) return apiError(413, "请求内容过大");
+      raw += decoder.decode(item.value, { stream: true });
+    }
+    const value: unknown = JSON.parse(raw + decoder.decode());
+    return value && typeof value === "object" && !Array.isArray(value)
+      ? (value as Record<string, unknown>)
+      : apiError(400, "请求内容格式不正确");
+  } catch {
+    return apiError(400, "请求内容格式不正确");
+  } finally {
+    await reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
+}
