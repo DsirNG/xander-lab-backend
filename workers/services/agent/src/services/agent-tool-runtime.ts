@@ -1,4 +1,7 @@
 import type { AgentToolDefinition } from "./agent-tool-registry.js";
+import { validateAgainstJsonSchema } from "./agent-json-schema.js";
+
+const DEFAULT_TOOL_TIMEOUT_MS = 90_000;
 
 export interface AgentToolContext {
   userId: number;
@@ -19,8 +22,15 @@ export interface AgentToolResult {
   errorCode?: string;
 }
 
+export interface AgentToolRuntimeMetadata {
+  readOnly?: boolean;
+  timeoutMs?: number;
+  approvalPolicy?: "none" | "session" | "always" | "conditional";
+  requiresApproval?: (args: Record<string, unknown>, context: AgentToolContext) => Promise<boolean> | boolean;
+}
+
 export interface AgentTool {
-  definition(): AgentToolDefinition & { readOnly?: boolean };
+  definition(): AgentToolDefinition & AgentToolRuntimeMetadata;
   execute(context: AgentToolContext, args: Record<string, unknown>): Promise<AgentToolResult>;
 }
 
@@ -35,6 +45,8 @@ export interface AgentToolExecutionHooks {
   onResult?(call: AgentToolCall, result: AgentToolResult, context: AgentToolContext): Promise<void> | void;
   onError?(call: AgentToolCall, error: unknown, context: AgentToolContext): Promise<void> | void;
   requiresApproval?(tool: AgentTool, call: AgentToolCall, context: AgentToolContext): Promise<boolean> | boolean;
+  defaultDenyWrites?: boolean;
+  timeoutMs?: number;
 }
 
 export class AgentToolExecutionError extends Error {
@@ -51,16 +63,42 @@ export class AgentToolExecutionPipeline {
     private readonly hooks: AgentToolExecutionHooks = {},
   ) {}
 
+  private async checkApprovalRequired(
+    tool: AgentTool,
+    call: AgentToolCall,
+    args: Record<string, unknown>,
+    context: AgentToolContext,
+  ): Promise<boolean> {
+    const def = tool.definition();
+    if (def.approvalPolicy === "always") return true;
+    if (await def.requiresApproval?.(args, context)) return true;
+    if (await this.hooks.requiresApproval?.(tool, call, context)) return true;
+    if (this.hooks.defaultDenyWrites && def.readOnly !== true && def.approvalPolicy !== "session" && def.approvalPolicy !== "none") {
+      return true;
+    }
+    return false;
+  }
+
+  private validateCallArguments(tool: AgentTool, rawArguments: unknown): Record<string, unknown> {
+    const args = asArguments(rawArguments);
+    const schemaError = validateAgainstJsonSchema(tool.definition().parameters, args);
+    if (schemaError) {
+      throw new AgentToolExecutionError("INVALID_ARGUMENTS", `工具 ${tool.definition().name} 参数校验失败：${schemaError}`);
+    }
+    return args;
+  }
+
   async execute(call: AgentToolCall, context: AgentToolContext): Promise<AgentToolResult> {
     const tool = this.tools.get(call.name);
     if (!tool) throw new AgentToolExecutionError("UNKNOWN_TOOL", `工具不存在：${call.name}`);
-    const args = asArguments(call.arguments);
-    if (await this.hooks.requiresApproval?.(tool, call, context)) {
+    const args = this.validateCallArguments(tool, call.arguments);
+    if (await this.checkApprovalRequired(tool, call, args, context)) {
       throw new AgentToolExecutionError("APPROVAL_REQUIRED", "此工具调用需要用户审批");
     }
     await this.hooks.onStart?.(call, context);
+    const timeoutMs = tool.definition().timeoutMs ?? this.hooks.timeoutMs ?? DEFAULT_TOOL_TIMEOUT_MS;
     try {
-      const result = normalizeResult(await tool.execute(context, args));
+      const result = normalizeResult(await executeWithTimeout(tool, context, args, timeoutMs));
       await this.hooks.onResult?.(call, result, context);
       return result;
     } catch (error) {
@@ -76,7 +114,10 @@ export class AgentToolExecutionPipeline {
       if (!tool) throw new AgentToolExecutionError("UNKNOWN_TOOL", `工具不存在：${call.name}`);
       return tool;
     });
-    const approvals = await Promise.all(calls.map((call, index) => this.hooks.requiresApproval?.(tools[index], call, context) ?? false));
+    const validatedArgs = calls.map((call, index) => this.validateCallArguments(tools[index], call.arguments));
+    const approvals = await Promise.all(
+      calls.map((call, index) => this.checkApprovalRequired(tools[index], call, validatedArgs[index], context)),
+    );
     if (approvals.some(Boolean)) throw new AgentToolExecutionError("APPROVAL_REQUIRED", "包含需要审批的工具调用，批次未执行");
     const readOnly = tools.every((tool) => tool.definition().readOnly === true);
     return readOnly ? Promise.all(calls.map((call) => this.execute(call, context)))
@@ -87,6 +128,40 @@ export class AgentToolExecutionPipeline {
     const results: AgentToolResult[] = [];
     for (const call of calls) results.push(await this.execute(call, context));
     return results;
+  }
+}
+
+async function executeWithTimeout(
+  tool: AgentTool,
+  context: AgentToolContext,
+  args: Record<string, unknown>,
+  timeoutMs: number,
+): Promise<AgentToolResult> {
+  if (!(timeoutMs > 0) || !Number.isFinite(timeoutMs)) {
+    return tool.execute(context, args);
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeoutController = new AbortController();
+  const onParentAbort = () => timeoutController.abort(context.signal.reason);
+  if (context.signal.aborted) {
+    timeoutController.abort(context.signal.reason);
+  } else {
+    context.signal.addEventListener("abort", onParentAbort, { once: true });
+  }
+  const timeoutPromise = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      timeoutController.abort("tool_timeout");
+      reject(new AgentToolExecutionError("TOOL_TIMEOUT", `工具 ${tool.definition().name} 执行超时`, true));
+    }, timeoutMs);
+  });
+  try {
+    return await Promise.race([
+      tool.execute({ ...context, signal: timeoutController.signal }, args),
+      timeoutPromise,
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+    context.signal.removeEventListener("abort", onParentAbort);
   }
 }
 

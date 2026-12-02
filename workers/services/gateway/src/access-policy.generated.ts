@@ -1120,6 +1120,39 @@ export const ACCESS_POLICY =
       "owner": "agent"
     },
     {
+      "id": "agent-memories-list",
+      "match": {
+        "method": "GET",
+        "path": "/api/agent/memories"
+      },
+      "owner": "agent",
+      "note": "长期记忆仅所属用户可查看。"
+    },
+    {
+      "id": "agent-memories-create",
+      "match": {
+        "method": "POST",
+        "path": "/api/agent/memories"
+      },
+      "owner": "agent"
+    },
+    {
+      "id": "agent-memories-update",
+      "match": {
+        "method": "PUT",
+        "path_pattern": "/api/agent/memories/*"
+      },
+      "owner": "agent"
+    },
+    {
+      "id": "agent-memories-delete",
+      "match": {
+        "method": "DELETE",
+        "path_pattern": "/api/agent/memories/*"
+      },
+      "owner": "agent"
+    },
+    {
       "id": "agent-mcp-servers-list",
       "match": {
         "method": "GET",

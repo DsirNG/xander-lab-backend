@@ -32,7 +32,7 @@ const slide = { type: "object", properties: {
   sources: { type: "array", items: { type: "object", properties: {
     title: { type: "string", maxLength: 120 }, url: { type: "string", maxLength: 2000 },
   }, required: ["title", "url"], additionalProperties: false }, description: "仅传实际阅读或用户提供的来源；禁止虚构链接" },
-}, required: ["title", "layout", "bullets"], additionalProperties: false };
+}, required: ["title"], additionalProperties: false };
 
 export const PRESENTATION_TOOLS: AgentToolDefinition[] = [
   { name: "create_presentation", description: "制作用户下载后仅需微调文案的专业PPT。先确定受众、目的和一条主叙事，再写大纲；6页产品介绍优先采用：1封面与核心主张、2用户痛点与产品定位、3产品如何工作、4核心功能分组、5真实使用场景或案例、6价值总结与下一步。每页标题写结论，正文给具体机制、案例、交付物或行动，不堆空泛口号。使用用户资料，公开事实缺依据时先搜索阅读；不得虚构品牌事实、性能数字、客户或来源。不确定事项在备注中明确标注待确认。按内容关系安排封面、模块、流程、对比、图表、结尾等版式，统一主题且保持页面节奏；详细解释放演讲备注。提交持久化异步任务后只报告任务已保存，只有查询确认 status=completed 且 files.pptx 与 files.previews 齐全时才可展示完成、图片或下载链接。专业设计采用canvas自由构图，Agent自行决定配色、留白、字号、图片与插图，不要把所有主题套成圆环封面和卡片网格。涉及真实产品、品牌或公司Logo时先用search_presentation_images搜索官方素材并import_presentation_image导入，核对实际图片；背景、氛围和概念插图可调用prepare_presentation_image或查询用户素材，等待保存完成后用assetId引用；用户上传图片用attachmentId。没有真实产品资料时不得把生成包装伪装为真实产品，可明确作为概念插图。图标、关系图和抽象插图可直接编写安全的自包含SVG；文字单独用text元素，基础图形用shape以保持可编辑。页面应围绕主题使用不同构图，深蓝只决定色调，不决定布局。canvas页面全部可见内容由elements定义。提交前检查每页信息与画布，完成后读取预览图片检查效果，有问题修改后重生成。制作过程中使用report_presentation_progress简短说明当前在做什么、已完成什么；未检查完不可声称已完成。最后先回复交付说明，再由界面展示唯一交付卡，不重复输出下载链接或图片。文字和基础图形为原生可编辑对象，照片为可替换图片，SVG保留矢量与PNG兼容回退。最多20页，不接受可执行代码。",

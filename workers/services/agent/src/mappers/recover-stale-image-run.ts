@@ -3,16 +3,76 @@ import type { AgentConversationRecord } from "../interfaces/agent-run-repository
 
 const IMAGE_STALE_MS = 10 * 60_000;
 const GENERAL_STALE_MS = 3 * 60_000;
+export const APPROVAL_STALE_MS = 30 * 60_000;
 const IMAGE_MESSAGE = "图片生成任务已中断或超时，请重试。";
 const GENERAL_MESSAGE = "智能体执行超时或连接中断，请重试。";
+const APPROVAL_EXPIRED_MESSAGE = "工具审批已超时失效，你可以继续发送新消息或重新发起操作。";
 
-/** Recover abandoned image and general runs; active progress and newer run versions are fenced. */
+async function hasApprovalTables(db: D1Binding): Promise<boolean> {
+  try {
+    const row = await db.prepare(`
+      SELECT COUNT(*) AS count FROM sqlite_master
+      WHERE type = 'table' AND name IN ('agent_approval', 'agent_tool_invocation')
+    `).first<{ count: number }>();
+    return (row?.count ?? 0) === 2;
+  } catch {
+    return false;
+  }
+}
+
+/** Recover abandoned image, general, and expired approval runs; active progress and newer run versions are fenced. */
 export async function recoverStaleImageRun(
   db: D1Binding,
   row: AgentConversationRecord | null,
   now = Date.now(),
 ): Promise<boolean> {
-  if (!row || row.status !== "running") return false;
+  if (!row) return false;
+
+  if (row.status === "awaiting_approval") {
+    const updatedMs = Date.parse(row.updatedAt ?? row.runStartedAt ?? "");
+    if (!(updatedMs < now - APPROVAL_STALE_MS)) return false;
+    const approvalCutoff = new Date(now - APPROVAL_STALE_MS).toISOString();
+    const predicate = `id = ? AND user_id = ? AND run_version = ? AND status = 'awaiting_approval' AND updated_at < ?`;
+    const params = [row.id, row.userId, row.runVersion, approvalCutoff];
+    const statements = [];
+    if (await hasApprovalTables(db)) {
+      statements.push(
+        db.prepare(`
+          UPDATE agent_approval
+          SET status = 'REJECTED', decision_reason = '审批已超时失效',
+              decided_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
+              updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+          WHERE conversation_id = ? AND user_id = ? AND run_version = ? AND status = 'PENDING'
+            AND EXISTS (SELECT 1 FROM agent_conversation WHERE ${predicate})
+        `).bind(row.id, row.userId, row.runVersion, ...params),
+        db.prepare(`
+          UPDATE agent_tool_invocation
+          SET status = 'FAILED', error_message = '审批已超时失效',
+              completed_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
+              updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+          WHERE conversation_id = ? AND run_version = ? AND status = 'WAITING_APPROVAL'
+            AND EXISTS (SELECT 1 FROM agent_conversation WHERE ${predicate})
+        `).bind(row.id, row.runVersion, ...params),
+      );
+    }
+    statements.push(
+      db.prepare(`
+        INSERT INTO agent_event (conversation_id, run_version, event_type, data_content)
+        SELECT id, run_version, 'error', ? FROM agent_conversation WHERE ${predicate}
+      `).bind(JSON.stringify(APPROVAL_EXPIRED_MESSAGE), ...params),
+      db.prepare(`
+        UPDATE agent_conversation
+        SET status = 'ready', error_message = NULL, cancel_requested = 0,
+            last_completed_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
+            updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+        WHERE ${predicate}
+      `).bind(...params),
+    );
+    const results = await db.batch(statements);
+    return results.at(-1)?.meta.changes === 1;
+  }
+
+  if (row.status !== "running") return false;
   const startedMs = Date.parse(row.runStartedAt ?? row.updatedAt);
   if (!(startedMs < now - GENERAL_STALE_MS)) return false;
 

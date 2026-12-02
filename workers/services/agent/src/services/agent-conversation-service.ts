@@ -3,8 +3,9 @@ import type {
   AgentConversationRepository,
   AgentWorkspaceResult,
 } from "../interfaces/agent-conversation-repository.js";
-import type { AgentConversationRecord, AgentRunMessage } from "../interfaces/agent-run-repository.js";
+import type { AgentConversationRecord } from "../interfaces/agent-run-repository.js";
 import type { AgentAttachmentService } from "./agent-attachment-service.js";
+import { parseCompactionContent } from "./agent-compaction.js";
 
 function excerpt(value: string, length: number): string {
   return value.length <= length ? value : value.slice(0, length - 1) + "…";
@@ -59,10 +60,14 @@ export class AgentConversationService {
     if (!row) return null;
     const [messages, workspaceResults] = await Promise.all([
       this.messages(conversationId, row.userId),
-      this.repository.listWorkspaceResults(conversationId),
+      this.repository.listWorkspaceResults(conversationId, row.userId),
     ]);
-    const workspaceContent = await this.refreshImageContents(row.userId, workspaceResults.map(result => result.dataContent));
-    return { conversation: this.withUnread(row), messages, workspaceResults: workspaceResults.map((result, index) => ({ ...result, dataContent: workspaceContent[index] })) };
+    const workspaceContent = await this.refreshImageContents(row.userId, workspaceResults.map((result) => result.dataContent));
+    return {
+      conversation: this.withUnread(row),
+      messages,
+      workspaceResults: workspaceResults.map((result, index) => ({ ...result, dataContent: workspaceContent[index] })),
+    };
   }
 
   async listMessages(userId: number, conversationId: number): Promise<unknown[] | null> {
@@ -98,7 +103,7 @@ export class AgentConversationService {
   }
 
   private async messages(conversationId: number, userId: number): Promise<unknown[]> {
-    const rows = await this.repository.listMessages(conversationId);
+    const rows = await this.repository.listMessages(conversationId, userId);
     const attachmentValues = rows.map((row) => {
       let attachments: unknown[] = [];
       if (row.attachmentsJson) {
@@ -114,33 +119,35 @@ export class AgentConversationService {
     const refreshed = this.attachments
       ? await this.attachments.refreshStoredMany(userId, attachmentValues)
       : attachmentValues;
-    const content = await this.refreshArtifactContents(userId,
-      await this.refreshImageContents(userId, rows.map(row => row.content)));
-    return rows.map((row, index) => {
-      return {
-        id: row.id,
-        conversationId: row.conversationId,
-        runVersion: row.runVersion,
-        role: row.role,
-        kind: row.kind,
-        toolName: row.toolName,
-        invocationId: row.invocationId,
-        content: content[index],
-        attachments: refreshed[index] ?? [],
-        createdAt: row.createdAt,
-      };
-    });
+    const rawContents = rows.map((row) =>
+      row.kind === "compaction" ? parseCompactionContent(row.content, row.id).summary : row.content);
+    const content = await this.refreshArtifactContents(
+      userId,
+      await this.refreshImageContents(userId, rawContents),
+    );
+    return rows.map((row, index) => ({
+      id: row.id,
+      conversationId: row.conversationId,
+      runVersion: row.runVersion,
+      role: row.role,
+      kind: row.kind,
+      toolName: row.toolName,
+      invocationId: row.invocationId,
+      content: content[index],
+      attachments: refreshed[index] ?? [],
+      createdAt: row.createdAt,
+    }));
   }
 
   private refreshImageContents(userId: number, contents: string[]): Promise<string[]> {
-    const normalized = contents.map(content => this.refreshMediaUrls(content));
+    const normalized = contents.map((content) => this.refreshMediaUrls(content));
     return this.imageUrls ? this.imageUrls.refresh(userId, normalized) : Promise.resolve(normalized);
   }
 
   /** Resolve owned document attachments again so history never depends on an expired signed URL. */
   private async refreshArtifactContents(userId: number, contents: string[]): Promise<string[]> {
     if (!this.attachments) return contents;
-    const artifacts = contents.map(content => {
+    const artifacts = contents.map((content) => {
       try {
         const parsed: unknown = JSON.parse(content);
         if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
@@ -160,7 +167,7 @@ export class AgentConversationService {
     }
     if (!positions.length) return contents;
     // One batch ownership lookup covers every file; avoid the five-upload limit per user message.
-    const refreshed = await this.attachments.refreshStoredMany(userId, positions.map(value => [{ id: value.id }]));
+    const refreshed = await this.attachments.refreshStoredMany(userId, positions.map((value) => [{ id: value.id }]));
     positions.forEach(({ file }, index) => {
       const reference = refreshed[index]?.[0];
       if (reference) { file.url = reference.url; file.contentType = reference.contentType; file.size = reference.size; }

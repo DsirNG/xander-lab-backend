@@ -191,6 +191,37 @@ export class AgentToolApprovalService {
     return { approval: publicApproval(created.approval), eventId: created.eventId };
   }
 
+  private async readSeriesSnapshot(userId: number, seriesId: number): Promise<Record<string, unknown> | null> {
+    if (!this.contentTools || !Number.isSafeInteger(seriesId) || seriesId < 1) return null;
+    let queried: Awaited<ReturnType<AgentContentToolsService["execute"]>>;
+    try {
+      queried = await this.contentTools.execute(userId, "query_plan_series", { seriesId });
+    } catch {
+      return null;
+    }
+    const data = queried?.data && typeof queried.data === "object" ? queried.data as Record<string, unknown> : null;
+    if (!data || !Array.isArray(data.series)) return null;
+    const row = data.series.find((item) => item && typeof item === "object" && (item as Record<string, unknown>).id === seriesId)
+      ?? data.series[0];
+    if (!row || typeof row !== "object") {
+      throw new AgentApprovalError(404, "系列发文草案不存在");
+    }
+    const s = row as Record<string, unknown>;
+    return {
+      seriesId,
+      title: typeof s.title === "string" ? s.title : "",
+      topic: typeof s.topic === "string" ? s.topic : "",
+      days: typeof s.days === "number" ? s.days : null,
+      topics: Array.isArray(s.topics) ? s.topics : [],
+      startDate: typeof s.startDate === "string" ? s.startDate : "",
+      triggerTime: typeof s.triggerTime === "string" ? s.triggerTime : "",
+      timezone: typeof s.timezone === "string" ? s.timezone : "",
+      platforms: Array.isArray(s.platforms) ? s.platforms : [],
+      publishMode: typeof s.publishMode === "string" ? s.publishMode : "",
+      aiOption: typeof s.aiOption === "string" ? s.aiOption : "",
+    };
+  }
+
   async requestContentMutation(
     userId: number,
     conversationId: number,
@@ -207,18 +238,31 @@ export class AgentToolApprovalService {
       if (error instanceof AgentContentToolsError) throw new AgentApprovalError(error.status, error.message);
       throw error;
     }
-    const argumentsJson = canonicalJson(args);
+    const isSeriesApproval = toolName === "activate_plan_series" || toolName === "retry_plan_series";
+    const seriesSnapshot = isSeriesApproval ? await this.readSeriesSnapshot(userId, Number(args.seriesId)) : null;
+    const seriesSnapshotHash = seriesSnapshot
+      ? await fingerprint("plan_series_snapshot", canonicalJson(seriesSnapshot))
+      : undefined;
+    const persistedArgs = seriesSnapshotHash ? { ...args, seriesSnapshotHash } : args;
+    const argumentsJson = canonicalJson(persistedArgs);
     if (argumentsJson.length > 32_000) throw new AgentApprovalError(400, "内容操作参数过长");
     const invocationId = crypto.randomUUID();
     const requestFingerprint = await fingerprint(toolName, argumentsJson);
+    const planAction = typeof args.action === "string" ? args.action.trim().toUpperCase() : "";
     const reason = toolName === "schedule_plan" ? "创建自动发文计划，系统会按计划生成并发布内容"
       : toolName === "activate_plan_series" ? "启用系列发文计划，系统会按每日主题建立并执行全部计划"
       : toolName === "retry_plan_series" ? "重新安排系列中失败的每日计划；执行时可能自动发布文章"
       : toolName === "send_email" ? "立即向指定邮箱发送本次邮件，请核对收件人、主题和正文；服务接受不代表已送达收件箱"
       : toolName === "email_reminder" ? "创建定时邮件提醒，系统会在指定时间向收件人发送邮件"
-        : toolName === "update_plan" ? "取消或删除定时发文计划"
-          : "删除定时邮件提醒，该操作不可恢复";
-    const summaryJson = JSON.stringify({ tool: toolName, reason, args });
+      : toolName === "update_plan"
+        ? planAction === "RESUME" ? "恢复定时发文计划，系统将继续自动生成并发布内容"
+          : planAction === "EDIT" ? "修改定时发文计划并开启外部平台同步"
+            : "取消或删除定时发文计划"
+        : "删除定时邮件提醒，该操作不可恢复";
+    const summaryPayload = seriesSnapshot
+      ? { tool: toolName, reason, args, seriesSnapshot }
+      : { tool: toolName, reason, args };
+    const summaryJson = JSON.stringify(summaryPayload);
     const created = await this.repository.createPendingApproval({
       userId, conversationId, runVersion, invocationId, toolName, argumentsJson, requestFingerprint, summaryJson,
     });
@@ -384,9 +428,26 @@ export class AgentToolApprovalService {
       return this.latestApproval(userId, conversationId, approvalId, approval);
     }
     if (!this.contentTools) throw new AgentApprovalError(503, "内容操作审批服务尚未配置");
-    let args: unknown;
-    try { args = JSON.parse(argumentsJson) as unknown; }
+    let rawArgs: unknown;
+    try { rawArgs = JSON.parse(argumentsJson) as unknown; }
     catch { throw new AgentApprovalError(409, "内容操作审批参数损坏"); }
+    if (!rawArgs || typeof rawArgs !== "object" || Array.isArray(rawArgs)) {
+      throw new AgentApprovalError(409, "内容操作审批参数损坏");
+    }
+    const { seriesSnapshotHash, ...args } = rawArgs as Record<string, unknown>;
+    if (typeof seriesSnapshotHash === "string"
+      && (approval.toolName === "activate_plan_series" || approval.toolName === "retry_plan_series")) {
+      const currentSnapshot = await this.readSeriesSnapshot(userId, Number(args.seriesId));
+      const currentHash = currentSnapshot
+        ? await fingerprint("plan_series_snapshot", canonicalJson(currentSnapshot))
+        : null;
+      if (currentHash !== seriesSnapshotHash) {
+        const mismatchMessage = "系列发文草案内容在审批期间已被修改，本次启用已中止，请核对最新内容后重新发起确认。";
+        await this.repository.failInvocation(userId, conversationId, runVersion, approval.invocationId, mismatchMessage, false);
+        await this.turns.finishTurn(userId, conversationId, runVersion, mismatchMessage);
+        return this.latestApproval(userId, conversationId, approvalId, approval);
+      }
+    }
     let result: Awaited<ReturnType<AgentContentToolsService["executeApprovedMutation"]>> | null = null;
     let failure: unknown;
     for (let attempt = 0; attempt < 2; attempt += 1) {

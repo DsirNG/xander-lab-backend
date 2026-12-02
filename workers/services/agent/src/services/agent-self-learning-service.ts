@@ -1,6 +1,6 @@
 import type { AgentBillingPort, AgentTokenUsage } from "../interfaces/agent-billing-port.js";
 import type { AgentModelEndpoint, AgentModelGateway } from "../interfaces/agent-model-gateway.js";
-import type { AgentMemoryService } from "./agent-memory-service.js";
+import { containsSensitiveMemoryContent, MAX_MEMORIES, type AgentMemoryService } from "./agent-memory-service.js";
 import type { AgentSkillService } from "./agent-skill-service.js";
 
 export interface TurnLearningSnapshot {
@@ -34,9 +34,9 @@ interface ExtractionPayload {
   skill: ExtractedSkillItem | null;
 }
 
-const SELF_LEARN_TIMEOUT_MS = 25_000;
+const TOTAL_SELF_LEARN_BUDGET_MS = 25_000;
+const MIN_ATTEMPT_BUDGET_MS = 1_500;
 const CORRECTION_OR_TEACHING_SIGNAL = /(?:不要|别再|以后都|以后别|下次记得|记住|请记住|不对|搞错了|写错了|不是这样|换一种|按这个流程|按照这个步骤|固定格式|每次都|先.{1,20}再|avoid|never\s+use|always\s+use|from\s+now\s+on|remember\s+that|instead\s+of|workflow)/i;
-const SENSITIVE_CONTENT = /(?:sk-[A-Za-z0-9_-]{12,}|password\s*[:=]|api[_-]?key\s*[:=]|bearer\s+[A-Za-z0-9._-]{12,}|密码是|密钥是)/i;
 
 const EXTRACTION_SCHEMA = {
   type: "object",
@@ -106,10 +106,10 @@ export class AgentSelfLearningService {
     private readonly skills?: AgentSkillService,
   ) {}
 
-  /** Fast deterministic pre-filter so casual Q&A incurs zero model calls. */
+  /** Fast deterministic pre-filter so casual Q&A and secret-bearing prompts incur zero model calls. */
   static shouldReflect(snapshot: TurnLearningSnapshot): boolean {
     const prompt = snapshot.userPrompt.trim();
-    if (!prompt || prompt.length < 4 || SENSITIVE_CONTENT.test(prompt)) return false;
+    if (!prompt || prompt.length < 4 || containsSensitiveMemoryContent(prompt)) return false;
     if (snapshot.hadToolSelfHeal) return true;
     if (CORRECTION_OR_TEACHING_SIGNAL.test(prompt)) return true;
     const distinctTools = new Set(snapshot.toolsUsed.filter((name) => name !== "remember" && name !== "recall_memory"));
@@ -125,22 +125,33 @@ export class AgentSelfLearningService {
       return { reflected: false, memoriesSaved: 0, skillSaved: null };
     }
     try {
+      const deadline = Date.now() + TOTAL_SELF_LEARN_BUDGET_MS;
       const gateway = await this.modelGateway.candidates();
-      if (gateway.endpoints.length === 0) return { reflected: false, memoriesSaved: 0, skillSaved: null };
+      if (gateway.endpoints.length === 0) {
+        return { reflected: false, memoriesSaved: 0, skillSaved: null };
+      }
       const [existingMemories, existingSkills] = await Promise.all([
-        this.memory ? this.memory.listSummary(snapshot.userId, 30).catch(() => []) : Promise.resolve([]),
+        this.memory ? this.memory.listSummary(snapshot.userId, MAX_MEMORIES).catch(() => []) : Promise.resolve([]),
         this.skills ? this.skills.list(snapshot.userId).catch(() => []) : Promise.resolve([]),
       ]);
-      const existingMemoryKeys = existingMemories.map((row) => `${row.memoryKey} (${row.kind})`).slice(0, 25);
-      const existingSkillKeys = [...new Set(existingSkills.map((row) => `${row.skillKey}: ${row.name}`))].slice(0, 20);
-      const extracted = await this.callExtractionModel(gateway.endpoints, snapshot, existingMemoryKeys, existingSkillKeys);
+      const existingMemoryKeys = existingMemories
+        .map((row) => `${row.memoryKey} (${row.kind})`)
+        .slice(0, MAX_MEMORIES);
+      const existingSkillKeys = [...new Set(existingSkills.map((row) => `${row.skillKey}: ${row.name}`))].slice(0, 40);
+      const extracted = await this.callExtractionModel(
+        gateway.endpoints,
+        snapshot,
+        existingMemoryKeys,
+        existingSkillKeys,
+        deadline,
+      );
       if (!extracted) return { reflected: false, memoriesSaved: 0, skillSaved: null };
 
       await this.chargeQuietly(snapshot, extracted.usage, extracted.model);
       let memoriesSaved = 0;
       if (this.memory) {
         for (const item of extracted.payload.memories.slice(0, 3)) {
-          if (SENSITIVE_CONTENT.test(item.content)) continue;
+          if (containsSensitiveMemoryContent(`${item.memoryKey} ${item.content} ${item.tags}`)) continue;
           const key = cleanKebabKey(item.memoryKey, 120);
           if (key.length < 3 || !item.content.trim()) continue;
           try {
@@ -161,7 +172,8 @@ export class AgentSelfLearningService {
 
       let skillSaved: string | null = null;
       const candidateSkill = extracted.payload.skill;
-      if (this.skills && candidateSkill && !SENSITIVE_CONTENT.test(candidateSkill.instructions)) {
+      if (this.skills && candidateSkill
+        && !containsSensitiveMemoryContent(`${candidateSkill.name} ${candidateSkill.description} ${candidateSkill.instructions}`)) {
         const skillKey = cleanKebabKey(candidateSkill.skillKey, 79);
         if (skillKey.length >= 3 && candidateSkill.instructions.trim().length >= 20) {
           try {
@@ -174,7 +186,7 @@ export class AgentSelfLearningService {
             }, snapshot.conversationId);
             skillSaved = saved.skillKey;
           } catch {
-            // Invalid tool names or lengths are safely rejected by AgentSkillService.
+            // Invalid tool names or manual collisions are safely rejected by AgentSkillService.
           }
         }
       }
@@ -194,10 +206,11 @@ export class AgentSelfLearningService {
     snapshot: TurnLearningSnapshot,
     existingMemoryKeys: string[],
     existingSkillKeys: string[],
+    deadline: number,
   ): Promise<{ payload: ExtractionPayload; usage: AgentTokenUsage; model: string } | null> {
     const systemPrompt = "你是 DinQorAI 的后台对话复盘与知识沉淀引擎。请审视刚结束的一轮对话，只提炼真正具有跨会话长期价值的内容，宁缺毋滥（没有则返回空数组和 null）：\n"
       + "1. memories：提取用户的明确纠偏规则/避坑教训（LESSON，如输出禁忌、工具先后顺序、错误参数教训）、稳定偏好（PREFERENCE）、身份背景（PROFILE）或长期项目上下文（PROJECT）。不要重复记录一次性问题细节或秘密凭据。若与已有 memoryKey 同一主题，必须复用原 memoryKey 更新，并给出 3~6 个空格分隔的中文同义检索词 tags。\n"
-      + "2. skill：仅当用户明确教授了一套可复用的工作流步骤，或本轮成功组合多个工具完成了一套以后可复用的标准操作流程（SOP）时，提炼为可复用 Skill（英文 kebab-case skillKey、简明中文名称、一句话适用场景 description、分步中文操作指南 instructions、涉及的内置工具名数组 toolNames）。普通问答或单工具简单查询必须返回 skill: null。若与已有 skillKey 同类则复用该 skillKey 升级。";
+      + "2. skill：仅当用户明确教授了一套可复用的工作流步骤，或本轮成功组合多个工具完成了一套以后可复用的标准操作流程（SOP）时，提炼为可复用 Skill（英文 kebab-case skillKey、简明中文名称、一句话适用场景 description、分步中文操作指南 instructions、涉及的内置工具名数组 toolNames）。普通问答或单工具简单查询必须返回 skill: null。若与已有自动技能同类则复用该 skillKey 升级；不要覆盖用户手动创建的同名技能。";
     const userContent = JSON.stringify({
       userPrompt: snapshot.userPrompt.slice(0, 3_000),
       toolsUsed: snapshot.toolsUsed,
@@ -208,6 +221,8 @@ export class AgentSelfLearningService {
     });
 
     for (const endpoint of endpoints) {
+      const remainingMs = deadline - Date.now();
+      if (remainingMs < MIN_ATTEMPT_BUDGET_MS) break;
       try {
         const chatCompletions = endpoint.apiStyle === "CHAT_COMPLETIONS";
         const url = endpoint.baseUrl.replace(/\/+$/, "") + (chatCompletions ? "/chat/completions" : "/responses");
@@ -245,14 +260,14 @@ export class AgentSelfLearningService {
           },
           body: JSON.stringify(body),
           redirect: "manual",
-          signal: AbortSignal.timeout(SELF_LEARN_TIMEOUT_MS),
+          signal: AbortSignal.timeout(remainingMs),
         });
         if (!response.ok) continue;
         const json: unknown = await response.json();
         const parsed = parseExtractionResponse(json, chatCompletions);
         if (parsed) return { ...parsed, model: endpoint.model };
       } catch {
-        // Fall through to backup endpoint if configured.
+        // Fall through to backup endpoint while total budget remains.
       }
     }
     return null;

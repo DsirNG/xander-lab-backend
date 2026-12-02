@@ -40,8 +40,8 @@ export interface AgentConversationRepository {
     search: string | null,
   ): Promise<AgentConversationRecord[]>;
   findOwnedConversation(userId: number, conversationId: number): Promise<AgentConversationRecord | null>;
-  listWorkspaceResults(conversationId: number): Promise<AgentWorkspaceResult[]>;
-  listMessages(conversationId: number): Promise<AgentMessageRecord[]>;
+  listWorkspaceResults(conversationId: number, userId?: number): Promise<AgentWorkspaceResult[]>;
+  listMessages(conversationId: number, userId?: number): Promise<AgentMessageRecord[]>;
   findSharedConversation(shareToken: string): Promise<AgentConversationRecord | null>;
   updateReadTime(userId: number, conversationId: number, value: string): Promise<AgentConversationRecord | null>;
   updatePinned(userId: number, conversationId: number, pinned: boolean): Promise<AgentConversationRecord | null>;

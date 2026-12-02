@@ -1,4 +1,5 @@
-import type { AgentTool } from "./agent-tool-runtime.js";
+import { AgentContentToolsService } from "./agent-content-tools-service.js";
+import type { AgentTool, AgentToolExecutionHooks } from "./agent-tool-runtime.js";
 import { AgentToolExecutionPipeline, type AgentToolCall, type AgentToolContext, type AgentToolResult } from "./agent-tool-runtime.js";
 import { AgentToolHandlerRegistry, type AgentToolHandler } from "./agent-tool-handler-registry.js";
 
@@ -10,10 +11,16 @@ export class AgentToolDispatcher {
   private readonly pipeline: AgentToolExecutionPipeline;
   private readonly handlers = new AgentToolHandlerRegistry();
 
-  constructor(private readonly tools: Map<string, AgentTool>) {
-    // The map is request-scoped and intentionally shared with the pipeline so
-    // dynamically discovered tools use the same execution boundary.
-    this.pipeline = new AgentToolExecutionPipeline(this.tools);
+  constructor(private readonly tools: Map<string, AgentTool>, hooks: AgentToolExecutionHooks = {}) {
+    // The map is request-scoped and shared with the pipeline so dynamically discovered
+    // and factory-resolved tools go through the same schema, timeout, and approval boundary.
+    this.pipeline = new AgentToolExecutionPipeline(this.tools, {
+      ...hooks,
+      requiresApproval: async (tool, call, context) => {
+        if (AgentContentToolsService.needsApproval(tool.definition().name, call.arguments)) return true;
+        return (await hooks.requiresApproval?.(tool, call, context)) ?? false;
+      },
+    });
   }
 
   register(tool: AgentTool): void {

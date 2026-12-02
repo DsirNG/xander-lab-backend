@@ -25,7 +25,7 @@ export class D1AgentSkillMapper implements AgentSkillRepository {
     const rows = await this.db.prepare(`
       SELECT ${SKILL_COLUMNS} FROM agent_skill
       WHERE user_id = ? AND status = 'ACTIVE'
-      ORDER BY skill_key ASC, version DESC
+      ORDER BY CASE WHEN source = 'AUTO' THEN 1 ELSE 0 END ASC, updated_at DESC, skill_key ASC, version DESC
     `).bind(userId).all<AgentSkillRecord>();
     return rows.results;
   }
@@ -59,13 +59,32 @@ export class D1AgentSkillMapper implements AgentSkillRepository {
     skill: AgentAutoSkillCreate,
     maxAutoSkills = 20,
   ): Promise<AgentSkillRecord | null> {
+    const manualConflict = await this.db.prepare(`
+      SELECT id FROM agent_skill
+      WHERE user_id = ? AND skill_key = ? AND source != 'AUTO' AND status = 'ACTIVE'
+      LIMIT 1
+    `).bind(userId, skill.skillKey).first<{ id: number }>();
+
+    let targetKey = skill.skillKey;
+    if (manualConflict) {
+      targetKey = (skill.skillKey.startsWith("auto-")
+        ? `${skill.skillKey}-learned`
+        : `auto-${skill.skillKey}`).slice(0, 79).replace(/-+$/g, "");
+      const secondaryConflict = await this.db.prepare(`
+        SELECT id FROM agent_skill
+        WHERE user_id = ? AND skill_key = ? AND source != 'AUTO' AND status = 'ACTIVE'
+        LIMIT 1
+      `).bind(userId, targetKey).first<{ id: number }>();
+      if (secondaryConflict) return null;
+    }
+
     await this.db.batch([
-      // Archive previous active versions of the same skill key so active catalog stays deduplicated.
+      // Only archive previous AUTO versions of the target key; manual skills are never archived by self-learning.
       this.db.prepare(`
         UPDATE agent_skill
         SET status = 'ARCHIVED', updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
-        WHERE user_id = ? AND skill_key = ? AND status = 'ACTIVE'
-      `).bind(userId, skill.skillKey),
+        WHERE user_id = ? AND skill_key = ? AND source = 'AUTO' AND status = 'ACTIVE'
+      `).bind(userId, targetKey),
       // Evict oldest auto-learned skills when the user exceeds the auto-skill cap.
       this.db.prepare(`
         UPDATE agent_skill
@@ -85,24 +104,31 @@ export class D1AgentSkillMapper implements AgentSkillRepository {
         )
         SELECT ?, ?, COALESCE(MAX(version), 0) + 1, ?, ?, ?, ?, 'AUTO', ?, 'ACTIVE',
                strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
-        FROM agent_skill WHERE user_id = ? AND skill_key = ?
+        FROM agent_skill
+        WHERE user_id = ? AND skill_key = ?
+          AND NOT EXISTS (
+            SELECT 1 FROM agent_skill
+            WHERE user_id = ? AND skill_key = ? AND source != 'AUTO' AND status = 'ACTIVE'
+          )
       `).bind(
         userId,
-        skill.skillKey,
+        targetKey,
         skill.name,
         skill.description,
         skill.instructions,
         skill.toolNamesJson,
         skill.sourceConversationId,
         userId,
-        skill.skillKey,
+        targetKey,
+        userId,
+        targetKey,
       ),
     ]);
     return this.db.prepare(`
       SELECT ${AUTO_SKILL_COLUMNS} FROM agent_skill
-      WHERE user_id = ? AND skill_key = ? AND status = 'ACTIVE'
+      WHERE user_id = ? AND skill_key = ? AND source = 'AUTO' AND status = 'ACTIVE'
       ORDER BY version DESC LIMIT 1
-    `).bind(userId, skill.skillKey).first<AgentSkillRecord>();
+    `).bind(userId, targetKey).first<AgentSkillRecord>();
   }
 
   async archive(userId: number, skillId: number): Promise<boolean> {

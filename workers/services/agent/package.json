@@ -4,7 +4,7 @@
   "type": "module",
   "scripts": {
     "dev": "wrangler dev --local",
-    "test": "tsc --noEmit false --declaration false --outDir .test-build -p tsconfig.json && node --test tests/*.test.mjs",
+    "test": "tsc --noEmit false --declaration false --outDir .test-build -p tsconfig.json && node --test tests/*.test.mjs && node --experimental-transform-types --no-warnings --import ./tests/support/register.mjs --test \"tests/*.test.ts\"",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "deploy": "wrangler deploy"
   },

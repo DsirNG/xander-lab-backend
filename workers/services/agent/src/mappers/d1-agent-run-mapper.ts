@@ -1,5 +1,6 @@
 import type { D1Binding } from "@dinqor/worker-runtime";
 import { recoverStaleImageRun } from "./recover-stale-image-run.js";
+import { formatCompactionDisplay, parseCompactionContent } from "../services/agent-compaction.js";
 import type {
   AgentConversationRecord,
   AgentRunEvent,
@@ -51,20 +52,44 @@ export class D1AgentRunMapper implements AgentTurnRepository {
   }
 
   async recentMessages(conversationId: number): Promise<AgentRunMessage[]> {
-    const result = await this.db.prepare(`
+    const latestCompaction = await this.db.prepare(`
+      SELECT id, role, kind, content, attachments_json AS attachmentsJson
+      FROM agent_message
+      WHERE conversation_id = ? AND kind = 'compaction'
+      ORDER BY id DESC LIMIT 1
+    `).bind(conversationId).first<AgentRunMessage>();
+
+    if (!latestCompaction) {
+      const result = await this.db.prepare(`
+        SELECT id, role, kind, content, attachmentsJson FROM (
+          SELECT id, role, kind, content, attachments_json AS attachmentsJson FROM agent_message
+          WHERE conversation_id = ? AND role IN ('user', 'assistant')
+            AND kind IN ('message', 'answer')
+          ORDER BY id DESC LIMIT 40
+        ) ORDER BY id ASC
+      `).bind(conversationId).all<AgentRunMessage>();
+      return result.results;
+    }
+
+    const { coversUntilId, summary } = parseCompactionContent(latestCompaction.content, latestCompaction.id);
+    const tail = await this.db.prepare(`
       SELECT id, role, kind, content, attachmentsJson FROM (
         SELECT id, role, kind, content, attachments_json AS attachmentsJson FROM agent_message
         WHERE conversation_id = ? AND role IN ('user', 'assistant')
-          AND kind IN ('message', 'answer', 'compaction')
-          AND id >= COALESCE((
-            SELECT MAX(id) FROM agent_message WHERE conversation_id = ? AND kind = 'compaction'
-          ), 0)
-        ORDER BY id DESC LIMIT 40
+          AND kind IN ('message', 'answer')
+          AND id > ?
+        ORDER BY id DESC LIMIT 39
       ) ORDER BY id ASC
-    `).bind(conversationId, conversationId).all<AgentRunMessage>();
-    return result.results.map((row) => row.kind === "compaction"
-      ? { ...row, content: `[早期对话摘要]\n${row.content}` }
-      : row);
+    `).bind(conversationId, coversUntilId).all<AgentRunMessage>();
+
+    return [
+      {
+        ...latestCompaction,
+        id: coversUntilId,
+        content: formatCompactionDisplay(summary),
+      },
+      ...tail.results,
+    ];
   }
 
   async recentToolResults(conversationId: number): Promise<unknown[]> {
@@ -185,21 +210,49 @@ export class D1AgentRunMapper implements AgentTurnRepository {
   async cancelTurn(userId: number, conversationId: number, expectedRunVersion?: number): Promise<AgentConversationRecord | null> {
     const current = await this.db.prepare(`SELECT ${CONVERSATION_COLUMNS} FROM agent_conversation
       WHERE id = ? AND user_id = ?`).bind(conversationId, userId).first<AgentConversationRecord>();
-    if (!current || current.status !== "running") return current;
+    if (!current || (current.status !== "running" && current.status !== "awaiting_approval")) return current;
     if (expectedRunVersion !== undefined && current.runVersion !== expectedRunVersion) return current;
-    // Revoke this version atomically with its terminal event. A delayed stop must
-    // never cancel a newly claimed turn, and a disconnected executor is not needed.
-    await this.db.batch([
+    // Revoke this version atomically with its terminal event (and pending approval if waiting).
+    // A delayed stop must never cancel a newly claimed turn.
+    const statements = [];
+    if (current.status === "awaiting_approval") {
+      try {
+        const tables = await this.db.prepare(`
+          SELECT COUNT(*) AS count FROM sqlite_master
+          WHERE type = 'table' AND name IN ('agent_approval', 'agent_tool_invocation')
+        `).first<{ count: number }>();
+        if ((tables?.count ?? 0) === 2) {
+          statements.push(
+            this.db.prepare(`UPDATE agent_approval
+              SET status = 'REJECTED', decision_reason = '用户取消待审批操作',
+                  decided_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
+                  updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+              WHERE conversation_id = ? AND user_id = ? AND run_version = ? AND status = 'PENDING'`)
+              .bind(conversationId, userId, current.runVersion),
+            this.db.prepare(`UPDATE agent_tool_invocation
+              SET status = 'FAILED', error_message = '用户取消待审批操作',
+                  completed_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
+                  updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+              WHERE conversation_id = ? AND run_version = ? AND status = 'WAITING_APPROVAL'`)
+              .bind(conversationId, current.runVersion),
+          );
+        }
+      } catch {
+        // Lightweight test databases without approval tables still transition conversation state cleanly.
+      }
+    }
+    statements.push(
       this.db.prepare(`INSERT INTO agent_event (conversation_id, run_version, event_type, data_content)
         SELECT id, run_version, 'complete', ? FROM agent_conversation
-        WHERE id = ? AND user_id = ? AND run_version = ? AND status = 'running'`)
+        WHERE id = ? AND user_id = ? AND run_version = ? AND status IN ('running', 'awaiting_approval')`)
         .bind(JSON.stringify({ status: "ready", cancelled: true }), conversationId, userId, current.runVersion),
       this.db.prepare(`UPDATE agent_conversation SET status = 'ready', cancel_requested = 1,
         error_message = NULL, last_completed_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
         updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
-        WHERE id = ? AND user_id = ? AND run_version = ? AND status = 'running'`)
+        WHERE id = ? AND user_id = ? AND run_version = ? AND status IN ('running', 'awaiting_approval')`)
         .bind(conversationId, userId, current.runVersion),
-    ]);
+    );
+    await this.db.batch(statements);
     return this.findOwnedConversation(userId, conversationId);
   }
 

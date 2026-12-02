@@ -88,27 +88,48 @@ export class D1AgentConversationMapper implements AgentConversationRepository {
     return await recoverStaleImageRun(this.db, row) ? read() : row;
   }
 
-  async listMessages(conversationId: number): Promise<AgentMessageRecord[]> {
-    const rows = await this.db.prepare(`
-      SELECT id, conversation_id AS conversationId, run_version AS runVersion, role, kind,
-             tool_name AS toolName, invocation_id AS invocationId, content,
-             attachments_json AS attachmentsJson, created_at AS createdAt
-      FROM agent_message WHERE conversation_id = ? ORDER BY id ASC
-    `).bind(conversationId).all<AgentMessageRecord>();
+  async listMessages(conversationId: number, userId?: number): Promise<AgentMessageRecord[]> {
+    const statement = userId === undefined
+      ? this.db.prepare(`
+          SELECT id, conversation_id AS conversationId, run_version AS runVersion, role, kind,
+                 tool_name AS toolName, invocation_id AS invocationId, content,
+                 attachments_json AS attachmentsJson, created_at AS createdAt
+          FROM agent_message WHERE conversation_id = ? ORDER BY id ASC
+        `).bind(conversationId)
+      : this.db.prepare(`
+          SELECT m.id, m.conversation_id AS conversationId, m.run_version AS runVersion, m.role, m.kind,
+                 m.tool_name AS toolName, m.invocation_id AS invocationId, m.content,
+                 m.attachments_json AS attachmentsJson, m.created_at AS createdAt
+          FROM agent_message m
+          JOIN agent_conversation c ON c.id = m.conversation_id
+          WHERE m.conversation_id = ? AND c.user_id = ?
+          ORDER BY m.id ASC
+        `).bind(conversationId, userId);
+    const rows = await statement.all<AgentMessageRecord>();
     return rows.results;
   }
 
-  async listWorkspaceResults(conversationId: number): Promise<AgentWorkspaceResult[]> {
-    // Tool results already live in the replay log. Project the latest bounded set
-    // after ownership is checked by the service; do not duplicate persisted writes.
-    const rows = await this.db.prepare(`
-      SELECT id, run_version AS runVersion, event_type AS eventType,
-        created_at AS createdAt, data_content AS dataContent
-      FROM agent_event
-      WHERE conversation_id = ? AND event_type IN ('tool_result', 'tool_end', 'tool_error')
-        AND json_valid(data_content)
-      ORDER BY id DESC LIMIT 500
-    `).bind(conversationId).all<AgentWorkspaceResult>();
+  async listWorkspaceResults(conversationId: number, userId?: number): Promise<AgentWorkspaceResult[]> {
+    const statement = userId === undefined
+      ? this.db.prepare(`
+          SELECT id, run_version AS runVersion, event_type AS eventType,
+            created_at AS createdAt, data_content AS dataContent
+          FROM agent_event
+          WHERE conversation_id = ? AND event_type IN ('tool_result', 'tool_end', 'tool_error')
+            AND json_valid(data_content)
+          ORDER BY id DESC LIMIT 500
+        `).bind(conversationId)
+      : this.db.prepare(`
+          SELECT e.id, e.run_version AS runVersion, e.event_type AS eventType,
+            e.created_at AS createdAt, e.data_content AS dataContent
+          FROM agent_event e
+          JOIN agent_conversation c ON c.id = e.conversation_id
+          WHERE e.conversation_id = ? AND c.user_id = ?
+            AND e.event_type IN ('tool_result', 'tool_end', 'tool_error')
+            AND json_valid(e.data_content)
+          ORDER BY e.id DESC LIMIT 500
+        `).bind(conversationId, userId);
+    const rows = await statement.all<AgentWorkspaceResult>();
     return rows.results.reverse();
   }
 

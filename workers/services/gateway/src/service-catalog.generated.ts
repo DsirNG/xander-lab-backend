@@ -22,7 +22,7 @@ export const SERVICE_CATALOG =
     ],
     "supportsRuntimeSettings": true,
     "inheritsSharedSettings": false,
-    "publicRouteCount": 260,
+    "publicRouteCount": 264,
     "routePrefixes": [],
     "sampleRoutes": []
   },
@@ -131,7 +131,7 @@ export const SERVICE_CATALOG =
     ],
     "supportsRuntimeSettings": true,
     "inheritsSharedSettings": true,
-    "publicRouteCount": 44,
+    "publicRouteCount": 48,
     "routePrefixes": [
       "/api/admin/agent-web-search",
       "/api/admin/mcp-servers",

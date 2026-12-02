@@ -19,6 +19,7 @@ import { handleAgentApprovalRequest } from "./controllers/agent-approval-control
 import { handleAgentRunRequest } from "./controllers/agent-run-controller.js";
 import { handleAgentWebSocketRequest } from "./controllers/agent-websocket-controller.js";
 import { handleAgentSkillRequest } from "./controllers/agent-skill-controller.js";
+import { handleAgentMemoryRequest } from "./controllers/agent-memory-controller.js";
 import { handleAgentMcpRequest } from "./controllers/agent-mcp-controller.js";
 import { CoreAuthMapper } from "./mappers/core-auth-mapper.js";
 import { CoreAgentBillingMapper } from "./mappers/core-agent-billing-mapper.js";
@@ -141,6 +142,8 @@ const agentService = createBusinessService<AgentEnvironment>("agent", async (req
 
   const skillResponse = await handleAgentSkillRequest(request, skillService, resolveUser);
   if (skillResponse) return skillResponse;
+  const memoryResponse = await handleAgentMemoryRequest(request, memoryService, resolveUser);
+  if (memoryResponse) return memoryResponse;
 
   const conversationService = new AgentConversationService(new D1AgentConversationMapper(env.DB), attachmentService, env.AGENT_MEDIA_PUBLIC_BASE_URL, new OssAgentImageUrlMapper(env));
   return handleAgentConversationRequest(request, conversationService, resolveUser);

@@ -289,6 +289,16 @@ MCP 凭据密文格式不正确|Invalid encrypted MCP credential format
 长期记忆保存失败|Unable to save long-term memory
 删除记忆需要 memoryKey|Deleting memory requires memoryKey
 记忆操作格式不正确|Invalid memory operation format
+记忆类型格式不正确|Invalid memory category format
+记忆标签格式不正确|Invalid memory tags format
+记忆标识格式不正确|Invalid memory key format
+记忆不存在或已删除|Memory does not exist or has already been deleted
+出于安全考虑，不能将密钥、口令或敏感证件信息写入长期记忆|For security reasons, keys, passwords, and sensitive ID numbers cannot be saved in long-term memory
+计划触发时间格式无效，应为 HH:MM（00:00–23:59）|Invalid schedule trigger time format. Use HH:MM (00:00–23:59)
+计划触发时间列表无效，最多 5 个 HH:MM 时间点|Invalid schedule trigger time list. Up to 5 HH:MM times are allowed
+邮件提醒发送频率无效|Invalid email reminder frequency
+邮件提醒发送时间格式无效，应为 HH:MM|Invalid email reminder send time format. Use HH:MM
+系列发文草案不存在|The article series draft does not exist
 计划步骤格式不正确|Invalid plan step format
 计划最多包含 20 个步骤|A plan supports up to 20 steps
 计划步骤需要有效标题、状态和备注|Plan steps require a valid title, status and notes

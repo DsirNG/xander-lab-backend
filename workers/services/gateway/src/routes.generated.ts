@@ -993,6 +993,16 @@ export const ROUTES =
     "service": "platform-integration"
   },
   {
+    "method": "PUT",
+    "path": "/api/agent/memories/*",
+    "service": "agent"
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/agent/memories/*",
+    "service": "agent"
+  },
+  {
     "method": "GET",
     "path": "/api/alipay/products",
     "service": "payment"
@@ -1026,6 +1036,16 @@ export const ROUTES =
     "method": "POST",
     "path": "/api/mcp/oauth/token",
     "service": "platform-integration"
+  },
+  {
+    "method": "GET",
+    "path": "/api/agent/memories",
+    "service": "agent"
+  },
+  {
+    "method": "POST",
+    "path": "/api/agent/memories",
+    "service": "agent"
   },
   {
     "method": "GET",

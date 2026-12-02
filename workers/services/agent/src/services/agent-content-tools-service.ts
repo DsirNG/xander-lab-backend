@@ -4,6 +4,12 @@ export class AgentContentToolsError extends Error {
   constructor(readonly status: number, message: string) { super(message); }
 }
 
+const HH_MM = /^([01]\d|2[0-3]):[0-5]\d$/;
+const SIMPLE_EMAIL = /^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/;
+const UPDATE_PLAN_ACTIONS = new Set(["PAUSE", "PAUSED", "RESUME", "CANCEL", "CANCELLED", "DELETE", "EDIT"]);
+const UPDATE_REMINDER_ACTIONS = new Set(["PAUSE", "PAUSED", "RESUME", "DELETE"]);
+const EMAIL_REMINDER_FREQUENCIES = new Set(["ONCE", "DAILY", "WEEKLY", "MONTHLY", "CUSTOM"]);
+
 const MUTATION_FIELDS: Record<string, readonly string[]> = {
   create_blog_draft: ["title", "summary", "content", "categoryId", "tags", "coverImage"],
   schedule_plan: ["topic", "topics", "triggerTimes", "triggerTime", "timezone", "audience", "tone", "syncCsdn", "syncJuejin"],
@@ -41,7 +47,10 @@ export class AgentContentToolsService {
     const args = argsObject(input);
     const action = typeof args.action === "string" ? args.action.trim().toUpperCase() : "";
     return toolName === "activate_plan_series" || toolName === "retry_plan_series"
-      || (toolName === "update_plan" && ["CANCEL", "CANCELLED", "DELETE"].includes(action))
+      || (toolName === "update_plan" && (
+        ["CANCEL", "CANCELLED", "DELETE", "RESUME"].includes(action)
+        || (action === "EDIT" && (args.syncCsdn === true || args.syncJuejin === true))
+      ))
       || (toolName === "update_email_reminder" && action === "DELETE");
   }
 
@@ -122,6 +131,17 @@ export class AgentContentToolsService {
   }
 }
 
+function validateTriggerTimes(args: Record<string, unknown>): void {
+  if (args.triggerTime !== undefined && (typeof args.triggerTime !== "string" || !HH_MM.test(args.triggerTime))) {
+    throw new AgentContentToolsError(400, "计划触发时间格式无效，应为 HH:MM（00:00–23:59）");
+  }
+  if (args.triggerTimes !== undefined && (!Array.isArray(args.triggerTimes)
+    || args.triggerTimes.length < 1 || args.triggerTimes.length > 5
+    || args.triggerTimes.some((item) => typeof item !== "string" || !HH_MM.test(item)))) {
+    throw new AgentContentToolsError(400, "计划触发时间列表无效，最多 5 个 HH:MM 时间点");
+  }
+}
+
 function validateMutation(toolName: string, args: Record<string, unknown>): void {
   const allowed = MUTATION_FIELDS[toolName];
   if (!allowed || Object.keys(args).some((key) => !allowed.includes(key))) {
@@ -134,23 +154,37 @@ function validateMutation(toolName: string, args: Record<string, unknown>): void
   if (toolName === "schedule_plan" && (typeof args.topic !== "string" || !args.topic.trim() || args.topic.length > 120)) {
     throw new AgentContentToolsError(400, "文章主题不能为空且不能超过 120 个字符");
   }
+  if (["schedule_plan", "update_plan", "create_plan_series", "update_plan_series"].includes(toolName)) {
+    validateTriggerTimes(args);
+  }
   if (["email_reminder", "send_email"].includes(toolName) && ["recipientEmail", "subject", "message"].some((key) =>
     typeof args[key] !== "string" || !(args[key] as string).trim())) {
     throw new AgentContentToolsError(400, "邮件缺少收件邮箱、主题或正文");
   }
-  if (toolName === "send_email" && (
+  if (["send_email", "email_reminder"].includes(toolName) && (
     typeof args.recipientEmail !== "string" || args.recipientEmail.length > 254
-    || !/^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/.test(args.recipientEmail.trim())
+    || !SIMPLE_EMAIL.test(args.recipientEmail.trim())
     || typeof args.subject !== "string" || args.subject.length > 200 || /[\r\n]/.test(args.subject)
     || typeof args.message !== "string" || args.message.length > 10_000
-    || args.contentType !== undefined && !["PLAIN", "HTML"].includes(String(args.contentType)))) {
-    throw new AgentContentToolsError(400, "即时邮件参数无效");
+    || (args.contentType !== undefined && !["PLAIN", "HTML"].includes(String(args.contentType))))) {
+    throw new AgentContentToolsError(400, toolName === "send_email" ? "即时邮件参数无效" : "邮件提醒参数无效");
+  }
+  if (toolName === "email_reminder") {
+    if (args.frequency !== undefined && (typeof args.frequency !== "string"
+      || !EMAIL_REMINDER_FREQUENCIES.has(args.frequency.trim().toUpperCase()))) {
+      throw new AgentContentToolsError(400, "邮件提醒发送频率无效");
+    }
+    if (args.sendTime !== undefined && (typeof args.sendTime !== "string" || !HH_MM.test(args.sendTime))) {
+      throw new AgentContentToolsError(400, "邮件提醒发送时间格式无效，应为 HH:MM");
+    }
   }
   if (toolName === "update_plan" && (!Number.isSafeInteger(args.planId) || (args.planId as number) < 1
-    || typeof args.action !== "string")) throw new AgentContentToolsError(400, "计划操作参数无效");
+    || typeof args.action !== "string" || !UPDATE_PLAN_ACTIONS.has(args.action.trim().toUpperCase()))) {
+    throw new AgentContentToolsError(400, "计划操作参数无效");
+  }
   if (toolName === "create_plan_series" && (typeof args.topic !== "string" || !args.topic.trim()
     || typeof args.days !== "number" || !Number.isSafeInteger(args.days) || args.days < 1 || args.days > 30
-    || args.startDate !== undefined && (typeof args.startDate !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(args.startDate)))) {
+    || (args.startDate !== undefined && (typeof args.startDate !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(args.startDate))))) {
     throw new AgentContentToolsError(400, "系列草案需要主题和 1-30 天；开始日期应为 YYYY-MM-DD");
   }
   if (["update_plan_series", "activate_plan_series", "retry_plan_series"].includes(toolName)
@@ -163,5 +197,7 @@ function validateMutation(toolName: string, args: Record<string, unknown>): void
     throw new AgentContentToolsError(400, "每日主题需要是 1-30 个非空主题");
   }
   if (toolName === "update_email_reminder" && (!Number.isSafeInteger(args.taskId) || (args.taskId as number) < 1
-    || typeof args.action !== "string")) throw new AgentContentToolsError(400, "邮件提醒操作参数无效");
+    || typeof args.action !== "string" || !UPDATE_REMINDER_ACTIONS.has(args.action.trim().toUpperCase()))) {
+    throw new AgentContentToolsError(400, "邮件提醒操作参数无效");
+  }
 }
