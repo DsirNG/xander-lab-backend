@@ -1,3 +1,4 @@
+import { managedObjects, writeStorageObject, deleteStorageObject, signStorageObject, type ObjectStorageEnvironment } from "@dinqor/worker-runtime/object-storage";
 import {
   createOssObjectUrl,
   inferOssRegion,
@@ -8,7 +9,7 @@ import {
 } from "@dinqor/worker-runtime/oss";
 import type { RecitationAudioStorage } from "../interfaces/recitation-audio.js";
 
-interface RecitationOssEnvironment {
+interface RecitationOssEnvironment extends ObjectStorageEnvironment {
   ALIYUN_OSS_ENDPOINT?: string;
   ALIYUN_OSS_BUCKET?: string;
   ALIYUN_OSS_LEGACY_BUCKET?: string;
@@ -22,6 +23,7 @@ export class OssRecitationAudioMapper implements RecitationAudioStorage {
   constructor(private readonly env: RecitationOssEnvironment) {}
 
   async write(objectKey: string, bytes: Uint8Array, contentType: string): Promise<void> {
+    if (managedObjects(this.env)) return writeStorageObject(this.env, "recitation.audio", objectKey, bytes, contentType);
     const { url } = this.object(objectKey);
     const credentials = this.credentials();
     const body = new ArrayBuffer(bytes.byteLength);
@@ -34,6 +36,7 @@ export class OssRecitationAudioMapper implements RecitationAudioStorage {
   }
 
   async delete(objectKey: string): Promise<void> {
+    if (managedObjects(this.env)) return deleteStorageObject(this.env, "recitation.audio", objectKey);
     const credentials = this.credentials();
     const buckets = this.bucketCandidates();
     for (const bucket of buckets) {
@@ -57,6 +60,7 @@ export class OssRecitationAudioMapper implements RecitationAudioStorage {
   }
 
   async readUrl(objectKey: string): Promise<string> {
+    if (managedObjects(this.env)) return signStorageObject(this.env, "recitation.audio", objectKey);
     const credentials = this.credentials();
     const buckets = this.bucketCandidates();
     for (const bucket of buckets) {

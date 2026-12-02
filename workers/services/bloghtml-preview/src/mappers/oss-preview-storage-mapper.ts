@@ -1,3 +1,4 @@
+import { managedObjects, storageObject, writeStorageObject, deleteStorageObject, type ObjectStorageEnvironment } from "@dinqor/worker-runtime/object-storage";
 import {
   createOssObjectUrl,
   inferOssRegion,
@@ -9,7 +10,7 @@ import {
 } from "@dinqor/worker-runtime/oss";
 import type { PreviewStorage } from "../interfaces/preview-storage.js";
 
-export interface PreviewOssEnvironment {
+export interface PreviewOssEnvironment extends ObjectStorageEnvironment {
   ALIYUN_OSS_ACCESS_KEY_ID?: string;
   ALIYUN_OSS_ACCESS_KEY_SECRET?: string;
   ALIYUN_OSS_REGION?: string;
@@ -24,6 +25,7 @@ export class OssPreviewStorageMapper implements PreviewStorage {
   constructor(private readonly env: PreviewOssEnvironment) {}
 
   async put(objectKey: string, code: string): Promise<void> {
+    if (managedObjects(this.env)) return writeStorageObject(this.env, "preview.html", objectKey, new TextEncoder().encode(code), "text/html");
     const url = this.objectUrl(objectKey);
     const headers = await signedOssPutHeaders(url, this.credentials(), "text/html; charset=utf-8");
     const response = await fetch(url, {
@@ -37,6 +39,11 @@ export class OssPreviewStorageMapper implements PreviewStorage {
   }
 
   async read(objectKey: string, maxBytes: number): Promise<string | null> {
+    if (managedObjects(this.env)) {
+      const response = await storageObject(this.env, "preview.html", objectKey, "GET", { maxBytes });
+      if (response.status === 404) { await response.body?.cancel(); return null; }
+      return readUtf8BodyWithinLimit(response, maxBytes);
+    }
     const credentials = this.credentials();
     for (const bucket of this.bucketCandidates()) {
       const url = this.objectUrl(objectKey, bucket);
@@ -54,6 +61,7 @@ export class OssPreviewStorageMapper implements PreviewStorage {
   }
 
   async delete(objectKey: string): Promise<void> {
+    if (managedObjects(this.env)) return deleteStorageObject(this.env, "preview.html", objectKey);
     const credentials = this.credentials();
     const buckets = this.bucketCandidates();
     for (const bucket of buckets) {

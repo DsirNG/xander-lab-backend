@@ -1,5 +1,8 @@
 import { handleRuntimeSettings, resolveRuntimeSettings } from "@dinqor/worker-runtime/settings";
 import { handleAdminReportRequest } from "./controllers/admin-report-controller.js";
+import { handleAdminConversationRequest } from "./controllers/admin-conversation-controller.js";
+import { AdminConversationService } from "./services/admin-conversation-service.js";
+import { D1AdminConversationMapper } from "./mappers/d1-admin-conversation-mapper.js";
 import { AdminReportService } from "./services/admin-report-service.js";
 import { D1AdminReportMapper } from "./mappers/d1-admin-report-mapper.js";
 import { PresentationMaterialService } from "./services/presentation-material-service.js";
@@ -49,6 +52,10 @@ import { AgentRunService } from "./services/agent-run-service.js";
 import { AgentToolApprovalService } from "./services/agent-tool-approval-service.js";
 import { AgentMemoryService } from "./services/agent-memory-service.js";
 import { AgentAttachmentService } from "./services/agent-attachment-service.js";
+import { HttpDocumentConverterMapper } from "./mappers/http-document-converter-mapper.js";
+import { handleAdminDocumentServiceRequest } from "./controllers/admin-document-service-controller.js";
+import { handleAdminStorageRequest } from "./controllers/admin-storage-controller.js";
+import { HttpManagedStorageMapper } from "./mappers/http-managed-storage-mapper.js";
 import { AgentRecitationService } from "./services/agent-recitation-service.js";
 import { AgentPlanService } from "./services/agent-plan-service.js";
 import { AgentMcpService } from "./services/agent-mcp-service.js";
@@ -71,6 +78,9 @@ const agentService = createBusinessService<AgentEnvironment>("agent", async (req
   const adminReport = await handleAdminReportRequest(request,
     new AdminReportService(new D1AdminReportMapper(env.DB)));
   if (adminReport) return adminReport;
+  const diagnostic = await handleAdminConversationRequest(request,
+    new AdminConversationService(new D1AdminConversationMapper(env.DB)));
+  if (diagnostic) return diagnostic;
   const auth = new AgentAuthService(env.JWT_SECRET, new CoreAuthMapper(env));
   const resolveUser = () => auth.currentUserId(request);
   const presentations = env.PRESENTATION_TASKS && env.PPT_RENDERER_URL && env.PPT_RENDERER_TOKEN
@@ -82,10 +92,16 @@ const agentService = createBusinessService<AgentEnvironment>("agent", async (req
   if (webSettingsResponse) return webSettingsResponse;
   const contentMedia = new ContentAgentMediaMapper(env);
   const billing = new CoreAgentBillingMapper(env);
+  const documentConverter = new HttpDocumentConverterMapper(env.DOCUMENT_CONVERTER_URL, env.DOCUMENT_CONVERTER_TOKEN);
+  const documentAdminResponse = await handleAdminDocumentServiceRequest(request, documentConverter, auth);
+  if (documentAdminResponse) return documentAdminResponse;
+  const storageAdminResponse = await handleAdminStorageRequest(request, env, auth);
+  if (storageAdminResponse) return storageAdminResponse;
   const attachmentService = new AgentAttachmentService(
     new D1AgentAttachmentMapper(env.DB),
-    new OssAgentAttachmentStorageMapper(env),
+    env.STORAGE_SERVICE_URL ? new HttpManagedStorageMapper(env, new OssAgentAttachmentStorageMapper(env)) : new OssAgentAttachmentStorageMapper(env),
     contentMedia,
+    documentConverter,
   );
   const turnRepository = new D1AgentRunMapper(env.DB);
   const mcpService = new AgentMcpService(new D1AgentMcpMapper(env.DB), new McpHttpClientMapper(env), env);
@@ -119,7 +135,7 @@ const agentService = createBusinessService<AgentEnvironment>("agent", async (req
     new AgentImageService(new CoreAgentImageModelMapper(env), new OpenAiAgentImageMapper(), contentMedia, billing, env.AGENT_IMAGE_BATCH_MAX_COUNT),
     contentTools,
     env.IMAGE_TASKS ? new DurableAgentImageTaskMapper(env.IMAGE_TASKS) : undefined,
-    new DocumentArtifactService(attachmentService),
+    new DocumentArtifactService(attachmentService, undefined, documentConverter),
     new AgentWebResearchService(undefined, async () => {
       const settings = await webSettings.runtime();
       return { provider: settings.apiKey ? new TavilyWebResearchMapper(settings.apiKey) : undefined, allowNativeSearch: settings.allowNativeSearch };

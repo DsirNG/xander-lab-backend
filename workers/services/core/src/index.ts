@@ -1,3 +1,7 @@
+import { handleServiceRegistryRequest } from "./controllers/service-registry-controller.js";
+import { ServiceRegistryService } from "./services/service-registry-service.js";
+import { D1ServiceRegistryMapper } from "./mappers/d1-service-registry-mapper.js";
+import { HttpServiceHealthMapper } from "./mappers/http-service-health-mapper.js";
 import {
   handleControlPlaneSettings,
   handleRuntimeSettings,
@@ -99,6 +103,7 @@ import {
 } from "./redis.js";
 
 interface CoreEnvironment extends ServiceEnvironment {
+  SERVICE_REGISTRY_ALLOWED_HOSTS?: string;
   DB: D1Binding;
   JWT_SECRET?: string;
   AUTH_PASSWORD_PEPPER?: string;
@@ -239,6 +244,9 @@ async function handleCoreRequest(
       const user = await resolveCurrentUser(request, env, new IdentityAuthService(new D1IdentityMapper(env.DB)));
       return user instanceof Response ? user : user.role === "ADMIN" ? user.id : apiError(403, "无权访问");
     };
+    const registryResponse = await handleServiceRegistryRequest(request,
+      new ServiceRegistryService(new D1ServiceRegistryMapper(env.DB), new HttpServiceHealthMapper(env.SERVICE_REGISTRY_ALLOWED_HOSTS || ""), env.SERVICE_REGISTRY_ALLOWED_HOSTS || ""), authorizeCoreAdmin);
+    if (registryResponse) return registryResponse;
     const runtimeResponse = await handleRuntimeSettings(request, env, "core", authorizeCoreAdmin);
     if (runtimeResponse) return runtimeResponse;
     const controlPlaneResponse = await handleControlPlaneSettings(request, env, authorizeCoreAdmin);
@@ -475,6 +483,9 @@ export default {
     );
     const now = Date.now();
     const work = Promise.all([
+      env.SERVICE_REGISTRY_ALLOWED_HOSTS?.trim()
+        ? new ServiceRegistryService(new D1ServiceRegistryMapper(env.DB), new HttpServiceHealthMapper(env.SERVICE_REGISTRY_ALLOWED_HOSTS), env.SERVICE_REGISTRY_ALLOWED_HOSTS).run()
+        : Promise.resolve(),
       sessions.cleanupExpiredRevocations(now),
       sessions.cleanupRefreshData(now),
       worker.process(),

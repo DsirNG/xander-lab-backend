@@ -170,3 +170,35 @@ test("MCP OAuth controller returns discovery metadata, form tokens and OAuth err
   }), env, service);
   assert.equal(rateLimited.status, 429);
 });
+
+test("MCP OAuth approve endpoint honors scopes passed in form-urlencoded body", async () => {
+  const { service } = serviceFixture({ MCP_OAUTH_RATE_LIMIT_MAX_REQUESTS: "10" });
+  const env = {};
+  const client = await service.registerClient("Consent Client", ["https://localhost.example/callback"]);
+  const verifier = "b".repeat(43);
+  const auth = await service.startAuthorization({
+    responseType: "code", clientId: client.clientId, redirectUri: "https://localhost.example/callback",
+    scope: "blog:read blog:write", state: "st-body", codeChallenge: await challenge(verifier),
+    codeChallengeMethod: "S256", resource: "https://dinqor.cn/api/mcp",
+  });
+
+  const approveResponse = await handleMcpOAuthRequest(new Request(
+    `https://worker.test/api/mcp/oauth/authorize/requests/${auth.requestId}/approve`,
+    {
+      method: "POST",
+      headers: {
+        "content-type": "application/x-www-form-urlencoded",
+        "x-user-id": "905",
+      },
+      body: new URLSearchParams({ scopes: "blog:read" }).toString(),
+    },
+  ), env, service);
+  assert.equal(approveResponse.status, 200);
+  const { redirectUrl } = await approveResponse.json();
+  const code = new URL(redirectUrl).searchParams.get("code");
+  const pair = await service.issueToken({
+    grantType: "authorization_code", clientId: client.clientId, code,
+    redirectUri: "https://localhost.example/callback", codeVerifier: verifier, refreshToken: null,
+  });
+  assert.equal(pair.scope, "blog:read");
+});

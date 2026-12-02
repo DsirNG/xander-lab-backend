@@ -1,3 +1,4 @@
+import { managedObjects, deleteStorageObject, signStorageObject, storageObject } from "@dinqor/worker-runtime/object-storage";
 import {
   createOssObjectUrl,
   inferOssRegion,
@@ -24,7 +25,8 @@ export class OssAgentAttachmentStorageMapper implements AgentAttachmentStorage {
       milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds)),
   ) {}
 
-  async write(objectKey: string, bytes: Uint8Array, contentType: string): Promise<void> {
+  async write(objectKey: string, bytes: Uint8Array, contentType: string, signal?: AbortSignal): Promise<void> {
+    signal?.throwIfAborted();
     const { objectUrl } = this.object(objectKey);
     const credentials = this.credentials();
     const body = new ArrayBuffer(bytes.byteLength);
@@ -33,6 +35,7 @@ export class OssAgentAttachmentStorageMapper implements AgentAttachmentStorage {
     const timeoutMs = bytes.byteLength <= 256 * 1024 ? 8_000 : 20_000;
     const attempts = 2;
     for (let attempt = 1; attempt <= attempts; attempt++) {
+      signal?.throwIfAborted();
       let response: Response;
       try {
         // Each attempt re-signs a replayable buffer at the same random object key.
@@ -42,9 +45,11 @@ export class OssAgentAttachmentStorageMapper implements AgentAttachmentStorage {
           headers: await signedOssPutHeaders(objectUrl, credentials, contentType),
           body,
           redirect: "manual",
-          signal: AbortSignal.timeout(timeoutMs),
+          signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs),
         });
       } catch (error) {
+        // A cancelled delivery must not start another PUT attempt.
+        signal?.throwIfAborted();
         const transient = error instanceof Error
           && ["TimeoutError", "AbortError", "TypeError", "NetworkError"].includes(error.name);
         if (transient && attempt < attempts) {
@@ -94,6 +99,7 @@ export class OssAgentAttachmentStorageMapper implements AgentAttachmentStorage {
   }
 
   async delete(objectKey: string): Promise<void> {
+    if (managedObjects(this.env)) return deleteStorageObject(this.env, "agent.attachment", objectKey);
     const credentials = this.credentials();
     const buckets = this.bucketCandidates();
     for (const bucket of buckets) {
@@ -113,9 +119,49 @@ export class OssAgentAttachmentStorageMapper implements AgentAttachmentStorage {
     }
   }
 
-  async signedReadUrl(objectKey: string): Promise<string> {
+  async read(objectKey: string, maxBytes: number): Promise<Uint8Array> {
+    if (!Number.isSafeInteger(maxBytes) || maxBytes < 1 || maxBytes > 20 * 1024 * 1024) {
+      throw new Error("Invalid attachment size");
+    }
+    const response = managedObjects(this.env)
+      ? await storageObject(this.env, "agent.attachment", objectKey, "GET", { maxBytes })
+      : await this.request(new URL(await this.signedReadUrl(objectKey)), {
+      method: "GET", redirect: "manual", signal: AbortSignal.timeout(30_000),
+    });
+    if (response.status !== 200 || !response.body) {
+      await response.body?.cancel().catch(() => {});
+      throw new Error("Agent attachment fetch failed");
+    }
+    const declaredLength = response.headers.get("content-length");
+    if (declaredLength && Number(declaredLength) > maxBytes) {
+      await response.body.cancel();
+      throw new Error("Attachment exceeds expected size");
+    }
+    const reader = response.body.getReader();
+    const bytes = new Uint8Array(maxBytes);
+    let total = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (total + value.byteLength > maxBytes) {
+          await reader.cancel();
+          throw new Error("Attachment exceeds expected size");
+        }
+        bytes.set(value, total);
+        total += value.byteLength;
+      }
+    } finally {
+      reader.releaseLock();
+    }
+    return bytes.subarray(0, total);
+  }
+
+  async signedReadUrl(objectKey: string, options?: { currentBucketOnly?: boolean }): Promise<string> {
+    if (managedObjects(this.env)) return signStorageObject(this.env, "agent.attachment", objectKey, { currentOnly: options?.currentBucketOnly });
     const credentials = this.credentials();
-    const buckets = this.bucketCandidates();
+    // A completed PUT already identifies the bucket; probing it adds a new failure point.
+    const buckets = options?.currentBucketOnly ? [this.env.ALIYUN_OSS_BUCKET] : this.bucketCandidates();
     for (const bucket of buckets) {
       const { objectUrl } = this.object(objectKey, bucket);
       if (buckets.length > 1) {

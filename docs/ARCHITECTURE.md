@@ -1,5 +1,29 @@
 # Backend Architecture
 
+## Administrator conversation diagnostics
+
+Agent owns the read-only `GET /api/admin/agent-conversations/:id` support view.
+Gateway authenticates ADMIN sessions and replaces projected identity headers;
+Agent checks that role again behind service authentication. This explicit support
+endpoint can inspect another user's conversation; ordinary conversation APIs keep
+their ownership checks. No database migration is required.
+
+The response includes conversation status and plan, counts, captured upper record
+IDs, and one cursor-paginated section (`messages`, `invocations`, or `events`).
+`afterId`, `untilId`, and `limit` (1–50, default 25) bound reads. Text fields are
+limited to 65,536 characters and truncation is marked. Share tokens are never
+selected. Recognized structured credentials, bearer/JWT tokens and signed URL
+credentials are redacted; arbitrary user-written private content is retained for
+diagnosis. Responses use `Cache-Control: no-store`. Reads log administrator ID,
+conversation ID and section without logging content.
+
+The Web admin page `/admin/agent-conversations?id=275` accepts an ID or conversation
+link and exports all three sections up to captured upper IDs (20 MiB maximum).
+The export records redaction and truncation, and failed exports produce no file.
+Upper IDs freeze record membership, not mutable invocation results or live run
+state; exports from an active run can contain subsequent updates to those rows.
+Deploy Agent, Gateway and Web together before using this route in production.
+
 ## Web payment handoff to the mini program
 
 Core owns `/api/payment-handoffs`: a five-minute Redis navigation intent bound to
@@ -732,3 +756,22 @@ No migrations or production deployment are performed by this implementation.
 ## 对话图片与动画
 
 Agent 的 `image_generate` 按输出能力读取 Core 的普通生图或 GIF 主备模型配置；原生 GIF 的参数校验、动画容器检查和原始文件保存见 [agent-image-generation.md](agent-image-generation.md)。服务边界与素材所有权保持由 Core / Agent / Content 分别负责。
+
+Agent document previews read `GET /api/agent/conversations/attachments/{id}/content` through Gateway authentication. Agent checks attachment ownership, bounds OSS reads to stored size (at most 20 MB), and returns private non-cacheable bytes. Web creates local Blob URLs for preview/download and revokes them on close; browser OSS CORS is not required.
+
+Word preview adds owner-scoped POST /api/agent/conversations/attachments/{id}/preview. AgentAttachmentService resolves metadata/ownership before reading storage and invokes AgentDocumentConverter through HttpDocumentConverterMapper. An isolated self-hosted LibreOffice service receives bounded bytes with a server-only credential, converts DOC/DOCX to PDF, and keeps a disposable content-hash cache; it never fetches storage URLs. Runtime settings DOCUMENT_CONVERTER_URL and DOCUMENT_CONVERTER_TOKEN configure the HTTPS origin and credential. The original content/download route is unchanged. See ../document-converter/README.md for deployment, limits and Linux font validation.
+
+Generated document delivery retains successful files when another format fails. The artifact result records failed paths and safe error codes; its persisted summary identifies incomplete formats. Generation and OSS PUT share cancellation and an 80-second delivery budget inside the tool pipeline's 90-second limit, leaving time to save the partial card. No successful file means a typed tool failure, not a success card. Document tools persist start/error events; generation/upload logs record format, byte count, elapsed time and safe status without document content or credentials. Converter networking and OSS placement are unchanged.
+Fresh uploads sign download URLs directly against the current OSS bucket after a successful PUT. Legacy-bucket existence probes remain limited to resolving previously stored attachments; a fresh upload does not require another network round trip to discover its bucket.
+# OSS storage service and admin storage center
+
+The domestic Docker service in storage-service/ owns encrypted OSS spaces, purpose rules,
+immutable file locations and audit history. Agent owns attachment authorization and stores
+stable storage:<owner>:<fileId> references while retaining legacy OSS reads. With
+STORAGE_SERVICE_URL configured and STORAGE_SERVICE_ENABLED=true, generated documents are rendered through the storage
+service's private converter connection and uploaded locally; Worker receives metadata only.
+Converter remains offline. Nonimage attachment uploads also use the service; Content images
+and other existing OSS mappers have not been migrated. Directory rule edits affect new files
+only. Admin APIs are explicitly routed to Agent and require both Gateway and Agent admin
+checks, then a separate private storage admin token. See storage-service/README.md for
+schema initialization, network placement, rollout, privileges and reconciliation boundaries.

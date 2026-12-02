@@ -1,7 +1,7 @@
 import { adminSuccess, apiError } from "@dinqor/worker-runtime";
 import type { ClusterTrafficService } from "../services/cluster-traffic-service.js";
 
-async function readJsonPayload(
+export async function readJsonPayload(
   request: Request,
   maxBytes = 131_072,
 ): Promise<Record<string, unknown> | Response> {

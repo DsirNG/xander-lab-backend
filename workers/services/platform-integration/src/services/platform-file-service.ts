@@ -118,7 +118,7 @@ export class PlatformFileService {
       contentSha256: await sha256Hex(bytes),
     };
     try {
-      await this.storage.put(objectKey, bytes, contentType);
+      await this.storage.put(objectKey, bytes, contentType, userId);
     } catch (error) {
       logUploadFailure("oss_put", error);
       try {

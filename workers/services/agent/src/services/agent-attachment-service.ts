@@ -1,11 +1,18 @@
 import type {
+  AgentAttachmentModelContext,
+  AgentAttachmentRecord,
   AgentAttachmentReference,
   AgentAttachmentRepository,
   AgentAttachmentStorage,
+  AgentModelAttachment,
 } from "../interfaces/agent-attachment.js";
 import type { AgentMediaAssetPort } from "../interfaces/agent-media-asset-port.js";
+import type { AgentDocumentConverter } from "../interfaces/agent-document-converter.js";
+import { AttachmentTextError, canExtractAttachmentText, extractAttachmentText } from "./agent-attachment-text.js";
 
 const MAX_BYTES = 20 * 1024 * 1024;
+/** Prompt budget for extracted attachment text: one long document fits, five cannot flood the context. */
+export const MODEL_TEXT_BUDGET = { perFile: 30_000, total: 60_000 };
 const MAX_NAME_LENGTH = 255;
 const ALLOWED_EXTENSIONS = new Set([
   "png", "jpg", "jpeg", "webp", "gif", "pdf", "txt", "md", "json", "html", "xml", "doc", "docx",
@@ -28,9 +35,11 @@ export class AgentAttachmentService {
     private readonly repository: AgentAttachmentRepository,
     private readonly storage: AgentAttachmentStorage,
     private readonly mediaAssets?: AgentMediaAssetPort,
+    private readonly converter?: AgentDocumentConverter,
   ) {}
 
-  async upload(userId: number, file: { name: string; type: string; size: number; bytes: Uint8Array }): Promise<AgentAttachmentReference> {
+  async upload(userId: number, file: { name: string; type: string; size: number; bytes: Uint8Array }, signal?: AbortSignal): Promise<AgentAttachmentReference> {
+    signal?.throwIfAborted();
     if (!Number.isSafeInteger(userId) || userId <= 0) throw new AgentAttachmentError("用户身份无效", 401);
     if (file.size <= 0 || file.bytes.byteLength !== file.size) throw new AgentAttachmentError("附件不能为空");
     if (file.size > MAX_BYTES) throw new AgentAttachmentError("单个附件不能超过20MB", 413);
@@ -41,6 +50,7 @@ export class AgentAttachmentService {
     let objectKey = `${userId}/${crypto.randomUUID()}.${extension}`;
     let stage = "oss-write";
     let objectWritten = false;
+    let metadataCreated = false;
     let mediaAssetId: number | null = null;
     try {
       let imageUrl: string | undefined;
@@ -53,27 +63,71 @@ export class AgentAttachmentService {
         imageUrl = asset.url;
         objectKey = `content-media/${asset.id}`;
       } else {
-        await this.storage.write(objectKey, file.bytes, contentType);
+        const managedKey = await this.storage.write(objectKey, file.bytes, contentType, signal, name);
+        if (managedKey) objectKey = managedKey;
         objectWritten = true;
       }
+      signal?.throwIfAborted();
       stage = "metadata";
       const row = await this.repository.create({ userId, objectKey, name, contentType, size: file.size, mediaAssetId });
       if (!row) throw new Error("Agent attachment metadata insert failed");
+      metadataCreated = true;
       stage = "signed-read-url";
-      return await this.reference(row, userId, imageUrl);
+      return await this.reference(row, userId, imageUrl, { currentBucketOnly: true });
     } catch (error) {
       console.error("Agent attachment upload failed", {
         stage,
         error: error instanceof Error ? error.name : "UnknownError",
       });
-      if (mediaAssetId !== null && this.mediaAssets) {
+      if (!metadataCreated && mediaAssetId !== null && this.mediaAssets) {
         try { await this.mediaAssets.deleteAsset(userId, mediaAssetId); } catch { /* Keep the original failure. */ }
       }
-      if (objectWritten) {
+      if (!metadataCreated && objectWritten) {
         try { await this.storage.delete(objectKey); } catch { /* Keep the original failure. */ }
       }
       throw error;
     }
+  }
+
+  /** Domestic storage owns generation and upload; Worker receives verified metadata only. */
+  async generateManagedDocument(userId: number, name: string, format: "docx" | "pdf", content: string, signal?: AbortSignal): Promise<AgentAttachmentReference | null> {
+    if (!this.storage.generateDocument) return null;
+    if (!Number.isSafeInteger(userId) || userId < 1) throw new AgentAttachmentError("用户身份无效", 401);
+    signal?.throwIfAborted();
+    const file = await this.storage.generateDocument(userId, name, format, content, signal);
+    // Persist the stable file ID before resolving a temporary URL. Failed URL resolution
+    // must not delete an object referenced by durable attachment metadata.
+    const row = await this.repository.create({ userId, ...file, mediaAssetId: null });
+    if (!row) {
+      try { await this.storage.delete(file.objectKey); } catch { /* Storage audit retains the orphan. */ }
+      throw new AgentAttachmentError("附件记录保存失败", 503);
+    }
+    return this.reference(row, userId);
+  }
+
+  /** Reads only the caller's document bytes; browser clients never need an OSS URL. */
+  async readOwned(userId: number, attachmentId: number) {
+    const row = await this.repository.findOwned(userId, attachmentId);
+    if (!row) throw new AgentAttachmentError("附件不存在或不属于当前用户", 404);
+    if (row.objectKey.startsWith("content-media/")) throw new AgentAttachmentError("请使用图片预览", 400);
+    if (row.size <= 0 || row.size > MAX_BYTES) throw new AgentAttachmentError("附件大小无效", 413);
+    const bytes = await this.storage.read(row.objectKey, row.size);
+    if (bytes.byteLength !== row.size) throw new AgentAttachmentError("附件内容不完整", 502);
+    return { bytes, name: row.name, contentType: row.contentType };
+  }
+
+  /** Resolve metadata before reading or converting; converter caches by original content hash. */
+  async previewOwned(userId: number, attachmentId: number) {
+    const row = await this.repository.findOwned(userId, attachmentId);
+    if (!row) throw new AgentAttachmentError("附件不存在或不属于当前用户", 404);
+    const extension = /\.(docx?)$/i.exec(row.name)?.[1].toLowerCase() as "doc" | "docx" | undefined;
+    if (!extension || row.objectKey.startsWith("content-media/")) throw new AgentAttachmentError("暂不支持该附件格式", 400);
+    if (row.size < 1 || row.size > MAX_BYTES) throw new AgentAttachmentError("附件大小无效", 413);
+    if (!this.converter) throw new AgentAttachmentError("文档转换服务尚未配置", 503);
+    const bytes = await this.storage.read(row.objectKey, row.size);
+    if (bytes.byteLength !== row.size) throw new AgentAttachmentError("附件内容不完整", 502);
+    const pdf = await this.converter.convert(bytes, extension);
+    return { bytes: pdf, name: row.name.replace(/\.docx?$/i, ".pdf"), contentType: "application/pdf" };
   }
 
   async resolveOwned(userId: number, references: unknown[]): Promise<AgentAttachmentReference[]> {
@@ -91,6 +145,58 @@ export class AgentAttachmentService {
     const byId = new Map(rows.map((row) => [row.id, row]));
     if (ids.some((id) => !byId.has(id))) throw new AgentAttachmentError("附件不存在或不属于当前用户", 404);
     return Promise.all(ids.map((id) => this.reference(byId.get(id)!, userId)));
+  }
+
+  /**
+   * Resolves owned attachments together with the text the model will actually receive.
+   *
+   * `ids` must be ordered by priority (newest first): the shared character budget is spent in
+   * that order, so the document the user just uploaded is never starved by an older one.
+   * Extraction failures never fail the turn; they are reported so the prompt can say so.
+   */
+  async resolveForModel(userId: number, ids: number[], budget = MODEL_TEXT_BUDGET): Promise<AgentModelAttachment[]> {
+    if (ids.length === 0) return [];
+    const rows = await this.repository.findOwnedMany(userId, ids);
+    const byId = new Map(rows.map((row) => [row.id, row]));
+    if (ids.some((id) => !byId.has(id))) throw new AgentAttachmentError("附件不存在或不属于当前用户", 404);
+    const extracted = await Promise.all(ids.map((id) => this.extractForModel(byId.get(id)!)));
+    let remaining = budget.total;
+    return Promise.all(ids.map(async (id, index) => {
+      const row = byId.get(id)!;
+      const reference = await this.reference(row, userId);
+      const result = extracted[index];
+      if (result.kind !== "text") return { ...reference, model: result };
+      const allowance = Math.min(budget.perFile, remaining);
+      if (allowance <= 0) return { ...reference, model: { kind: "file" as const, chars: result.chars, reason: "budget_exhausted" as const } };
+      remaining -= Math.min(allowance, result.text.length);
+      return {
+        ...reference,
+        model: { kind: "text" as const, text: result.text.slice(0, allowance), chars: result.chars, truncated: result.text.length > allowance },
+      };
+    }));
+  }
+
+  private async extractForModel(row: AgentAttachmentRecord): Promise<
+    { kind: "image" } | { kind: "file"; reason: NonNullable<AgentAttachmentModelContext["reason"]> } | { kind: "text"; text: string; chars: number }
+  > {
+    if (row.contentType.toLowerCase().startsWith("image/")) return { kind: "image" };
+    if (!canExtractAttachmentText(row.name, row.contentType) || row.objectKey.startsWith("content-media/")) {
+      return { kind: "file", reason: "unsupported_format" };
+    }
+    let bytes: Uint8Array;
+    try {
+      if (row.size < 1 || row.size > MAX_BYTES || typeof this.storage.read !== "function") throw new Error("read");
+      bytes = await this.storage.read(row.objectKey, row.size);
+      if (bytes.byteLength !== row.size) throw new Error("incomplete");
+    } catch {
+      return { kind: "file", reason: "read_failed" };
+    }
+    try {
+      const { text, chars } = await extractAttachmentText(row.name, row.contentType, bytes);
+      return { kind: "text", text, chars };
+    } catch (error) {
+      return { kind: "file", reason: error instanceof AttachmentTextError ? error.reason : "corrupt_document" };
+    }
   }
 
   async refreshStored(userId: number, value: unknown): Promise<AgentAttachmentReference[]> {
@@ -117,7 +223,7 @@ export class AgentAttachmentService {
     }));
   }
 
-  private async reference(row: { id: number; objectKey: string; name: string; contentType: string; size: number; mediaAssetId?: number | null }, userId: number, uploadedUrl?: string) {
+  private async reference(row: { id: number; objectKey: string; name: string; contentType: string; size: number; mediaAssetId?: number | null }, userId: number, uploadedUrl?: string, storageOptions?: { currentBucketOnly?: boolean }) {
     let url = uploadedUrl;
     if (!url && row.objectKey.startsWith("content-media/")) {
       if (!row.mediaAssetId || !this.mediaAssets) throw new Error("Content media reference is unavailable");
@@ -127,7 +233,7 @@ export class AgentAttachmentService {
     }
     return {
       id: row.id,
-      url: url ?? await this.storage.signedReadUrl(row.objectKey),
+      url: url ?? await this.storage.signedReadUrl(row.objectKey, storageOptions),
       name: row.name,
       contentType: row.contentType,
       size: row.size,

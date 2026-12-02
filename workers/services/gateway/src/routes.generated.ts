@@ -39,6 +39,16 @@ export const ROUTES =
   },
   {
     "method": "GET",
+    "path": "/api/agent/conversations/attachments/{id}/content",
+    "service": "agent"
+  },
+  {
+    "method": "POST",
+    "path": "/api/agent/conversations/attachments/{id}/preview",
+    "service": "agent"
+  },
+  {
+    "method": "GET",
     "path": "/api/admin/runtime-settings/bloghtml-preview",
     "service": "bloghtml-preview"
   },
@@ -138,6 +148,16 @@ export const ROUTES =
     "service": "core"
   },
   {
+    "method": "PUT",
+    "path": "/api/admin/storage/spaces/{id}/directories",
+    "service": "agent"
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/admin/storage/spaces/{id}/directories",
+    "service": "agent"
+  },
+  {
     "method": "POST",
     "path": "/api/blog-agent/tasks/{id}/messages/stream",
     "service": "content-automation"
@@ -159,6 +179,16 @@ export const ROUTES =
   },
   {
     "method": "POST",
+    "path": "/api/admin/document-service/test-docx",
+    "service": "agent"
+  },
+  {
+    "method": "GET",
+    "path": "/api/admin/services/registry/{id}/history",
+    "service": "core"
+  },
+  {
+    "method": "POST",
     "path": "/api/publishing/{platform:csdn|juejin}/authorization/cancel",
     "service": "platform-integration"
   },
@@ -171,6 +201,11 @@ export const ROUTES =
     "method": "GET",
     "path": "/api/virtual-pay/orders/*/refund-quote",
     "service": "payment"
+  },
+  {
+    "method": "POST",
+    "path": "/api/admin/document-service/test-pdf",
+    "service": "agent"
   },
   {
     "method": "POST",
@@ -244,6 +279,11 @@ export const ROUTES =
   },
   {
     "method": "POST",
+    "path": "/api/admin/storage/files/{id}/reconcile",
+    "service": "agent"
+  },
+  {
+    "method": "POST",
     "path": "/api/admin/users/*/points-deductions",
     "service": "core"
   },
@@ -276,6 +316,16 @@ export const ROUTES =
     "method": "PUT",
     "path": "/api/admin/runtime-settings/shared",
     "service": "core"
+  },
+  {
+    "method": "POST",
+    "path": "/api/admin/storage/files/{id}/download",
+    "service": "agent"
+  },
+  {
+    "method": "GET",
+    "path": "/api/admin/storage/spaces/{id}/objects",
+    "service": "agent"
   },
   {
     "method": "GET",
@@ -344,6 +394,11 @@ export const ROUTES =
   },
   {
     "method": "GET",
+    "path": "/api/admin/document-service/info",
+    "service": "agent"
+  },
+  {
+    "method": "GET",
     "path": "/api/admin/feature-model-configs",
     "service": "core"
   },
@@ -384,6 +439,11 @@ export const ROUTES =
   },
   {
     "method": "GET",
+    "path": "/api/admin/agent-conversations/*",
+    "service": "agent"
+  },
+  {
+    "method": "GET",
     "path": "/api/admin/billing/model-prices",
     "service": "core"
   },
@@ -396,6 +456,16 @@ export const ROUTES =
     "method": "PUT",
     "path": "/api/admin/services/*/governance",
     "service": "core"
+  },
+  {
+    "method": "PUT",
+    "path": "/api/admin/storage/credentials/{id}",
+    "service": "agent"
+  },
+  {
+    "method": "POST",
+    "path": "/api/admin/storage/spaces/{id}/test",
+    "service": "agent"
   },
   {
     "method": "POST",
@@ -453,6 +523,11 @@ export const ROUTES =
     "service": "core"
   },
   {
+    "method": "GET",
+    "path": "/api/admin/storage/credentials",
+    "service": "agent"
+  },
+  {
     "method": "POST",
     "path": "/api/agent/conversations/{id}/fork",
     "service": "agent"
@@ -503,6 +578,16 @@ export const ROUTES =
     "service": "payment"
   },
   {
+    "method": "PUT",
+    "path": "/api/admin/services/registry/{id}",
+    "service": "core"
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/admin/services/registry/{id}",
+    "service": "core"
+  },
+  {
     "method": "DELETE",
     "path": "/api/agent/conversations/{id}/pin",
     "service": "agent"
@@ -530,6 +615,16 @@ export const ROUTES =
   {
     "method": "GET",
     "path": "/api/admin/operations/ledger",
+    "service": "core"
+  },
+  {
+    "method": "GET",
+    "path": "/api/admin/services/registry",
+    "service": "core"
+  },
+  {
+    "method": "POST",
+    "path": "/api/admin/services/registry",
     "service": "core"
   },
   {
@@ -643,6 +738,11 @@ export const ROUTES =
     "service": "core"
   },
   {
+    "method": "PUT",
+    "path": "/api/admin/storage/spaces/{id}",
+    "service": "agent"
+  },
+  {
     "method": "GET",
     "path": "/api/admin/users/*/overview",
     "service": "core"
@@ -683,6 +783,26 @@ export const ROUTES =
     "service": "core"
   },
   {
+    "method": "DELETE",
+    "path": "/api/admin/storage/files/{id}",
+    "service": "agent"
+  },
+  {
+    "method": "PUT",
+    "path": "/api/admin/storage/rules/{id}",
+    "service": "agent"
+  },
+  {
+    "method": "GET",
+    "path": "/api/admin/storage/spaces",
+    "service": "agent"
+  },
+  {
+    "method": "GET",
+    "path": "/api/admin/storage/status",
+    "service": "agent"
+  },
+  {
     "method": "GET",
     "path": "/api/agent/conversations/{id}",
     "service": "agent"
@@ -711,6 +831,21 @@ export const ROUTES =
     "method": "GET",
     "path": "/api/virtual-pay/products",
     "service": "payment"
+  },
+  {
+    "method": "GET",
+    "path": "/api/admin/storage/audit",
+    "service": "agent"
+  },
+  {
+    "method": "GET",
+    "path": "/api/admin/storage/files",
+    "service": "agent"
+  },
+  {
+    "method": "GET",
+    "path": "/api/admin/storage/rules",
+    "service": "agent"
   },
   {
     "method": "PATCH",

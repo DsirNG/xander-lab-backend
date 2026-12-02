@@ -196,7 +196,7 @@ export async function handleBlogMediaRequest(
     if (!Number.isSafeInteger(userId) || userId < 1 || !contentType) return apiError(400, "图片上传信息无效");
     const bytes = await readBytes(request, MAX_INTERNAL_IMAGE_BYTES);
     if (!bytes) return apiError(413, "图片内容为空或超过 20MB");
-    try { return jsonResponse(await service.uploadImage({ userId, bytes, originalName, contentType, sourceType: "user_upload" })); }
+    try { return jsonResponse(await service.uploadImage({ userId, bytes, originalName, contentType, sourceType: "user_upload", fromAgentAttachment: true })); }
     catch (error) { return errorResponse(error); }
   }
   if (request.method === "POST" && url.pathname === "/internal/content/media/delete-owned") {

@@ -12,6 +12,9 @@ import { handleBlogPlanSeriesRequest } from "./controllers/blog-plan-series-cont
 import { handleBlogAgentTaskRequest } from "./controllers/blog-agent-task-controller.js";
 import { handleBlogManagementRequest } from "./controllers/blog-management-controller.js";
 import { handleEmailReminderRequest } from "./controllers/email-reminder-controller.js";
+import { handleDomainRequest } from "./controllers/domain-controller.js";
+import { DomainService } from "./services/domain-service.js";
+import { D1DomainMapper } from "./mappers/d1-domain-mapper.js";
 import { handleBlogMediaRequest } from "./controllers/blog-media-controller.js";
 import { handleBlogMcpRequest } from "./controllers/blog-mcp-controller.js";
 import type { ContentEnvironment } from "./interfaces/content-environment.js";
@@ -60,6 +63,9 @@ const contentService = createBusinessService<ContentEnvironment>("content-automa
   const adminReport = await handleAdminReportRequest(request,
     new AdminReportService(new D1AdminReportMapper(env.DB)));
   if (adminReport) return adminReport;
+  const domainResponse = await handleDomainRequest(request,
+    new DomainService(new D1DomainMapper(env.DB), new PlatformReminderMailMapper(env)));
+  if (domainResponse) return domainResponse;
   const contentReader = new OssArticleContentMapper(env);
   const postCreationService = new BlogPostCreationService(
     new D1BlogPostCreationMapper(env.DB), contentReader,
@@ -194,6 +200,7 @@ export default {
       new D1BlogPublicMapper(env.DB).cleanupExpiredViewDedup(new Date(controller.scheduledTime).toISOString()),
       planExecution.processDue(controller.scheduledTime),
       reminders.processDue(new Date(controller.scheduledTime)),
+      new DomainService(new D1DomainMapper(env.DB), new PlatformReminderMailMapper(env)).processDue(new Date(controller.scheduledTime)),
       notifications.cleanupExpiredStreams(controller.scheduledTime),
     ]);
     if (context) context.waitUntil(work);

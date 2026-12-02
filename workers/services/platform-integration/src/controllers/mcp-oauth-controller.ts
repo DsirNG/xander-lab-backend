@@ -67,7 +67,7 @@ export async function handleMcpOAuthRequest(
     const approve = path.match(/^\/api\/mcp\/oauth\/authorize\/requests\/([A-Za-z0-9_-]{1,128})\/approve$/);
     if (approve && request.method === "POST") {
       await service.checkRateLimit("approve", clientIp(request));
-      const scopes = url.searchParams.getAll("scopes").flatMap((value) => value.split(/\s+/).filter(Boolean));
+      const scopes = await readApprovedScopes(request, url);
       const redirectUrl = await service.approveAuthorization(approve[1], ownerId(request), scopes.length ? scopes : undefined);
       return json({ redirectUrl });
     }
@@ -121,6 +121,33 @@ async function readJson(request: Request): Promise<Record<string, unknown>> {
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("object required");
     return parsed as Record<string, unknown>;
   } catch { throw new McpOAuthError("invalid_request", 400, "request body must be a JSON object"); }
+}
+
+async function readApprovedScopes(request: Request, url: URL): Promise<string[]> {
+  const fromQuery = url.searchParams.getAll("scopes").flatMap((value) => value.split(/\s+/).filter(Boolean));
+  if (fromQuery.length > 0 || !request.body) return fromQuery;
+  const contentType = request.headers.get("content-type")?.toLowerCase() ?? "";
+  if (contentType.startsWith("application/x-www-form-urlencoded")) {
+    const form = await readForm(request);
+    return form.getAll("scopes").flatMap((value) => value.split(/\s+/).filter(Boolean));
+  }
+  if (contentType.startsWith("application/json")) {
+    const raw = await readBody(request, "application/json");
+    if (!raw.trim()) return [];
+    let parsed: unknown;
+    try { parsed = JSON.parse(raw); }
+    catch { throw new McpOAuthError("invalid_request", 400, "request body must be a JSON object"); }
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      throw new McpOAuthError("invalid_request", 400, "request body must be a JSON object");
+    }
+    const rawScopes = (parsed as Record<string, unknown>).scopes;
+    if (typeof rawScopes === "string") return rawScopes.split(/\s+/).filter(Boolean);
+    if (Array.isArray(rawScopes)) {
+      return rawScopes.filter((item): item is string => typeof item === "string")
+        .flatMap((value) => value.split(/\s+/).filter(Boolean));
+    }
+  }
+  return [];
 }
 
 async function readForm(request: Request): Promise<URLSearchParams> {

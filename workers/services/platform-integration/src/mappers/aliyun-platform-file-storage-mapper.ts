@@ -1,3 +1,4 @@
+import { managedObjects, storageObject, writeStorageObject, deleteStorageObject, ManagedObjectError, type ObjectStorageEnvironment } from "@dinqor/worker-runtime/object-storage";
 import {
   createOssObjectUrl,
   inferOssRegion,
@@ -22,7 +23,7 @@ function safeRequestId(value: string | null): string | undefined {
   return value && /^[a-z0-9_-]{1,100}$/i.test(value) ? value : undefined;
 }
 
-export interface PlatformOssEnvironment {
+export interface PlatformOssEnvironment extends ObjectStorageEnvironment {
   ALIYUN_OSS_ACCESS_KEY_ID?: string;
   ALIYUN_OSS_ACCESS_KEY_SECRET?: string;
   ALIYUN_OSS_ENDPOINT?: string;
@@ -36,7 +37,11 @@ export interface PlatformOssEnvironment {
 export class AliyunPlatformFileStorageMapper implements PlatformFileStorage {
   constructor(private readonly env: PlatformOssEnvironment) {}
 
-  async put(objectKey: string, body: Uint8Array, contentType: string): Promise<void> {
+  async put(objectKey: string, body: Uint8Array, contentType: string, userId?: number): Promise<void> {
+    if (managedObjects(this.env)) {
+      try { return await writeStorageObject(this.env, "platform.file", objectKey, body, contentType, userId === undefined ? undefined : String(userId)); }
+      catch (error) { if (error instanceof ManagedObjectError) throw new PlatformFileStorageError("put", error.status); throw error; }
+    }
     const url = this.objectUrl(objectKey);
     const headers = await signedOssPutHeaders(url, this.credentials(), contentType);
     const response = await fetch(url, {
@@ -58,6 +63,11 @@ export class AliyunPlatformFileStorageMapper implements PlatformFileStorage {
   }
 
   async read(objectKey: string, maxBytes: number): Promise<PlatformFileObject | null> {
+    if (managedObjects(this.env)) {
+      const response = await storageObject(this.env, "platform.file", objectKey, "GET", { maxBytes });
+      if (response.status === 404) { await response.body?.cancel(); return null; }
+      return { body: response.body, contentType: response.headers.get("content-type") };
+    }
     const credentials = this.credentials();
     const buckets = this.bucketCandidates();
     for (const bucket of buckets) {
@@ -78,6 +88,7 @@ export class AliyunPlatformFileStorageMapper implements PlatformFileStorage {
   }
 
   async delete(objectKey: string): Promise<void> {
+    if (managedObjects(this.env)) return deleteStorageObject(this.env, "platform.file", objectKey);
     const credentials = this.credentials();
     const buckets = this.bucketCandidates();
     for (const bucket of buckets) {

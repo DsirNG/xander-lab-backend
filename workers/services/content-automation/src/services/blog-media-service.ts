@@ -219,6 +219,7 @@ export class BlogMediaService {
     originalName?: string | null;
     contentType: string;
     sourceType?: "user_upload" | "agent_generated";
+    fromAgentAttachment?: boolean;
     agentTaskId?: number | null;
     generationMeta?: string | null;
   }): Promise<BlogMediaAsset> {
@@ -243,7 +244,7 @@ export class BlogMediaService {
     const suffix = contentType === "image/jpeg" ? "jpg" : contentType.slice("image/".length);
     const now = new Date();
     const objectKey = `${input.userId}/${now.getUTCFullYear()}/${String(now.getUTCMonth() + 1).padStart(2, "0")}/${crypto.randomUUID()}.${suffix}`;
-    const stored = await this.storage.upload(objectKey, input.bytes, contentType);
+    const stored = await this.storage.upload(objectKey, input.bytes, contentType, input.sourceType === "agent_generated" ? "agent.image" : input.fromAgentAttachment ? "agent.attachment-image" : "blog.media");
     try {
       const dimensions = imageDimensions(input.bytes, contentType);
       return await this.repository.insert({

@@ -7,6 +7,7 @@ import {
 } from "@dinqor/worker-runtime/oss";
 
 export interface OssSmokeTestEnvironment {
+  STORAGE_SERVICE_ENABLED?: string;
   CORE_OSS_SMOKE_TEST_ENABLED?: string;
   ALIYUN_OSS_ENDPOINT?: string;
   ALIYUN_OSS_BUCKET?: string;
@@ -62,7 +63,7 @@ export async function handleOssSmokeTestRequest(
 ): Promise<Response | null> {
   const url = new URL(request.url);
   if (url.pathname !== ROUTE_PATH) return null;
-  if (env.CORE_OSS_SMOKE_TEST_ENABLED !== "true") return apiError(404, "Route not found");
+  if (env.STORAGE_SERVICE_ENABLED === "true" || env.CORE_OSS_SMOKE_TEST_ENABLED !== "true") return apiError(404, "Route not found");
   if (request.method !== "POST") return apiError(405, "Only POST is allowed");
   if (await hasRequestBody(request)) {
     return apiError(400, "This diagnostic route does not accept a request body");

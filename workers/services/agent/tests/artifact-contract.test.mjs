@@ -69,7 +69,8 @@ test("adapter awaits every upload and returns binary metadata without source lan
   assert.equal(result.ok, true);
   assert.equal(result.data.fileCount, 2);
   assert.equal(result.data.artifact.entry, "b.pdf");
-  assert.deepEqual(calls, [[42, "a.docx", "docx", "# Word"], [42, "b.pdf", "pdf", "# PDF"]]);
+  assert.deepEqual(calls.map(args => args.slice(0, 4)), [[42, "a.docx", "docx", "# Word"], [42, "b.pdf", "pdf", "# PDF"]]);
+  assert.ok(calls.every(args => args[4] instanceof AbortSignal));
   for (const [index, file] of result.data.artifact.files.entries()) {
     assert.equal(file.content, "");
     assert.equal(file.language, "");
@@ -83,22 +84,60 @@ test("adapter awaits every upload and returns binary metadata without source lan
 test("missing service and upload failures never return success", async () => {
   const input = { format: "pdf", files: [{ path: "report.md", content: "# Report" }] };
   await assert.rejects(createArtifactTool(undefined, 1, 1, 1).execute({}, input),
-    error => error instanceof AgentToolExecutionError && error.code === "DOCUMENT_SERVICE_UNAVAILABLE");
+    error => error instanceof AgentToolExecutionError && error.code === "DOCUMENT_DELIVERY_FAILED" && error.message.includes("DOCUMENT_SERVICE_UNAVAILABLE"));
   const failure = new Error("upload failed");
-  await assert.rejects(createArtifactTool({ create: async () => { throw failure; } }, 1, 1, 1).execute({}, input), error => error === failure);
+  await assert.rejects(createArtifactTool({ create: async () => { throw failure; } }, 1, 1, 1).execute({}, input),
+    error => error.code === "DOCUMENT_DELIVERY_FAILED" && !error.message.includes(failure.message));
 });
 
-test("a later upload failure rejects the entire artifact delivery", async () => {
+test("a later upload failure preserves delivered documents and subsequent Markdown", async () => {
   let uploads = 0;
   const failure = new Error("second upload failed");
   const service = { async create() {
     if (++uploads === 2) throw failure;
     return { id: 1, url: "https://files.test/a.pdf", size: 123, contentType: "application/pdf" };
   } };
-  await assert.rejects(createArtifactTool(service, 1, 1, 1).execute({}, {
-    format: "pdf", files: [{ path: "a.md", content: "one" }, { path: "b.md", content: "two" }],
-  }), error => error === failure);
+  const result = await createArtifactTool(service, 1, 1, 1).execute({}, {
+    entry: "b.pdf", files: [{ path: "a.docx", content: "one" }, { path: "b.pdf", content: "two" }, { path: "c.md", content: "three" }],
+  });
   assert.equal(uploads, 2);
+  assert.equal(result.data.partial, true);
+  assert.equal(result.data.fileCount, 2);
+  assert.deepEqual(result.data.artifact.files.map(file => file.path), ["a.docx", "c.md"]);
+  assert.equal(result.data.artifact.entry, "a.docx");
+  assert.equal(result.data.artifact.files[0].attachmentId, 1);
+  assert.equal(result.data.artifact.files[1].content, "three");
+  assert.deepEqual(result.data.failures, [{ path: "b.pdf", errorCode: "DOCUMENT_DELIVERY_FAILED" }]);
+});
+
+test("delivery deadline keeps completed files and skips remaining binary work", async t => {
+  const deadline = new AbortController();
+  t.mock.method(AbortSignal, "timeout", () => deadline.signal);
+  let calls = 0;
+  const service = { async create(_user, _name, _format, _content, signal) {
+    if (++calls === 2) { deadline.abort(new DOMException("deadline", "TimeoutError")); signal.throwIfAborted(); }
+    return { id: 1, url: "https://files.test/a.docx", size: 10, contentType: "application/octet-stream" };
+  } };
+  const result = await createArtifactTool(service, 1, 1, 1).execute({}, { files: [
+    { path: "a.docx", content: "one" }, { path: "b.pdf", content: "two" },
+    { path: "c.pdf", content: "three" }, { path: "d.md", content: "four" },
+  ] });
+  assert.equal(calls, 2);
+  assert.deepEqual(result.data.artifact.files.map(file => file.path), ["a.docx", "d.md"]);
+  assert.deepEqual(result.data.failures.map(file => file.errorCode), ["DOCUMENT_DELIVERY_TIMEOUT", "DOCUMENT_DELIVERY_TIMEOUT"]);
+});
+
+test("user cancellation stops subsequent artifact files", async () => {
+  const controller = new AbortController();
+  const reason = new DOMException("cancelled", "AbortError");
+  let calls = 0;
+  const service = { async create(_user, _name, _format, _content, signal) {
+    calls++; controller.abort(reason); signal.throwIfAborted();
+  } };
+  await assert.rejects(createArtifactTool(service, 1, 1, 1).execute({ signal: controller.signal }, { files: [
+    { path: "a.docx", content: "one" }, { path: "b.pdf", content: "two" },
+  ] }), error => error === reason);
+  assert.equal(calls, 1);
 });
 
 test("tool contract describes server rendering and accepts full document source", () => {

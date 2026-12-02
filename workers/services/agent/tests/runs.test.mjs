@@ -1303,7 +1303,7 @@ test("Agent emits a bounded multi-file artifact card with a safe browser entry",
     ],
   });
   assert.deepEqual(delivered.map((event) => event.eventType), [
-    "started", "tool_result", "artifact", "complete",
+    "started", "tool_start", "tool_result", "artifact", "complete",
   ]);
 });
 
@@ -2030,6 +2030,46 @@ test("one request delivers both Word and PDF without overwriting the first card"
   assert.equal(new Set(cards.map(card => card.id)).size, 2);
   assert.ok(cards.every(card => card.files[0].url.startsWith("https://cdn.example/")));
   assert.equal(state.events.filter(event => event.eventType === "complete").length, 1);
+});
+
+test("failed PDF preserves Word and Markdown and persists the partial delivery notice", async () => {
+  const { repository, state } = createRepository();
+  const service = new AgentRunService(repository, {
+    async candidates() { return { managed: true, endpoints: [{ providerId: 1, baseUrl: "https://models.example/v1",
+      apiKey: "test", model: "test", apiStyle: "CHAT_COMPLETIONS" }] }; },
+  }, { async ensureAvailable() { return true; }, async chargeTokens() {} }, ...Array(11).fill(undefined), {
+    async create(_user, name, format) {
+      if (format === "pdf") throw new Error("private upstream failure");
+      return { id: 42, url: `https://files.test/${name}`, size: 100, contentType: "application/octet-stream" };
+    },
+  });
+  let calls = 0;
+  mock.method(globalThis, "fetch", async (_url, init) => {
+    calls++;
+    if (calls > 1) {
+      const body = JSON.parse(init.body);
+      assert.match(JSON.stringify(body.messages), /DOCUMENT_DELIVERY_FAILED/);
+      assert.doesNotMatch(JSON.stringify(body.messages), /private upstream failure/);
+    }
+    const delta = calls === 1 ? { tool_calls: [{ index: 0, function: { name: "emit_artifact", arguments: JSON.stringify({
+      entry: "essay.pdf", files: [{ path: "essay.docx", content: "# Essay" },
+        { path: "essay.pdf", content: "# Essay" }, { path: "essay.md", content: "# Essay" }],
+    }) } }] } : { content: "Word and Markdown are ready. PDF failed." };
+    return new Response(`data: ${JSON.stringify({ choices: [{ delta }] })}\n\ndata: [DONE]\n\n`,
+      { headers: { "content-type": "text/event-stream" } });
+  });
+  const run = await service.claimTurn(42, 7, "Generate Word, PDF and Markdown", []);
+  assert.deepEqual(await service.executeTurn(42, 7, run, () => {}), { ok: true });
+  const card = JSON.parse(state.messages.find(message => message.kind === "artifact").content);
+  assert.deepEqual(card.files.map(file => file.path), ["essay.docx", "essay.md"]);
+  assert.equal(card.entry, "essay.docx");
+  assert.match(card.summary, /essay.pdf/);
+  assert.equal(state.events.filter(event => event.eventType === "tool_start").length, 1);
+  const result = state.events.find(event => event.eventType === "tool_result").data.result;
+  assert.equal(result.partial, true);
+  assert.equal(result.fileCount, 2);
+  assert.equal(state.events.filter(event => event.eventType === "complete").length, 1);
+  assert.equal(state.events.filter(event => event.eventType === "error").length, 0);
 });
 
 test("invalid quiz choices fall back to free text without exposing private answers", async () => {

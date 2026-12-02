@@ -39,7 +39,7 @@ export async function handleAgentOssSmokeTestRequest(
   env: AgentEnvironment,
 ): Promise<Response | null> {
   if (new URL(request.url).pathname !== ROUTE_PATH) return null;
-  if (env.AGENT_OSS_SMOKE_TEST_ENABLED !== "true") {
+  if (env.STORAGE_SERVICE_ENABLED === "true" || env.AGENT_OSS_SMOKE_TEST_ENABLED !== "true") {
     console.warn("agent.oss-smoke-test.disabled", {
       configured: env.AGENT_OSS_SMOKE_TEST_ENABLED === "false" ? "false" : "unset",
     });

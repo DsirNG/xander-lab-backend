@@ -1,3 +1,4 @@
+import { managedObjects, storageObject, writeStorageObject, deleteStorageObject, signStorageObject, type ObjectStorageEnvironment } from "@dinqor/worker-runtime/object-storage";
 import {
   createOssObjectUrl,
   inferOssRegion,
@@ -8,7 +9,7 @@ import {
 } from "@dinqor/worker-runtime/oss";
 import type { BlogMediaStorage, StoredBlogMedia } from "../interfaces/blog-media-storage.js";
 
-interface BlogMediaOssEnvironment {
+interface BlogMediaOssEnvironment extends ObjectStorageEnvironment {
   CONTENT_OSS_PUBLIC_BASE_URL?: string;
   CONTENT_MEDIA_PUBLIC_BASE_URL?: string;
   CONTENT_MEDIA_OSS_OBJECT_PREFIX?: string;
@@ -35,13 +36,23 @@ export class OssBlogMediaMapper implements BlogMediaStorage {
       milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds)),
   ) {}
 
-  async upload(objectKey: string, bytes: Uint8Array, contentType: string): Promise<StoredBlogMedia> {
+  async upload(objectKey: string, bytes: Uint8Array, contentType: string, purpose: "blog.media" | "agent.image" | "agent.attachment-image" = "blog.media"): Promise<StoredBlogMedia> {
+    if (managedObjects(this.env)) {
+      const publicBase = this.env.CONTENT_MEDIA_PUBLIC_BASE_URL;
+      if (!publicBase || !new URL(publicBase).pathname.replace(/\/+$/, "").endsWith("/api/public/blog/media")) {
+        throw new Error("Storage center media requires the public media proxy URL");
+      }
+      const url = this.publicObjectUrl(objectKey);
+      await writeStorageObject(this.env, purpose, objectKey, bytes, contentType);
+      return { url: url.toString(), storedName: objectKey };
+    }
     const url = this.publicObjectUrl(objectKey);
     await this.put(objectKey, bytes, contentType);
     return { url: url.toString(), storedName: objectKey };
   }
 
   async signedUrl(objectKey: string): Promise<string> {
+    if (managedObjects(this.env)) return signStorageObject(this.env, "blog.media", objectKey);
     const { objectUrl, credentials } = this.privateObject(objectKey);
     return (await signedOssGetUrl(objectUrl, credentials, 86_400)).toString();
   }
@@ -116,6 +127,11 @@ export class OssBlogMediaMapper implements BlogMediaStorage {
 
 
   async read(objectKey: string): Promise<{ body: ReadableStream<Uint8Array> } | null> {
+    if (managedObjects(this.env)) {
+      const response = await storageObject(this.env, "blog.media", objectKey, "GET");
+      if (!response.ok || !response.body) { await response.body?.cancel(); return null; }
+      return { body: response.body };
+    }
     for (const bucket of this.bucketCandidates()) {
       const { objectUrl, credentials } = this.privateObject(objectKey, bucket);
       const response = await this.request(objectUrl, {
@@ -132,6 +148,7 @@ export class OssBlogMediaMapper implements BlogMediaStorage {
   }
 
   async delete(objectKey: string): Promise<void> {
+    if (managedObjects(this.env)) return deleteStorageObject(this.env, "blog.media", objectKey);
     const buckets = this.bucketCandidates();
     for (const bucket of buckets) {
       const { objectUrl, credentials } = this.privateObject(objectKey, bucket);

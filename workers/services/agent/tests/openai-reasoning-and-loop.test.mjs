@@ -213,6 +213,45 @@ test("recoverable tool validation errors feed back as structured observations so
   assert.equal(state.messages.at(-1).content, "计划已修正并全部完成。");
 });
 
+test("an empty continuation after saving an unfinished plan does not finalize the opening text", async () => {
+  const { repository, state } = createHarness();
+  const plans = new AgentPlanService({
+    async replace(_u, conversationId, runVersion, items) {
+      state.conversation.planJson = JSON.stringify(items);
+      return repository.appendEvent(conversationId, runVersion, "plan", items);
+    },
+  });
+  const service = new AgentRunService(
+    repository,
+    { async candidates() { return { managed: true, endpoints: [{ providerId: 1, baseUrl: "https://api.openai.com/v1", apiKey: "sk-test", model: "o4-mini", apiStyle: "RESPONSES" }] }; } },
+    { async ensureAvailable() { return true; }, async chargeTokens() {} },
+    undefined, undefined, undefined, undefined, undefined, undefined, plans,
+  );
+  let requests = 0;
+  mock.method(globalThis, "fetch", async () => {
+    const events = ++requests === 1 ? [
+      { type: "response.output_text.delta", delta: "我会生成 MusicXML 文件。" },
+      { type: "response.output_item.added", output_index: 0, item: { type: "function_call", call_id: "p1", name: "plan_tasks", arguments: "" } },
+      { type: "response.function_call_arguments.done", output_index: 0, call_id: "p1", name: "plan_tasks", arguments: JSON.stringify({
+        items: [{ title: "转录乐谱", status: "IN_PROGRESS" }, { title: "交付文件", status: "PENDING" }],
+      }) },
+    ] : [];
+    return new Response(events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join("") + "data: [DONE]\n\n", {
+      headers: { "content-type": "text/event-stream" },
+    });
+  });
+
+  const version = await service.claimTurn(42, 7, "转录乐谱并附上 MusicXML 文件", []);
+  await service.executeTurn(42, 7, version, () => {});
+
+  assert.equal(requests, 2);
+  assert.match(state.conversation.planJson, /IN_PROGRESS/);
+  assert.equal(state.conversation.status, "failed");
+  assert.equal(state.messages.some((message) => message.kind === "answer"), false);
+  assert.equal(state.events.some((event) => event.eventType === "complete"), false);
+  assert.match(state.events.at(-1).data, /剩余步骤尚未完成/);
+});
+
 test("deepThinking emits reflection self-check when the model stops before closing its own unfinished plan", async () => {
   const { repository, state } = createHarness();
   const plans = new AgentPlanService({

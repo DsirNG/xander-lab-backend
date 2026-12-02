@@ -1,3 +1,4 @@
+import { managedObjects, storageObject, writeStorageObject, deleteStorageObject } from "@dinqor/worker-runtime/object-storage";
 import {
   createOssObjectUrl,
   inferOssRegion,
@@ -50,6 +51,11 @@ export class OssArticleContentMapper implements ArticleContentStorage {
   constructor(private readonly env: ContentEnvironment) {}
 
   async read(objectKey: string): Promise<string> {
+    if (managedObjects(this.env)) {
+      const response = await storageObject(this.env, "blog.article", objectKey, "GET", { maxBytes: MAX_ARTICLE_CONTENT_BYTES });
+      if (!response.ok) { await response.body?.cancel(); throw new Error("Content object not found"); }
+      return readUtf8BodyWithinLimit(response);
+    }
     const hasAccessKeyId = Boolean(this.env.ALIYUN_OSS_ACCESS_KEY_ID);
     const hasAccessKeySecret = Boolean(this.env.ALIYUN_OSS_ACCESS_KEY_SECRET);
     if (hasAccessKeyId || hasAccessKeySecret) return this.readSigned(objectKey);
@@ -59,6 +65,7 @@ export class OssArticleContentMapper implements ArticleContentStorage {
   async write(objectKey: string, content: string): Promise<void> {
     const bytes = new TextEncoder().encode(content);
     if (bytes.byteLength > MAX_ARTICLE_CONTENT_BYTES) throw new ArticleContentTooLargeError();
+    if (managedObjects(this.env)) return writeStorageObject(this.env, "blog.article", objectKey, bytes, "text/markdown");
     const { objectUrl, credentials } = this.privateObject(objectKey);
     const headers = await signedOssPutHeaders(objectUrl, credentials, "text/markdown; charset=utf-8");
     let response: Response;
@@ -77,6 +84,7 @@ export class OssArticleContentMapper implements ArticleContentStorage {
   }
 
   async delete(objectKey: string): Promise<void> {
+    if (managedObjects(this.env)) return deleteStorageObject(this.env, "blog.article", objectKey);
     const buckets = this.bucketCandidates();
     for (const bucket of buckets) {
       const { objectUrl, credentials } = this.privateObject(objectKey, bucket);

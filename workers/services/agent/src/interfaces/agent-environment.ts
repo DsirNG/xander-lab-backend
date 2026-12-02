@@ -12,6 +12,12 @@ export interface AgentEnvironment extends ServiceEnvironment, AgentModelEnvironm
   PRESENTATION_TASKS?: PresentationNamespace;
   PPT_RENDERER_URL?: string;
   PPT_RENDERER_TOKEN?: string;
+  DOCUMENT_CONVERTER_URL?: string;
+  DOCUMENT_CONVERTER_TOKEN?: string;
+  STORAGE_SERVICE_URL?: string;
+  STORAGE_SERVICE_TOKEN?: string;
+  STORAGE_ADMIN_TOKEN?: string;
+  STORAGE_SERVICE_ENABLED?: string;
   JWT_SECRET?: string;
   AGENT_MEDIA_PUBLIC_BASE_URL?: string;
   AGENT_GENERATED_MEDIA_OSS_PREFIX?: string;

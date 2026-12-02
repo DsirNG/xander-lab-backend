@@ -16,6 +16,10 @@
       "types": "./src/oss.ts",
       "default": "./src/oss.ts"
     },
+    "./object-storage": {
+      "types": "./src/object-storage.ts",
+      "default": "./src/object-storage.ts"
+    },
     "./settings": {
       "types": "./src/settings.ts",
       "default": "./src/settings.ts"

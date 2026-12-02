@@ -22,7 +22,7 @@ export const SERVICE_CATALOG =
     ],
     "supportsRuntimeSettings": true,
     "inheritsSharedSettings": false,
-    "publicRouteCount": 264,
+    "publicRouteCount": 291,
     "routePrefixes": [],
     "sampleRoutes": []
   },
@@ -44,7 +44,7 @@ export const SERVICE_CATALOG =
     ],
     "supportsRuntimeSettings": true,
     "inheritsSharedSettings": true,
-    "publicRouteCount": 69,
+    "publicRouteCount": 74,
     "routePrefixes": [
       "/api/admin/billing",
       "/api/admin/feature-model-configs",
@@ -73,6 +73,10 @@ export const SERVICE_CATALOG =
       {
         "method": "POST",
         "path": "/api/admin/feature-model-configs/*/test"
+      },
+      {
+        "method": "GET",
+        "path": "/api/admin/services/registry/{id}/history"
       },
       {
         "method": "GET",
@@ -105,10 +109,6 @@ export const SERVICE_CATALOG =
       {
         "method": "GET",
         "path": "/api/recitations/materials/{materialId}/quizzes"
-      },
-      {
-        "method": "GET",
-        "path": "/api/admin/runtime-settings/shared"
       }
     ]
   },
@@ -131,12 +131,15 @@ export const SERVICE_CATALOG =
     ],
     "supportsRuntimeSettings": true,
     "inheritsSharedSettings": true,
-    "publicRouteCount": 48,
+    "publicRouteCount": 70,
     "routePrefixes": [
+      "/api/admin/agent-conversations",
       "/api/admin/agent-web-search",
+      "/api/admin/document-service",
       "/api/admin/mcp-servers",
       "/api/admin/operations",
       "/api/admin/runtime-settings",
+      "/api/admin/storage",
       "/api/agent",
       "/ws"
     ],
@@ -146,48 +149,48 @@ export const SERVICE_CATALOG =
         "path": "/api/agent/conversations/{id}/approvals/{approvalId}/decision"
       },
       {
+        "method": "GET",
+        "path": "/api/agent/conversations/attachments/{id}/content"
+      },
+      {
+        "method": "POST",
+        "path": "/api/agent/conversations/attachments/{id}/preview"
+      },
+      {
         "method": "POST",
         "path": "/api/agent/conversations/{id}/messages/stream"
+      },
+      {
+        "method": "PUT",
+        "path": "/api/admin/storage/spaces/{id}/directories"
+      },
+      {
+        "method": "DELETE",
+        "path": "/api/admin/storage/spaces/{id}/directories"
+      },
+      {
+        "method": "POST",
+        "path": "/api/admin/document-service/test-docx"
+      },
+      {
+        "method": "POST",
+        "path": "/api/admin/document-service/test-pdf"
       },
       {
         "method": "POST",
         "path": "/api/agent/conversations/attachments"
       },
       {
+        "method": "POST",
+        "path": "/api/admin/storage/files/{id}/reconcile"
+      },
+      {
         "method": "GET",
         "path": "/api/agent/conversations/{id}/approvals"
       },
       {
-        "method": "GET",
-        "path": "/api/agent/conversations/{id}/messages"
-      },
-      {
         "method": "POST",
-        "path": "/api/agent/conversations/{id}/messages"
-      },
-      {
-        "method": "GET",
-        "path": "/api/admin/runtime-settings/agent"
-      },
-      {
-        "method": "PUT",
-        "path": "/api/admin/runtime-settings/agent"
-      },
-      {
-        "method": "POST",
-        "path": "/api/admin/agent-web-search/test"
-      },
-      {
-        "method": "POST",
-        "path": "/api/agent/conversations/{id}/cancel"
-      },
-      {
-        "method": "GET",
-        "path": "/api/agent/conversations/{id}/events"
-      },
-      {
-        "method": "GET",
-        "path": "/api/agent/conversations/shared/{shareToken}"
+        "path": "/api/admin/storage/files/{id}/download"
       }
     ]
   },
@@ -500,6 +503,66 @@ export const SERVICE_CATALOG =
       {
         "method": "POST",
         "path": "/v1/normalize-image"
+      }
+    ]
+  },
+  {
+    "name": "document-converter",
+    "workerName": "dinqor-document-converter",
+    "kind": "external",
+    "port": 8080,
+    "placementRegion": null,
+    "hasDatabase": false,
+    "databaseName": null,
+    "crons": [],
+    "durableObjects": [],
+    "serviceBindings": [],
+    "supportsRuntimeSettings": false,
+    "inheritsSharedSettings": false,
+    "publicRouteCount": 0,
+    "routePrefixes": [
+      "/v1/info",
+      "/v1/convert",
+      "/v1/generate"
+    ],
+    "sampleRoutes": [
+      {
+        "method": "GET",
+        "path": "/v1/info"
+      },
+      {
+        "method": "POST",
+        "path": "/v1/convert"
+      },
+      {
+        "method": "POST",
+        "path": "/v1/generate"
+      }
+    ]
+  },
+  {
+    "name": "storage",
+    "workerName": "dinqor-storage",
+    "kind": "external",
+    "port": 8090,
+    "placementRegion": null,
+    "hasDatabase": true,
+    "databaseName": "SQLite",
+    "crons": [],
+    "durableObjects": [],
+    "serviceBindings": [],
+    "supportsRuntimeSettings": false,
+    "inheritsSharedSettings": false,
+    "publicRouteCount": 0,
+    "routePrefixes": [
+      "/health",
+      "/v1/files",
+      "/v1/documents"
+    ],
+    "sampleRoutes": [
+      {
+        "method": "GET",
+        "path": "/health"
       }
     ]
   }

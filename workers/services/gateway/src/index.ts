@@ -298,7 +298,7 @@ function patternToRegExp(pattern: string): RegExp {
     return token;
   });
   source = source.replace(/[.+?^${}()|[\]\\]/g, "\\$&");
-  source = source.replace(/\*\*/g, ".*").replace(/\*/g, "[^/]+");
+  source = source.replace(/\*\*|\*/g, (token) => (token === "**" ? ".*" : "[^/]+"));
   for (const token of parameters) source = source.replace(token, "[^/]+");
   return new RegExp(`^${source}$`);
 }

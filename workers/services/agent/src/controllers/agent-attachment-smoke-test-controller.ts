@@ -108,7 +108,7 @@ export async function handleAgentAttachmentSmokeTestRequest(
   env: AgentEnvironment,
 ): Promise<Response | null> {
   if (new URL(request.url).pathname !== ROUTE_PATH) return null;
-  if (env.AGENT_OSS_SMOKE_TEST_ENABLED !== "true") return apiError(404, "Route not found");
+  if (env.STORAGE_SERVICE_ENABLED === "true" || env.AGENT_OSS_SMOKE_TEST_ENABLED !== "true") return apiError(404, "Route not found");
   if (request.method !== "POST") return apiError(405, "Only POST is allowed");
   if (await hasRequestBody(request)) return apiError(400, "This diagnostic route does not accept a request body");
 
@@ -146,6 +146,7 @@ export async function handleAgentAttachmentSmokeTestRequest(
       }
     },
     delete(key) { return storage.delete(key); },
+    read(key, maxBytes) { return storage.read(key, maxBytes); },
     async signedReadUrl(key) {
       try {
         const url = await storage.signedReadUrl(key);

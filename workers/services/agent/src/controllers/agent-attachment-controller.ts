@@ -49,9 +49,31 @@ export async function handleAgentAttachmentRequest(
   resolveUser: UserResolver,
 ): Promise<Response | null> {
   const url = new URL(request.url);
-  if (url.pathname !== "/api/agent/conversations/attachments" || request.method !== "POST") return null;
+  const readMatch = url.pathname.match(/^\/api\/agent\/conversations\/attachments\/(\d+)\/(content|preview)$/);
+  const isRead = readMatch && ((request.method === "GET" && readMatch[2] === "content")
+    || (request.method === "POST" && readMatch[2] === "preview"));
+  if (!isRead && (url.pathname !== "/api/agent/conversations/attachments" || request.method !== "POST")) return null;
   const userId = await resolveUser();
   if (userId instanceof Response) return userId;
+  if (isRead) {
+    const id = Number(readMatch[1]);
+    if (!Number.isSafeInteger(id) || id < 1) return apiError(400, "附件信息无效");
+    try {
+      const file = readMatch[2] === "preview" ? await service.previewOwned(userId, id) : await service.readOwned(userId, id);
+      const buffer = new ArrayBuffer(file.bytes.byteLength);
+      new Uint8Array(buffer).set(file.bytes);
+      return new Response(buffer, { headers: {
+        "content-type": file.contentType,
+        "content-length": String(file.bytes.byteLength),
+        "content-disposition": "attachment; filename*=UTF-8''" + encodeURIComponent(file.name),
+        "cache-control": "private, no-store",
+        "x-content-type-options": "nosniff",
+      } });
+    } catch (error) {
+      if (error instanceof AgentAttachmentError) return apiError(error.status, error.message);
+      return apiError(503, "附件存储暂不可用");
+    }
+  }
   const contentType = request.headers.get("content-type") ?? "";
   if (!contentType.toLowerCase().startsWith("multipart/form-data;")) return apiError(400, "附件请求格式不正确");
   const bytes = await boundedBody(request);

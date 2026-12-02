@@ -157,6 +157,30 @@ test("Agent attachment reads fall back to the old bucket using a signed one-byte
   ]);
 });
 
+test("fresh uploads sign the current bucket without a GET probe even with a legacy bucket", async () => {
+  const methods = [];
+  const rows = [];
+  mock.method(globalThis, "fetch", async (url, init) => {
+    methods.push(init.method);
+    assert.equal(init.method, "PUT", "new uploads must not probe or delete the saved object");
+    assert.equal(new URL(url).hostname, "current.oss-cn-beijing.aliyuncs.com");
+    return new Response(null, { status: 200 });
+  });
+  const storage = new OssAgentAttachmentStorageMapper({
+    ALIYUN_OSS_ENDPOINT: "oss-cn-beijing.aliyuncs.com", ALIYUN_OSS_BUCKET: "current", ALIYUN_OSS_LEGACY_BUCKET: "legacy",
+    ALIYUN_OSS_ACCESS_KEY_ID: "test-key", ALIYUN_OSS_ACCESS_KEY_SECRET: "test-secret",
+  });
+  const attachments = new AgentAttachmentService({ async create(input) {
+    const row = { ...input, id: 1 }; rows.push(row); return row;
+  } }, storage);
+  const file = await attachments.upload(42, { name: "essay.pdf", type: "application/pdf", size: 1, bytes: new Uint8Array([1]) });
+  assert.equal(file.id, 1);
+  assert.equal(new URL(file.url).hostname, "current.oss-cn-beijing.aliyuncs.com");
+  assert.match(new URL(file.url).searchParams.get("x-oss-signature"), /^[a-f0-9]{64}$/);
+  assert.equal(rows.length, 1);
+  assert.deepEqual(methods, ["PUT"]);
+});
+
 test("Agent OSS existence probe failures log safe response diagnostics", async () => {
   mock.method(globalThis, "fetch", async () => new Response("<Error><Code>SignatureDoesNotMatch</Code></Error>", {
     status: 403,
@@ -406,6 +430,19 @@ function retryStorage() {
   }, async () => {});
 }
 
+test("cancelled attachment PUT does not retry or start a new request", async () => {
+  const controller = new AbortController();
+  const reason = new DOMException("cancelled", "AbortError");
+  let calls = 0;
+  mock.method(globalThis, "fetch", async (_url, init) => {
+    calls++; controller.abort(reason); init.signal.throwIfAborted();
+  });
+  await assert.rejects(retryStorage().write("42/test.pdf", new Uint8Array([1]), "application/pdf", controller.signal), error => error === reason);
+  assert.equal(calls, 1);
+  await assert.rejects(retryStorage().write("42/test.pdf", new Uint8Array([1]), "application/pdf", controller.signal), error => error === reason);
+  assert.equal(calls, 1);
+});
+
 test("Agent attachment PUT reconnects once after timeout using identical object and bytes", async () => {
   const calls = [];
   mock.method(globalThis, "fetch", async (url, init) => {
@@ -456,4 +493,64 @@ test("Failed Content image upload never writes an Agent copy or attachment metad
   assert.equal(rows.size, 0);
   assert.deepEqual(written, []);
   assert.deepEqual(removed, []);
+});
+
+
+test("Attachment content reads require ownership and never accept caller storage URLs", async () => {
+  let reads = 0;
+  const service = new AgentAttachmentService({
+    async findOwned(userId, id) {
+      return userId === 42 && id === 8
+        ? { id, userId, objectKey: "42/document.docx", name: "resume.docx", contentType: "application/octet-stream", size: 3 }
+        : null;
+    },
+  }, { async read(key, maxBytes) {
+    reads++;
+    assert.equal(key, "42/document.docx");
+    assert.equal(maxBytes, 3);
+    return new Uint8Array([1, 2, 3]);
+  } });
+  await assert.rejects(service.readOwned(99, 8), error => error.status === 404);
+  assert.equal(reads, 0);
+  const request = new Request("https://agent.test/api/agent/conversations/attachments/8/content");
+  const unauthenticated = await handleAgentAttachmentRequest(request, service, async () => new Response(null, { status: 401 }));
+  assert.equal(unauthenticated.status, 401);
+  assert.equal(reads, 0);
+  const response = await handleAgentAttachmentRequest(request, service, async () => 42);
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get("cache-control"), "private, no-store");
+  assert.equal(response.headers.get("x-content-type-options"), "nosniff");
+  assert.match(response.headers.get("content-disposition"), /attachment/);
+  assert.deepEqual([...new Uint8Array(await response.arrayBuffer())], [1, 2, 3]);
+});
+
+test("Attachment content maps missing ownership and incomplete bytes to HTTP errors", async () => {
+  const { service } = attachmentHarness();
+  const response = await handleAgentAttachmentRequest(
+    new Request("https://agent.test/api/agent/conversations/attachments/8/content"), service, async () => 42,
+  );
+  assert.equal(response.status, 404);
+  assert.equal((await response.json()).code, 404);
+  const truncated = new AgentAttachmentService({
+    async findOwned() { return { objectKey: "42/doc.txt", size: 4 }; },
+  }, { async read() { return new Uint8Array([1]); } });
+  await assert.rejects(truncated.readOwned(42, 8), error => error.status === 502);
+});
+
+test("OSS document reads enforce declared and streaming limits and never forward browser headers", async () => {
+  let oversized = false;
+  mock.method(globalThis, "fetch", async (input, init) => {
+    assert.equal(init.method, "GET");
+    assert.equal(init.redirect, "manual");
+    assert.equal(init.headers, undefined);
+    return new Response(new Uint8Array(oversized ? [1, 2, 3, 4] : [1, 2, 3]));
+  });
+  const storage = new OssAgentAttachmentStorageMapper({
+    ALIYUN_OSS_ENDPOINT: "https://oss-cn-beijing.aliyuncs.com",
+    ALIYUN_OSS_BUCKET: "dinqor-test", ALIYUN_OSS_REGION: "cn-beijing",
+    ALIYUN_OSS_ACCESS_KEY_ID: "test-key", ALIYUN_OSS_ACCESS_KEY_SECRET: "test-secret",
+  });
+  assert.deepEqual([...await storage.read("42/doc.txt", 3)], [1, 2, 3]);
+  oversized = true;
+  await assert.rejects(storage.read("42/doc.txt", 3), /exceeds/);
 });

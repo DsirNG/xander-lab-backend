@@ -242,7 +242,11 @@ test("Gateway orchestrates shared config fan-out, live service topology, traffic
     );
     assert.equal(topologyRes.status, 200);
     const topology = (await topologyRes.json()).data;
-    assert.equal(topology.services.length, 8);
+    assert.equal(topology.services.length, 10);
+    const storage = topology.services.find((s) => s.name === "storage");
+    assert.equal(storage?.kind, "external");
+    assert.equal(storage?.health.status, "unknown");
+    assert.ok(topology.services.some((s) => s.name === "document-converter" && s.kind === "external"));
     assert.equal(topology.summary.maintenanceServices, 1);
     const contentEntry = topology.services.find((s) => s.name === "content-automation");
     assert.equal(contentEntry.health.status, "maintenance");

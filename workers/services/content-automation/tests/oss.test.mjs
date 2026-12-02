@@ -14,6 +14,34 @@ import {
   signedOssPutHeaders,
 } from "../src/oss.ts";
 
+test("managed articles and generated media use only the storage center and keep their logical keys", async (t) => {
+  const env = {
+    STORAGE_SERVICE_ENABLED: "true", STORAGE_SERVICE_URL: "https://storage.test", STORAGE_SERVICE_TOKEN: "service-token",
+    CONTENT_MEDIA_PUBLIC_BASE_URL: "https://media.test/api/public/blog/media",
+  };
+  const seen = [];
+  t.mock.method(globalThis, "fetch", async (input, init) => {
+    const url = new URL(input);
+    assert.equal(url.origin, "https://storage.test");
+    assert.equal(new Headers(init.headers).get("authorization"), "Bearer service-token");
+    seen.push([init.method, url.pathname, url.searchParams.get("key")]);
+    return init.method === "GET" ? new Response("# article") : Response.json({ code: 200 });
+  });
+  const articles = new OssArticleContentMapper(env);
+  const media = new OssBlogMediaMapper(env);
+  await articles.write("posts/42/old.md", "# article");
+  assert.equal(await articles.read("posts/42/old.md"), "# article");
+  await articles.delete("posts/42/old.md");
+  const image = await media.upload("42/2026/12/image.png", new Uint8Array([1]), "image/png", "agent.image");
+  assert.equal(image.url, "https://media.test/api/public/blog/media/42/2026/12/image.png");
+  assert.deepEqual(seen, [
+    ["PUT", "/v1/objects/blog.article", "posts/42/old.md"],
+    ["GET", "/v1/objects/blog.article", "posts/42/old.md"],
+    ["DELETE", "/v1/objects/blog.article", "posts/42/old.md"],
+    ["PUT", "/v1/objects/agent.image", "42/2026/12/image.png"],
+  ]);
+});
+
 test("OSS V4 signing uses the canonical request in Aliyun's published example", async () => {
   const headers = new Headers({
     "content-disposition": "attachment",

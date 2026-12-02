@@ -666,7 +666,7 @@ export async function handleGatewayTopologyRequest(
       return {
         ...item,
         health: {
-          status: probeMap.agent?.status === "ready" ? "external_managed" : "unknown",
+          status: item.name !== "storage" && probeMap.agent?.status === "ready" ? "external_managed" : "unknown",
           latencyMs: null,
           database: "none",
           appliedMigrations: null,

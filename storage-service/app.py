@@ -1,0 +1,309 @@
+"""Private HTTP transport. Only the Agent proxy can authenticate administrators."""
+import asyncio
+import hmac
+import json
+import os
+import re
+from functools import lru_cache
+
+import httpx
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse, Response
+from starlette.exceptions import HTTPException
+from fastapi.exceptions import RequestValidationError
+from store import Store, StorageError, legacy_entries, size_limit
+
+app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+slots = asyncio.Semaphore(4)
+large_slots = asyncio.Semaphore(1)
+
+
+@lru_cache
+def store():
+    return Store(os.environ['STORAGE_DB_PATH'], os.environ['STORAGE_ENCRYPTION_KEY'])
+
+
+def result(data=None):
+    return {'code': 200, 'message': 'success', 'data': data}
+
+
+def authorize(request, admin=False):
+    expected = os.environ.get('STORAGE_ADMIN_TOKEN' if admin else 'STORAGE_SERVICE_TOKEN', '')
+    if len(expected) < 32 or os.environ.get('STORAGE_ADMIN_TOKEN') == os.environ.get('STORAGE_SERVICE_TOKEN'):
+        raise StorageError(503, 'Separate service credentials required')
+    if not hmac.compare_digest(request.headers.get('authorization', ''), 'Bearer ' + expected):
+        raise StorageError(401, 'Unauthorized')
+    actor = request.headers.get('x-admin-user-id', '') if admin else 'service'
+    if admin and (not actor.isdigit() or int(actor) <= 0):
+        raise StorageError(403, 'Administrator identity required')
+    return actor
+
+
+async def body(request, limit):
+    data = bytearray()
+    async for chunk in request.stream():
+        data.extend(chunk)
+        if len(data) > limit:
+            raise StorageError(413, 'Request too large')
+    return bytes(data)
+
+
+async def payload(request, limit=64 * 1024):
+    try:
+        value = json.loads(await body(request, limit))
+        if not isinstance(value, dict):
+            raise ValueError()
+        return value
+    except (ValueError, UnicodeError):
+        raise StorageError(400, 'Invalid JSON') from None
+
+
+@app.middleware('http')
+async def errors(request, call_next):
+    try:
+        response = await call_next(request)
+    except StorageError as error:
+        response = JSONResponse({'code': error.status, 'message': error.message, 'data': None}, status_code=error.status)
+    except (KeyError, TypeError, ValueError):
+        response = JSONResponse({'code': 400, 'message': 'Invalid request', 'data': None}, status_code=400)
+    except Exception:
+        # Vendor exceptions may contain signed URLs or credentials. Never serialize them.
+        response = JSONResponse({'code': 503, 'message': 'Storage operation unavailable', 'data': None}, status_code=503)
+    response.headers['cache-control'] = 'private, no-store'
+    response.headers['x-content-type-options'] = 'nosniff'
+    return response
+
+
+@app.get('/health')
+def health():
+    with store().db() as db:
+        if db.execute('PRAGMA user_version').fetchone()[0] != 3:
+            raise StorageError(503, 'Database initialization required')
+    return {'status': 'ok'}
+
+
+@app.exception_handler(HTTPException)
+async def http_error(request, error):
+    return JSONResponse({'code': error.status_code, 'message': 'Endpoint not found' if error.status_code == 404 else 'Request rejected', 'data': None}, status_code=error.status_code)
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_error(request, error):
+    return JSONResponse({'code': 400, 'message': 'Invalid request', 'data': None}, status_code=400)
+
+
+@app.api_route('/v1/admin/{path:path}', methods=['GET', 'PUT', 'POST', 'DELETE'])
+async def admin(request: Request, path: str):
+    actor = authorize(request, True)
+    parts = path.split('/')
+    storage = store()
+    if path == 'credentials' and request.method == 'GET':
+        return result(await asyncio.to_thread(storage.credential_profiles))
+    if len(parts) == 2 and parts[0] == 'credentials' and request.method == 'PUT':
+        await asyncio.to_thread(storage.save_credential_profile, parts[1], await payload(request), actor)
+        return result()
+    if path in ('spaces', 'rules', 'audit') and request.method == 'GET':
+        return result(await asyncio.to_thread(storage.list, path))
+    if len(parts) == 2 and parts[0] in ('spaces', 'rules') and request.method == 'PUT':
+        data = await payload(request)
+        await asyncio.to_thread(storage.save_space if parts[0] == 'spaces' else storage.save_rule, parts[1], data, actor)
+        return result()
+    if len(parts) == 3 and parts[0] == 'spaces' and parts[2] == 'test' and request.method == 'POST':
+        space, credentials = storage.space(parts[1])
+        # A read-only list probe never uploads or changes a bucket ACL.
+        await asyncio.to_thread(storage.adapter.objects, space, credentials, '', '')
+        return result({'status': 'ok'})
+    if len(parts) == 3 and parts[0] == 'spaces' and parts[2] == 'objects' and request.method == 'GET':
+        space, credentials = storage.space(parts[1])
+        return result(await asyncio.to_thread(storage.adapter.objects, space, credentials,
+                     request.query_params.get('prefix', '')[:1000], request.query_params.get('marker', '')[:2000]))
+    if len(parts) == 3 and parts[0] == 'spaces' and parts[2] == 'directories' and request.method in ('PUT', 'DELETE'):
+        prefix = (await payload(request))['prefix'] if request.method == 'PUT' else request.query_params.get('prefix', '')
+        await asyncio.to_thread(storage.directory, parts[1], prefix, request.method == 'DELETE', actor)
+        return result()
+    if path == 'files' and request.method == 'GET':
+        page = max(1, min(100000, int(request.query_params.get('page', '1'))))
+        return result(storage.files(request.query_params.get('prefix', '')[:1000], request.query_params.get('space', ''), page))
+    if len(parts) == 3 and parts[0] == 'files' and parts[2] == 'download' and request.method == 'POST':
+        return result(await asyncio.to_thread(storage.download, parts[1]))
+    if len(parts) == 3 and parts[0] == 'files' and parts[2] == 'reconcile' and request.method == 'POST':
+        return result(await asyncio.to_thread(storage.reconcile, parts[1], actor))
+    if len(parts) == 2 and parts[0] == 'files' and request.method == 'DELETE':
+        await asyncio.to_thread(storage.delete, parts[1], actor)
+        return result()
+    raise StorageError(404, 'Not found')
+
+
+BUSINESS_PURPOSES = frozenset(('blog.media', 'blog.article', 'preview.html', 'recitation.audio',
+                               'platform.file', 'agent.image', 'agent.attachment', 'agent.attachment-image'))
+
+
+@app.api_route('/v1/objects/{purpose}', methods=['PUT', 'GET', 'DELETE'])
+async def business_object(request: Request, purpose: str):
+    authorize(request)
+    key = request.query_params.get('key', '')
+    if purpose not in BUSINESS_PURPOSES or len(key.encode()) > 1024 or not all(
+        part not in ('', '.', '..') and re.fullmatch(r'[a-zA-Z0-9_.-]+', part) for part in key.split('/')
+    ):
+        raise StorageError(400, 'Invalid object reference')
+    storage = store()
+    request_key, row = await asyncio.to_thread(storage.business_object, purpose, key)
+    if purpose == 'blog.media' and request.method != 'PUT' and not row:
+        _, row = await asyncio.to_thread(storage.business_object, 'agent.image', key)
+        if not row:
+            _, row = await asyncio.to_thread(storage.business_object, 'agent.attachment-image', key)
+    gate = large_slots if size_limit(purpose) > 20 * 1024 * 1024 else slots
+    if request.method == 'PUT':
+        if purpose == 'agent.attachment':
+            raise StorageError(405, 'Use the attachment upload endpoint')
+        if gate.locked():
+            raise StorageError(429, 'Storage busy')
+        async with gate:
+            data = await body(request, size_limit(purpose))
+            parts = key.split('/')
+            key_owner = parts[1] if purpose == 'blog.article' and len(parts) > 2 else parts[0]
+            owner = request.headers.get('x-owner', '') or (key_owner if key_owner.isdigit() else 'system')
+            return result(await asyncio.to_thread(storage.upload, owner, purpose, request_key, key.split('/')[-1],
+                request.headers.get('content-type', 'application/octet-stream').split(';')[0], data))
+
+    operation = request.query_params.get('operation', 'read')
+    if operation not in ('read', 'url') or (request.method == 'DELETE' and operation != 'read'):
+        raise StorageError(400, 'Invalid operation')
+    limit = int(request.query_params.get('maxBytes', str(size_limit(purpose))))
+    if not 0 < limit <= size_limit(purpose):
+        raise StorageError(400, 'Invalid size limit')
+    if row:
+        if request.method == 'DELETE':
+            await asyncio.to_thread(storage.delete, row['id'], 'service')
+            return result()
+        if row['status'] != 'ready':
+            raise StorageError(404, 'Object not available')
+        locations = [(row['space_id'], row['object_key'], row['bucket'])]
+    else:
+        # Operators pin historical keys to their original spaces, independently of new upload rules.
+        entries = legacy_entries(purpose)
+        if request.query_params.get('currentOnly') == '1':
+            entries = entries[:1]
+        bucket = request.query_params.get('bucket')
+        locations = [(entry['space'], '/'.join(filter(None, (entry['prefix'].strip('/'), key))), entry['bucket'])
+                     for entry in entries if not bucket or entry.get('bucket') == bucket]
+
+    def access():
+        for space_id, object_key, expected_bucket in locations:
+            space, credentials = storage.space(space_id)
+            if space['bucket'] != expected_bucket:
+                raise StorageError(409, 'Object space does not match stored bucket')
+            if request.method == 'DELETE' or operation == 'url':
+                try:
+                    storage.adapter.head(space, credentials, object_key)
+                except Exception as error:
+                    if getattr(error, 'status', None) == 404:
+                        continue
+                    raise
+                if request.method == 'DELETE':
+                    storage.adapter.delete(space, credentials, object_key)
+                    return result()
+                ttl = 86400 if purpose in ('blog.media', 'agent.image') else 600 if purpose == 'recitation.audio' else 300
+                return result({'url': storage.adapter.inline_url(space, credentials, object_key, ttl)})
+            value = storage.adapter.read_object(space, credentials, object_key, limit)
+            if value is not None:
+                data, content_type = value
+                return Response(content=data, media_type=content_type)
+        if request.method == 'DELETE':
+            return result()
+        raise StorageError(404, 'Object not found')
+
+    if gate.locked():
+        raise StorageError(429, 'Storage busy')
+    async with gate:
+        return await asyncio.to_thread(access)
+
+
+@app.post('/v1/files')
+async def upload(request: Request):
+    authorize(request)
+    purpose = request.headers.get('x-storage-purpose', 'agent.attachment')
+    if purpose not in ('agent.attachment', 'agent.presentation'):
+        raise StorageError(400, 'Invalid attachment purpose')
+    if slots.locked():
+        raise StorageError(429, 'Storage busy')
+    async with slots:
+        data = await body(request, 20 * 1024 * 1024)
+        from urllib.parse import unquote
+        row = await asyncio.to_thread(store().upload, request.headers.get('x-owner', ''), purpose,
+            request.headers.get('idempotency-key', ''), unquote(request.headers.get('x-file-name', '')),
+            request.headers.get('content-type', 'application/octet-stream').split(';')[0], data)
+        return result(row)
+
+
+@app.post('/v1/documents')
+async def document(request: Request):
+    authorize(request)
+    data = await payload(request, 1024 * 1024)
+    if data.get('format') not in ('pdf', 'docx') or not isinstance(data.get('content'), str) or len(data['content']) > 200000:
+        raise StorageError(400, 'Invalid document')
+    if not isinstance(data.get('name'), str) or not data['name'].endswith('.' + data['format']):
+        raise StorageError(400, 'Document name must match format')
+    if slots.locked():
+        raise StorageError(429, 'Storage busy')
+    async with slots:
+        # Fixed operator-configured URL, never a caller-supplied URL. Converter stays offline.
+        url = os.environ.get('DOCUMENT_CONVERTER_URL', '').rstrip('/')
+        token = os.environ.get('DOCUMENT_CONVERTER_TOKEN', '')
+        if not url or not token:
+            raise StorageError(503, 'Document converter unavailable')
+        async with httpx.AsyncClient(timeout=70, follow_redirects=False, trust_env=False) as client:
+            async with client.stream('POST', url + '/v1/generate', headers={'authorization': 'Bearer ' + token},
+                json={'content': data['content'], 'format': data['format'], 'title': data.get('title', '')}) as response:
+                if response.status_code != 200:
+                    raise StorageError(503, 'Document generation unavailable')
+                output = bytearray()
+                async for chunk in response.aiter_bytes():
+                    output.extend(chunk)
+                    if len(output) > 20 * 1024 * 1024:
+                        raise StorageError(413, 'Generated document too large')
+        if not output.startswith(b'%PDF-' if data['format'] == 'pdf' else b'PK'):
+            raise StorageError(502, 'Invalid generated document')
+        content_type = 'application/pdf' if data['format'] == 'pdf' else 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+        row = await asyncio.to_thread(store().upload, data['owner'], 'agent.document',
+            request.headers.get('idempotency-key', ''), data['name'], content_type, bytes(output))
+        return result(row)
+
+
+@app.api_route('/v1/files/{identifier}', methods=['GET', 'DELETE'])
+async def file(request: Request, identifier: str):
+    authorize(request)
+    owner = request.headers.get('x-owner', '')
+    if not owner:
+        raise StorageError(400, 'Owner required')
+    if request.method == 'DELETE':
+        await asyncio.to_thread(store().delete, identifier, 'service', owner)
+        return result()
+    return result(await asyncio.to_thread(store().download, identifier, owner))
+
+
+@app.get('/v1/files/{identifier}/content')
+async def file_content(request: Request, identifier: str):
+    authorize(request)
+    owner = request.headers.get('x-owner', '')
+    if not owner:
+        raise StorageError(400, 'Owner required')
+    limit = int(request.query_params.get('maxBytes', '0'))
+    if not 0 < limit <= 20 * 1024 * 1024:
+        raise StorageError(400, 'Invalid size limit')
+    def read():
+        storage = store()
+        row = storage.file(identifier, owner)
+        if row['status'] != 'ready':
+            raise StorageError(404, 'Object not available')
+        if row['size'] > limit:
+            raise StorageError(413, 'File size not allowed')
+        space, credentials = storage.space(row['space_id'])
+        value = storage.adapter.read_object(space, credentials, row['object_key'], limit)
+        if value is None:
+            raise StorageError(404, 'Object not found')
+        return Response(content=value[0], media_type=row['content_type'])
+    if slots.locked():
+        raise StorageError(429, 'Storage busy')
+    async with slots:
+        return await asyncio.to_thread(read)

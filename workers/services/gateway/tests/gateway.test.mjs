@@ -601,6 +601,7 @@ test("operations, quota and mail routes require admin and route to the owning se
     ["GET", "/users/2/overview", "core"],
     ["POST", "/users/2/points-grants", "core"],
     ["GET", "/operations/agent", "agent"],
+    ["GET", "/agent-conversations/275", "agent"],
     ["GET", "/operations/payment", "payment"],
     ["GET", "/operations/content", "content"],
     ["GET", "/mail", "integration"],
@@ -670,4 +671,71 @@ test("operations, quota and mail routes require admin and route to the owning se
       }
     },
   );
+});
+
+test("double-wildcard routes match single-character IDs and multi-segment paths", async () => {
+  const cases = [
+    ["GET", "/api/blog-plan-series/1"],
+    ["PATCH", "/api/blog-plan-series/1"],
+    ["POST", "/api/blog-plan-series/12/activate"],
+    ["PATCH", "/api/blog-plan-series/12/status"],
+  ];
+  for (const [method, path] of cases) {
+    let forwarded;
+    await withFetch(
+      async (input, init) => {
+        const request = asRequest(input, init);
+        if (new URL(request.url).pathname === "/internal/agent/auth/resolve") {
+          return authResolverResponse(17);
+        }
+        forwarded = request;
+        return Response.json({ code: 200, message: "success", data: {} });
+      },
+      async () => {
+        const url = "https://gateway.example" + path;
+        const unauth = await gatewayWorker.fetch(
+          new Request(url, { method }),
+          environment(),
+        );
+        assert.equal(unauth.status, 401);
+        assert.equal(forwarded, undefined);
+
+        const authed = await gatewayWorker.fetch(
+          new Request(url, {
+            method,
+            headers: { authorization: `Bearer ${signToken()}` },
+          }),
+          environment(),
+        );
+        assert.equal(authed.status, 200);
+        assert.equal(new URL(forwarded.url).origin, "https://content.example");
+        assert.equal(new URL(forwarded.url).pathname, path);
+        assert.equal(forwarded.headers.get("x-user-id"), "17");
+      },
+    );
+  }
+});
+
+
+test("attachment byte downloads require a verified owner and retain binary responses and CORS", async () => {
+  let forwarded;
+  await withFetch(async (input, init) => {
+    const request = asRequest(input, init);
+    if (new URL(request.url).pathname === "/internal/agent/auth/resolve") return authResolverResponse(17);
+    forwarded = request;
+    return new Response(new Uint8Array([1, 2, 3]), { headers: { "content-type": "application/octet-stream", "cache-control": "private, no-store" } });
+  }, async () => {
+    const url = "https://gateway.example/api/agent/conversations/attachments/8/content";
+    assert.equal((await gatewayWorker.fetch(new Request(url), environment())).status, 401);
+    assert.equal(forwarded, undefined);
+    const response = await gatewayWorker.fetch(new Request(url, { headers: {
+      authorization: `Bearer ${signToken()}`, "x-user-id": "999", origin: "https://app.example",
+    } }), environment());
+    assert.equal(response.status, 200);
+    assert.equal(new URL(forwarded.url).origin, "https://agent.example");
+    assert.equal(forwarded.headers.get("x-user-id"), "17");
+    assert.equal(response.headers.get("cache-control"), "private, no-store");
+    assert.equal(response.headers.get("access-control-allow-origin"), "https://app.example");
+    assert.deepEqual([...new Uint8Array(await response.arrayBuffer())], [1, 2, 3]);
+  });
 });

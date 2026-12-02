@@ -33,6 +33,11 @@ const field = (
   max?: number,
   min = 0,
 ): Field => ({ key, type, max, min });
+const storageCenter: Field[] = [
+  field("STORAGE_SERVICE_URL", "url"),
+  field("STORAGE_SERVICE_TOKEN", "secret"),
+  field("STORAGE_SERVICE_ENABLED", "boolean"),
+];
 const oss: Field[] = [
   field("ALIYUN_OSS_ENDPOINT"),
   field("ALIYUN_OSS_REGION"),
@@ -71,6 +76,7 @@ export const SHARED_TARGET_OWNERS: readonly SettingsOwner[] = [
 export const SETTINGS_FIELDS: Record<SettingsOwner, Field[]> = {
   core: [
     ...oss,
+    ...storageCenter,
     field("BILLING_ENABLED", "boolean"),
     ...[
       "GRANT_REGISTER",
@@ -103,6 +109,12 @@ export const SETTINGS_FIELDS: Record<SettingsOwner, Field[]> = {
     field("AGENT_MEDIA_PUBLIC_BASE_URL", "url"),
     field("PPT_RENDERER_URL", "url"),
     field("PPT_RENDERER_TOKEN", "secret"),
+    field("DOCUMENT_CONVERTER_URL", "url"),
+    field("DOCUMENT_CONVERTER_TOKEN", "secret"),
+    field("STORAGE_SERVICE_URL", "url"),
+    field("STORAGE_SERVICE_TOKEN", "secret"),
+    field("STORAGE_ADMIN_TOKEN", "secret"),
+    field("STORAGE_SERVICE_ENABLED", "boolean"),
     field("AGENT_MCP_CLIENT_ENABLED", "boolean"),
     field("AGENT_WEB_SEARCH_ENABLED", "boolean"),
     field("TAVILY_API_KEY", "secret"),
@@ -135,6 +147,7 @@ export const SETTINGS_FIELDS: Record<SettingsOwner, Field[]> = {
   ],
   "content-automation": [
     ...oss,
+    ...storageCenter,
     field("CONTENT_OSS_PUBLIC_BASE_URL", "url"),
     field("CONTENT_MEDIA_PUBLIC_BASE_URL", "url"),
     field("CONTENT_OSS_OBJECT_PREFIX"),
@@ -145,6 +158,7 @@ export const SETTINGS_FIELDS: Record<SettingsOwner, Field[]> = {
   ],
   "platform-integration": [
     ...oss,
+    ...storageCenter,
     field("PLATFORM_OSS_PREFIX"),
     field("PLATFORM_FILE_ACCESS_URL"),
     field("RESEND_API_KEY", "secret"),
@@ -166,6 +180,7 @@ export const SETTINGS_FIELDS: Record<SettingsOwner, Field[]> = {
   ],
   "bloghtml-preview": [
     ...oss,
+    ...storageCenter,
     field("BLOG_HTML_PREVIEW_STORAGE_MODE"),
     field("BLOG_HTML_PREVIEW_PAGE_URL_PATTERN"),
     field("BLOG_HTML_PREVIEW_FRAME_ANCESTORS"),

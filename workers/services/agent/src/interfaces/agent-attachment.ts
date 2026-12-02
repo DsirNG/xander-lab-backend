@@ -18,6 +18,27 @@ export interface AgentAttachmentReference {
   mediaAssetId?: number;
 }
 
+/**
+ * What the model can actually see of one attachment.
+ *
+ * - `image`: sent as a native image block (every supported API style accepts images).
+ * - `text`: the worker extracted the text itself; it is inlined into the prompt.
+ * - `file`: no server-side text. Responses may still pass the original as `input_file`;
+ *   Chat Completions cannot, so the model is told the attachment is unreadable.
+ */
+export interface AgentAttachmentModelContext {
+  kind: "image" | "text" | "file";
+  text?: string;
+  /** Characters extracted before the prompt budget was applied. */
+  chars?: number;
+  truncated?: boolean;
+  reason?: "unsupported_format" | "corrupt_document" | "no_text" | "read_failed" | "budget_exhausted";
+}
+
+export interface AgentModelAttachment extends AgentAttachmentReference {
+  model: AgentAttachmentModelContext;
+}
+
 export interface AgentAttachmentRepository {
   create(input: Omit<AgentAttachmentRecord, "id" | "createdAt">): Promise<AgentAttachmentRecord | null>;
   findOwned(userId: number, id: number): Promise<AgentAttachmentRecord | null>;
@@ -25,7 +46,11 @@ export interface AgentAttachmentRepository {
 }
 
 export interface AgentAttachmentStorage {
-  write(objectKey: string, bytes: Uint8Array, contentType: string): Promise<void>;
+  write(objectKey: string, bytes: Uint8Array, contentType: string, signal?: AbortSignal, name?: string): Promise<void | string>;
+  generateDocument?(userId: number, name: string, format: "docx" | "pdf", content: string, signal?: AbortSignal): Promise<{
+    objectKey: string; name: string; contentType: string; size: number;
+  }>;
   delete(objectKey: string): Promise<void>;
-  signedReadUrl(objectKey: string): Promise<string>;
+  signedReadUrl(objectKey: string, options?: { currentBucketOnly?: boolean }): Promise<string>;
+  read(objectKey: string, maxBytes: number): Promise<Uint8Array>;
 }

@@ -1,5 +1,40 @@
 /** Additional public business notices shared by the API language boundary. */
 export const businessNotices: Record<string, string> = Object.fromEntries(`
+文件名无效|Invalid filename
+接口不存在|Endpoint not found
+请求内容为空|Request body is required
+存储服务暂不可用|Storage service is temporarily unavailable
+存储文件标识无效|Invalid storage file identity
+存储服务返回无效结果|Invalid storage service result
+下载地址无效|Invalid download URL
+附件读取失败|Failed to read attachment
+附件大小超限|Attachment size limit exceeded
+存储服务尚未配置|Storage service is not configured
+存储操作失败，请检查配置和文件规则|Storage operation failed. Check configuration and file rules
+存储响应为空|Storage response is empty
+存储响应过大|Storage response is too large
+附件记录保存失败|Failed to save attachment metadata
+文档参数无效|Invalid document parameters
+转换参数无效|Invalid conversion parameters
+任务已停止|The task has been stopped
+文档转换服务尚未配置|The document conversion service is not configured
+文档转换暂不可用，请稍后重试|Document conversion is temporarily unavailable. Please retry later
+该文档无法转换，请下载原文件查看|This document cannot be converted. Download the original file to view it
+文档预览文件过大|The document preview is too large
+文档转换结果无效|The document conversion result is invalid
+请使用图片预览|Use the image preview for this attachment
+附件大小无效|Invalid attachment size
+附件内容不完整|The attachment content is incomplete
+仅支持只读查询|Only read-only queries are supported
+诊断查询参数无效|Invalid diagnostic query parameters
+对话不存在|Conversation not found
+对话诊断暂不可用|Conversation diagnostics are temporarily unavailable
+小程序页面路径不合法|Invalid mini program page path
+体验版小程序码自动生成失败，请确认已在管理端配置微信小程序 AppSecret|Failed to generate the trial mini program code. Configure the WeChat mini program AppSecret in admin settings
+核心微信凭据服务尚未配置|The Core WeChat credential service is not configured
+核心微信凭据服务地址不合法|Invalid Core WeChat credential service URL
+调用微信体验版二维码生成服务失败，请稍后重试|Failed to call the WeChat trial QR code service. Please try again later
+体验版小程序码自动生成服务未配置|The trial mini program code generation service is not configured
 该服务当前处于维护模式，请稍后再试|This service is currently under maintenance. Please try again later
 目标服务不存在|Target service does not exist
 上游服务地址必须使用无凭据的 HTTPS 协议|The upstream service URL must use HTTPS without credentials
@@ -643,3 +678,4 @@ GitHub Actions 触发地址发生重定向，已拒绝转发凭据|The GitHub Ac
   const separator = line.indexOf("|");
   return [line.slice(0, separator), line.slice(separator + 1)];
 }));
+// Document service tool validation notices.

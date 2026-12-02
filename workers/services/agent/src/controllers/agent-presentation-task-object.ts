@@ -4,6 +4,7 @@ import type { AgentEnvironment } from "../interfaces/agent-environment.js";
 import type { PresentationStorage } from "../interfaces/agent-presentation.js";
 import { D1AgentAttachmentMapper } from "../mappers/d1-agent-attachment-mapper.js";
 import { OssAgentAttachmentStorageMapper } from "../mappers/oss-agent-attachment-storage-mapper.js";
+import { HttpManagedStorageMapper } from "../mappers/http-managed-storage-mapper.js";
 import { HttpPresentationRendererMapper } from "../mappers/http-presentation-renderer-mapper.js";
 import { AgentAttachmentService } from "../services/agent-attachment-service.js";
 import { AgentPresentationTaskService } from "../services/agent-presentation-task-service.js";
@@ -16,10 +17,12 @@ export class AgentPresentationTaskObject {
   private async currentTasks() {
     const env = await resolveRuntimeSettings(this.env, "agent"), state = this.state;
     const media = new ContentAgentMediaMapper(env);
-    const attachments = new AgentAttachmentService(new D1AgentAttachmentMapper(env.DB), new OssAgentAttachmentStorageMapper(env), media);
+    const legacy = new OssAgentAttachmentStorageMapper(env);
+    const storage = env.STORAGE_SERVICE_URL ? new HttpManagedStorageMapper(env, legacy, undefined, "agent.presentation") : legacy;
+    const attachments = new AgentAttachmentService(new D1AgentAttachmentMapper(env.DB), storage, media);
     return new AgentPresentationTaskService(state.storage,
       new HttpPresentationRendererMapper(env.PPT_RENDERER_URL ?? "", env.PPT_RENDERER_TOKEN ?? ""),
-      new AgentAttachmentService(new D1AgentAttachmentMapper(env.DB), new OssAgentAttachmentStorageMapper(env)),
+      new AgentAttachmentService(new D1AgentAttachmentMapper(env.DB), storage),
       callback => state.blockConcurrencyWhile(callback), new PresentationAssetMapper(attachments, media));
   }
   async fetch(request: Request): Promise<Response> {

@@ -1,6 +1,7 @@
+import type { ObjectStorageEnvironment } from "@dinqor/worker-runtime/object-storage";
 import type { D1Binding, ServiceEnvironment, WorkerServiceBinding } from "@dinqor/worker-runtime";
 
-export interface ContentEnvironment extends ServiceEnvironment {
+export interface ContentEnvironment extends ServiceEnvironment , ObjectStorageEnvironment {
   DB: D1Binding;
   CONTENT_OSS_PUBLIC_BASE_URL?: string;
   CONTENT_MEDIA_PUBLIC_BASE_URL?: string;

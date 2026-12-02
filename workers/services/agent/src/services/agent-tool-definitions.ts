@@ -133,6 +133,17 @@ export const QUIZ_TOOLS: AgentFunctionTool[] = [{
   },
 }];
 
+export const DOCUMENT_TOOLS: AgentFunctionTool[] = [
+  { name: "generate_document", description: "用户要求生成 Word 或 PDF 文件时调用。正文用完整 Markdown，服务器文档服务统一排版并生成真实文件，返回对话下载卡。",
+    parameters: { type: "object", properties: { name: { type: "string", minLength: 1, maxLength: 100 },
+      format: { type: "string", enum: ["docx", "pdf"] }, content: { type: "string", minLength: 1, maxLength: 200000 } },
+      required: ["name", "format", "content"], additionalProperties: false } },
+  { name: "convert_document", description: "把当前用户已上传的 DOC/DOCX 附件转为 PDF 并返回新文件下载卡。只能使用真实附件 ID，不能用 URL 或猜测 ID。原文件保留。",
+    parameters: { type: "object", properties: { attachmentId: { type: "integer", minimum: 1 },
+      format: { type: "string", enum: ["pdf"] }, name: { type: "string", maxLength: 100 } },
+      required: ["attachmentId", "format"], additionalProperties: false } },
+];
+
 export const ARTIFACT_TOOLS: AgentFunctionTool[] = [{
   name: "emit_artifact",
     description: "把用户明确要求的文件作为对话内交付卡发给用户，文件可预览、复制或下载。支持 Markdown、HTML、TXT、CSV、JSON、DOCX、PDF；用户明确要求 Word/PDF 时使用对应 format，并把完整文章正文放在 content 中，由服务端将 Markdown 渲染为有结构的真实 Word/PDF 文件并上传后交付；支持多个文档，每个文档最多 200000 字符，普通代码文件最多 20000 字符。普通解释、单个短示例和小修复直接写在回复中。每个文件必须提供完整内容，最多 12 个文件。",

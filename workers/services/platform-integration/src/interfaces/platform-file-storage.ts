@@ -4,7 +4,7 @@ export interface PlatformFileObject {
 }
 
 export interface PlatformFileStorage {
-  put(objectKey: string, body: Uint8Array, contentType: string): Promise<void>;
+  put(objectKey: string, body: Uint8Array, contentType: string, userId?: number): Promise<void>;
   read(objectKey: string, maxBytes: number): Promise<PlatformFileObject | null>;
   delete(objectKey: string): Promise<void>;
 }
