@@ -134,6 +134,7 @@ test("Gateway localizes authentication and upstream responses, forwards locale a
   const env = {
     CORS_ALLOWED_ORIGINS: "https://app.example", CORE_SERVICE_TOKEN: "secret",
     CORE_SERVICE: { async fetch(req) {
+      if (new URL(req.url).pathname === "/internal/admin/cluster-settings/gateway") return Response.json({code:200,data:{revision:1,values:{CORS_ALLOWED_ORIGINS:"https://app.example"}}});
       assert.equal(req.headers.get("accept-language"), "en");
       return envelope("邮箱格式不正确");
     } },

@@ -13,10 +13,11 @@ export { AgentImageTaskObject } from "./controllers/agent-image-task-object.js";
 export { AgentPresentationTaskObject } from "./controllers/agent-presentation-task-object.js";
 import { DurableAgentPresentationMapper } from "./mappers/durable-agent-presentation-mapper.js";
 import { handleAgentPresentationRequest } from "./controllers/agent-presentation-controller.js";
-import { apiError, createBusinessService, type WorkerExecutionContextLike } from "@dinqor/worker-runtime";
+import { apiError, verifyServiceRequestToken, createBusinessService, type WorkerExecutionContextLike } from "@dinqor/worker-runtime";
 import { handleAgentOssSmokeTestRequest } from "./controllers/agent-oss-smoke-test-controller.js";
 import { handleAgentAttachmentSmokeTestRequest } from "./controllers/agent-attachment-smoke-test-controller.js";
 import { handleAgentConversationRequest } from "./controllers/agent-conversation-controller.js";
+import { handleAgentConfigRequest } from "./controllers/agent-config-controller.js";
 import { handleAgentAttachmentRequest } from "./controllers/agent-attachment-controller.js";
 import { handleAgentApprovalRequest } from "./controllers/agent-approval-controller.js";
 import { handleAgentRunRequest } from "./controllers/agent-run-controller.js";
@@ -68,7 +69,10 @@ import { TavilyWebResearchMapper } from "./mappers/tavily-web-research-mapper.js
 import { D1AgentWebSettingsMapper } from "./mappers/d1-agent-web-settings-mapper.js";
 import { AgentWebSettingsService } from "./services/agent-web-settings-service.js";
 import { handleAgentWebSettingsRequest } from "./controllers/agent-web-settings-controller.js";
+import { probeExternalServices } from "./services/external-service-diagnostics.js";
 import { AgentSelfLearningService } from "./services/agent-self-learning-service.js";
+import { AgentAudioService } from "./services/agent-audio-service.js";
+import { OpenAiAgentAudioMapper } from "./mappers/openai-agent-audio-mapper.js";
 
 const agentService = createBusinessService<AgentEnvironment>("agent", async (request, env, context) => {
 
@@ -81,6 +85,8 @@ const agentService = createBusinessService<AgentEnvironment>("agent", async (req
   const diagnostic = await handleAdminConversationRequest(request,
     new AdminConversationService(new D1AdminConversationMapper(env.DB)));
   if (diagnostic) return diagnostic;
+  const agentConfigResponse = handleAgentConfigRequest(request, env);
+  if (agentConfigResponse) return agentConfigResponse;
   const auth = new AgentAuthService(env.JWT_SECRET, new CoreAuthMapper(env));
   const resolveUser = () => auth.currentUserId(request);
   const presentations = env.PRESENTATION_TASKS && env.PPT_RENDERER_URL && env.PPT_RENDERER_TOKEN
@@ -120,6 +126,11 @@ const agentService = createBusinessService<AgentEnvironment>("agent", async (req
   const skillService = new AgentSkillService(skillRepository);
   const memoryService = new AgentMemoryService(new D1AgentMemoryMapper(env.DB));
   const selfLearning = new AgentSelfLearningService(modelGateway, billing, memoryService, skillService);
+  const audioService = new AgentAudioService(
+    attachmentService,
+    new OpenAiAgentAudioMapper(),
+    env.DOCUMENT_CONVERTER_URL && env.DOCUMENT_CONVERTER_TOKEN ? documentConverter : undefined,
+  );
   const runService = new AgentRunService(
     turnRepository,
     modelGateway,
@@ -143,6 +154,7 @@ const agentService = createBusinessService<AgentEnvironment>("agent", async (req
     presentations,
     env.PPT_RENDERER_URL && env.PPT_RENDERER_TOKEN ? new PresentationMaterialService(new HttpPresentationMaterialMapper(env.PPT_RENDERER_URL, env.PPT_RENDERER_TOKEN), contentMedia) : undefined,
     selfLearning,
+    audioService,
   );
   approvalService.setContinuationRunner((input) => runService.continueAfterApproval(input));
   const approvalResponse = await handleAgentApprovalRequest(request, approvalService, resolveUser);
@@ -168,6 +180,28 @@ const agentService = createBusinessService<AgentEnvironment>("agent", async (req
 export default {
   ...agentService,
   async fetch(request: Request, env: AgentEnvironment, context: WorkerExecutionContextLike): Promise<Response> {
+    const pathname = new URL(request.url).pathname;
+    if (request.method === "GET" && (pathname === "/internal/admin/external-diagnostics" || /^\/internal\/admin\/external-diagnostics\/(storage|ppt-renderer|document-converter)$/.test(pathname))) {
+      if (!await verifyServiceRequestToken(request.headers.get("x-dinqor-service-token"), "agent", env)) {
+        return apiError(401, "Service authentication required");
+      }
+      try {
+        const resolved = await resolveRuntimeSettings(env, "agent");
+        const singleMatch = pathname.match(/^\/internal\/admin\/external-diagnostics\/(storage|ppt-renderer|document-converter)$/);
+        if (singleMatch) {
+          const target = singleMatch[1] as "storage" | "ppt-renderer" | "document-converter";
+          const services = await probeExternalServices(resolved, undefined, target);
+          const result = services[target];
+          return Response.json(
+            { service: target, ...result },
+            { status: result?.status === "ready" ? 200 : 503 },
+          );
+        }
+        return Response.json({ services: await probeExternalServices(resolved) });
+      } catch {
+        return apiError(503, "External service diagnostics unavailable");
+      }
+    }
     const attachmentSmokeTest = await handleAgentAttachmentSmokeTestRequest(request, env);
     if (attachmentSmokeTest) return attachmentSmokeTest;
     const ossSmokeTest = await handleAgentOssSmokeTestRequest(request, env);

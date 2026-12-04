@@ -15,6 +15,10 @@ import { handleEmailReminderRequest } from "./controllers/email-reminder-control
 import { handleDomainRequest } from "./controllers/domain-controller.js";
 import { DomainService } from "./services/domain-service.js";
 import { D1DomainMapper } from "./mappers/d1-domain-mapper.js";
+import { D1DomainProviderMapper } from "./mappers/d1-domain-provider-mapper.js";
+import { AesDomainCredentialCipher } from "./mappers/domain-credential-cipher.js";
+import { DomainProviderService } from "./services/domain-provider-service.js";
+import { handleDomainProviderRequest } from "./controllers/domain-provider-controller.js";
 import { handleBlogMediaRequest } from "./controllers/blog-media-controller.js";
 import { handleBlogMcpRequest } from "./controllers/blog-mcp-controller.js";
 import type { ContentEnvironment } from "./interfaces/content-environment.js";
@@ -63,8 +67,11 @@ const contentService = createBusinessService<ContentEnvironment>("content-automa
   const adminReport = await handleAdminReportRequest(request,
     new AdminReportService(new D1AdminReportMapper(env.DB)));
   if (adminReport) return adminReport;
+  const providerRepository = new D1DomainProviderMapper(env.DB);
+  const providerResponse = await handleDomainProviderRequest(request,new DomainProviderService(providerRepository,new AesDomainCredentialCipher(env.MASTER_ENCRYPTION_KEY)));
+  if (providerResponse) return providerResponse;
   const domainResponse = await handleDomainRequest(request,
-    new DomainService(new D1DomainMapper(env.DB), new PlatformReminderMailMapper(env)));
+    new DomainService(new D1DomainMapper(env.DB), new PlatformReminderMailMapper(env),providerRepository));
   if (domainResponse) return domainResponse;
   const contentReader = new OssArticleContentMapper(env);
   const postCreationService = new BlogPostCreationService(
@@ -127,7 +134,7 @@ const contentService = createBusinessService<ContentEnvironment>("content-automa
     {
       senderEmail: env.MAIL_FROM,
       minimumLeadSeconds: Number(env.EMAIL_REMINDER_MINIMUM_LEAD_SECONDS) || 30,
-      displayZone: env.EMAIL_REMINDER_DISPLAY_ZONE ?? "Asia/Shanghai",
+      displayZone: env.EMAIL_REMINDER_DISPLAY_ZONE || "Asia/Shanghai",
     },
   );
   const reminderResponse = await handleEmailReminderRequest(request, reminderService);
@@ -193,14 +200,14 @@ export default {
       {
         senderEmail: env.MAIL_FROM,
         minimumLeadSeconds: Number(env.EMAIL_REMINDER_MINIMUM_LEAD_SECONDS) || 30,
-        displayZone: env.EMAIL_REMINDER_DISPLAY_ZONE ?? "Asia/Shanghai",
+        displayZone: env.EMAIL_REMINDER_DISPLAY_ZONE || "Asia/Shanghai",
       },
     );
     const work = Promise.all([
       new D1BlogPublicMapper(env.DB).cleanupExpiredViewDedup(new Date(controller.scheduledTime).toISOString()),
       planExecution.processDue(controller.scheduledTime),
       reminders.processDue(new Date(controller.scheduledTime)),
-      new DomainService(new D1DomainMapper(env.DB), new PlatformReminderMailMapper(env)).processDue(new Date(controller.scheduledTime)),
+      new DomainService(new D1DomainMapper(env.DB), new PlatformReminderMailMapper(env),new D1DomainProviderMapper(env.DB)).processDue(new Date(controller.scheduledTime)),
       notifications.cleanupExpiredStreams(controller.scheduledTime),
     ]);
     if (context) context.waitUntil(work);

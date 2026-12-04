@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import coreWorker from "../.test-build/index.js";
+import rawCoreWorker from "../.test-build/index.js";
+import { workerWithAdminSettings } from "../../../scripts/admin-settings-fixture.mjs";
+const coreWorker = workerWithAdminSettings(rawCoreWorker, "core");
 import { signJwtToken } from "../.test-build/auth.js";
 import { decryptSecret } from "../.test-build/admin.js";
 
@@ -25,7 +27,8 @@ function createDb(role = "ADMIN") {
           if (sql.includes("FROM sys_user WHERE id = ? AND NOT EXISTS")) {
             return values[0] === 42 ? {
               id: 42, username: "admin", nickname: "Admin", email: "admin@example.com", avatar: null,
-              openid: null, role, tier: "FREE", tierExpiresAt: null, status: 1,
+              openid: null, phoneHash: "admin-test-phone-hash", phoneMasked: "138****0042",
+              role, tier: "FREE", tierExpiresAt: null, status: 1,
               createdAt: "2026-10-10T00:00:00.000Z", authVersion: 0,
             } : null;
           }

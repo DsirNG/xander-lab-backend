@@ -1,6 +1,8 @@
 import { apiError, jsonResponse } from "@dinqor/worker-runtime";
 import type { IdentityUser } from "../interfaces/identity-repository.js";
 import type { IdentityAccountService } from "../services/identity-account-service.js";
+import { hasVerifiedPhoneAccess } from "../services/identity-auth-service.js";
+import type { PhoneBindingService } from "../services/phone-binding-service.js";
 import type { VerificationCodeService } from "../services/verification-code-service.js";
 import type { WechatAccountBindingResult, WechatAccountBindingService } from "../services/wechat-account-binding-service.js";
 import type { WechatLoginService } from "../services/wechat-login-service.js";
@@ -23,6 +25,7 @@ export interface WechatAuthEnvironment {
 export interface WechatAuthControllerDependencies {
   environment: WechatAuthEnvironment;
   accounts: IdentityAccountService;
+  phoneBinding: PhoneBindingService;
   wechatLogin: WechatLoginService;
   accountBinding: WechatAccountBindingService;
   verificationCodes: VerificationCodeService;
@@ -48,11 +51,6 @@ function normalizedEmail(value: unknown): string | null {
 
 function requestIp(request: Request): string {
   return request.headers.get("x-dinqor-client-ip")?.trim().slice(0, 128) || "unknown";
-}
-
-function passwordPepper(env: WechatAuthEnvironment): string | null {
-  const value = env.AUTH_PASSWORD_PEPPER;
-  return typeof value === "string" && new TextEncoder().encode(value).byteLength >= 32 ? value : null;
 }
 
 function exchangeError(kind: string): Response {
@@ -109,77 +107,45 @@ async function wechatLogin(
   const user = await dependencies.accounts.findByOpenId(exchanged.openid);
   if (user) {
     if (user.status !== 1) return businessError(1001, "账号已被禁用，请联系管理员");
+    if (!hasVerifiedPhoneAccess(user)) {
+      const pendingToken = await dependencies.phoneBinding.createPendingBind({
+        kind: "existing_user",
+        userId: user.id,
+        source: "wechat",
+      });
+      return success({
+        accessToken: null,
+        refreshToken: null,
+        tokenType: "Bearer",
+        expiresIn: 0,
+        userInfo: null,
+        needsEmailBinding: false,
+        pendingBind: true,
+        pendingPhoneBind: true,
+        pendingBindToken: pendingToken,
+        bindSource: "wechat",
+      });
+    }
     await dependencies.grantRegistrationPoints(user.id);
     return dependencies.createTokenResponse(user);
   }
 
-  const pendingToken = await dependencies.wechatLogin.createPendingBinding(exchanged.openid);
+  const pendingToken = await dependencies.phoneBinding.createPendingBind({
+    kind: "new_wechat",
+    openid: exchanged.openid,
+  });
   return success({
     accessToken: null,
     refreshToken: null,
     tokenType: "Bearer",
     expiresIn: 0,
     userInfo: null,
-    needsEmailBinding: true,
+    needsEmailBinding: false,
     pendingBind: true,
+    pendingPhoneBind: true,
     pendingBindToken: pendingToken,
+    bindSource: "wechat",
   });
-}
-
-async function bindWechat(
-  request: Request,
-  dependencies: WechatAuthControllerDependencies,
-): Promise<Response> {
-  const limited = await dependencies.enforceLimits(request, [
-    { namespace: "wechat-bind-ip", identifier: requestIp(request), limit: 20 },
-  ]);
-  if (limited) return limited;
-  const body = await readJsonObject(request, MAX_BODY_BYTES);
-  if (body instanceof Response) return body;
-  if (typeof body.pendingBindToken !== "string" || typeof body.code !== "string") {
-    return apiError(400, "绑定凭证或验证码格式不正确");
-  }
-  const email = normalizedEmail(body.email);
-  if (!email) return apiError(400, "邮箱格式不正确");
-  const openid = await dependencies.wechatLogin.resolvePendingBinding(body.pendingBindToken);
-  if (!openid) return apiError(400, "绑定凭证无效或已过期，请重新登录");
-  if (!await dependencies.verificationCodes.verify(email, body.code.trim())) {
-    return apiError(400, "验证码错误或已过期");
-  }
-
-  const result = await dependencies.accountBinding.bindPendingWechat(
-    openid,
-    email,
-    passwordPepper(dependencies.environment),
-  );
-  if (result.kind !== "ready") return bindingError(result);
-  await dependencies.wechatLogin.deletePendingBinding(body.pendingBindToken);
-  await dependencies.grantRegistrationPoints(result.user.id);
-  return dependencies.createTokenResponse(result.user);
-}
-
-async function skipWechatBinding(
-  request: Request,
-  dependencies: WechatAuthControllerDependencies,
-): Promise<Response> {
-  const limited = await dependencies.enforceLimits(request, [
-    { namespace: "wechat-bind-ip", identifier: requestIp(request), limit: 20 },
-  ]);
-  if (limited) return limited;
-  const body = await readJsonObject(request, MAX_BODY_BYTES);
-  if (body instanceof Response) return body;
-  if (typeof body.pendingBindToken !== "string") return apiError(400, "绑定凭证无效或已过期，请重新登录");
-  const openid = await dependencies.wechatLogin.resolvePendingBinding(body.pendingBindToken);
-  if (!openid) return apiError(400, "绑定凭证无效或已过期，请重新登录");
-
-  const result = await dependencies.accountBinding.skipPendingWechat(
-    openid,
-    passwordPepper(dependencies.environment),
-  );
-  if (result.kind !== "ready") return bindingError(result);
-  await dependencies.wechatLogin.deletePendingBinding(body.pendingBindToken);
-  await dependencies.grantRegistrationPoints(result.user.id);
-  return dependencies.createTokenResponse(result.user);
 }
 
 async function bindExistingWechatEmail(
@@ -188,7 +154,6 @@ async function bindExistingWechatEmail(
 ): Promise<Response> {
   const user = await dependencies.resolveUser(request);
   if (user instanceof Response) return user;
-  if (!user.openid) return apiError(400, "当前账号不是可绑定邮箱的微信账号");
   if (user.email) return apiError(400, "当前账号已绑定邮箱");
   const limited = await dependencies.enforceLimits(request, [
     { namespace: "wechat-bind-ip", identifier: requestIp(request), limit: 20 },
@@ -217,9 +182,9 @@ export async function handleWechatAuthRequest(
     case "/api/auth/wechat-login":
       return wechatLogin(request, dependencies);
     case "/api/auth/wechat-bind":
-      return bindWechat(request, dependencies);
+      return apiError(410, "请先通过手机号验证完成账号绑定");
     case "/api/auth/wechat-skip":
-      return skipWechatBinding(request, dependencies);
+      return apiError(410, "微信登录需绑定已验证手机号，暂不支持跳过绑定");
     case "/api/auth/wechat-bind-existing":
       return bindExistingWechatEmail(request, dependencies);
     default:

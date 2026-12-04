@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import worker from "../.test-build/index.js";
+import rawWorker from "../.test-build/index.js";
+import { workerWithAdminSettings } from "../../../scripts/admin-settings-fixture.mjs";
+const worker = workerWithAdminSettings(rawWorker, "bloghtml-preview");
 import { buildPreviewPage } from "../.test-build/page.js";
 import { OssPreviewStorageMapper } from "../.test-build/mappers/oss-preview-storage-mapper.js";
 
@@ -160,12 +162,12 @@ test("creation requires the Gateway service token while sandbox reads stay publi
 
 test("creation validates code size and applies the fixed-window limit by client IP", async () => {
   const env = makeEnvironment({
-    BLOG_HTML_PREVIEW_MAX_CODE_BYTES: "4",
+    BLOG_HTML_PREVIEW_MAX_CODE_BYTES: "1024",
     BLOG_HTML_PREVIEW_RATE_LIMIT_MAX_REQUESTS: "2",
   });
 
   const tooLarge = await worker.fetch(
-    postRequest({ code: "12345" }, "a".repeat(64), "203.0.113.6"),
+    postRequest({ code: "x".repeat(1025) }, "a".repeat(64), "203.0.113.6"),
     env,
   );
   assert.equal(tooLarge.status, 413);

@@ -162,7 +162,7 @@ test("Gateway orchestrates shared config fan-out, live service topology, traffic
     const userAuth = { authorization: `Bearer ${signJwt({ sub: 2, role: "USER" })}` };
 
     const saveSharedRes = await gatewayWorker.fetch(
-      new Request("https://gateway.example/api/admin/runtime-settings/shared", {
+      new Request("https://gateway.example/api/admin/settings/shared/storage", {
         method: "PUT",
         headers: { ...adminAuth, "content-type": "application/json" },
         body: JSON.stringify({
@@ -189,7 +189,7 @@ test("Gateway orchestrates shared config fan-out, live service topology, traffic
     assert.equal(resolvedPreview.ALIYUN_OSS_ACCESS_KEY_SECRET, "super-secret-oss-key-9999");
 
     const previewSettingsRes = await gatewayWorker.fetch(
-      new Request("https://gateway.example/api/admin/runtime-settings/bloghtml-preview", {
+      new Request("https://gateway.example/api/admin/settings/bloghtml-preview/storage", {
         headers: adminAuth,
       }),
       gatewayEnv,
@@ -261,6 +261,32 @@ test("Gateway orchestrates shared config fan-out, live service topology, traffic
     const traffic = (await trafficRes.json()).data;
     assert.ok(traffic.summary.totalRequests >= 2);
     assert.ok(traffic.recentErrors.some((e) => e.service === "content-automation" && e.reason === "maintenance"));
+
+    const bootRes = await gatewayWorker.fetch(
+      new Request("https://gateway.example/api/admin/services/bootstrap-config", {
+        method: "POST",
+        headers: adminAuth,
+      }),
+      gatewayEnv,
+      waitCtx,
+    );
+    assert.equal(bootRes.status, 200);
+    const bootData = (await bootRes.json()).data;
+    assert.ok(bootData.gateway.revision >= 1);
+    assert.ok(bootData.shared.revision >= 1);
+    assert.equal(bootData.services.core.status, "ok");
+    assert.equal(bootData.services["bloghtml-preview"].status, "ok");
+
+    const gatewayAllRes = await gatewayWorker.fetch(
+      new Request("https://gateway.example/api/admin/settings/gateway/all", { headers: adminAuth }),
+      gatewayEnv,
+      waitCtx,
+    );
+    assert.equal(gatewayAllRes.status, 200, await gatewayAllRes.clone().text());
+    const gatewayAll = (await gatewayAllRes.json()).data;
+    const corsField = gatewayAll.fields.find((f) => f.key === "CORS_ALLOWED_ORIGINS");
+    assert.ok(corsField?.value.includes("https://dinqor.cn"));
+    assert.ok(corsField?.value.includes("https://xiaodongding.dpdns.org"));
   } finally {
     coreDb.close();
     previewDb.close();

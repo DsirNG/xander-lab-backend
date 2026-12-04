@@ -69,12 +69,32 @@ export const ROUTES =
   },
   {
     "method": "POST",
+    "path": "/api/admin/cloud-credentials/import-spaces",
+    "service": "agent"
+  },
+  {
+    "method": "POST",
     "path": "/api/mcp/oauth/authorize/requests/{requestId}/approve",
     "service": "platform-integration"
   },
   {
     "method": "POST",
     "path": "/api/publishing/juejin/authorization/start",
+    "service": "platform-integration"
+  },
+  {
+    "method": "POST",
+    "path": "/api/admin/cloud-credentials/import-phone",
+    "service": "core"
+  },
+  {
+    "method": "GET",
+    "path": "/api/admin/settings/platform-integration/{section}",
+    "service": "platform-integration"
+  },
+  {
+    "method": "PUT",
+    "path": "/api/admin/settings/platform-integration/{section}",
     "service": "platform-integration"
   },
   {
@@ -133,6 +153,16 @@ export const ROUTES =
     "service": "core"
   },
   {
+    "method": "GET",
+    "path": "/api/admin/settings/content-automation/{section}",
+    "service": "content-automation"
+  },
+  {
+    "method": "PUT",
+    "path": "/api/admin/settings/content-automation/{section}",
+    "service": "content-automation"
+  },
+  {
     "method": "POST",
     "path": "/api/mcp/oauth/authorize/requests/{requestId}/deny",
     "service": "platform-integration"
@@ -183,9 +213,24 @@ export const ROUTES =
     "service": "agent"
   },
   {
+    "method": "POST",
+    "path": "/api/admin/domain-providers/{id}/password",
+    "service": "content-automation"
+  },
+  {
     "method": "GET",
     "path": "/api/admin/services/registry/{id}/history",
     "service": "core"
+  },
+  {
+    "method": "GET",
+    "path": "/api/admin/settings/bloghtml-preview/{section}",
+    "service": "bloghtml-preview"
+  },
+  {
+    "method": "PUT",
+    "path": "/api/admin/settings/bloghtml-preview/{section}",
+    "service": "bloghtml-preview"
   },
   {
     "method": "POST",
@@ -206,6 +251,11 @@ export const ROUTES =
     "method": "POST",
     "path": "/api/admin/document-service/test-pdf",
     "service": "agent"
+  },
+  {
+    "method": "POST",
+    "path": "/api/admin/services/bootstrap-config",
+    "service": "core"
   },
   {
     "method": "POST",
@@ -294,6 +344,11 @@ export const ROUTES =
   },
   {
     "method": "POST",
+    "path": "/api/authenticator/accounts/{id}/export",
+    "service": "core"
+  },
+  {
+    "method": "POST",
     "path": "/api/publishing/juejin/catalog/sync",
     "service": "platform-integration"
   },
@@ -336,6 +391,11 @@ export const ROUTES =
     "method": "POST",
     "path": "/api/agent/conversations/{id}/messages",
     "service": "agent"
+  },
+  {
+    "method": "POST",
+    "path": "/api/authenticator/accounts/import",
+    "service": "core"
   },
   {
     "method": "GET",
@@ -563,6 +623,16 @@ export const ROUTES =
     "service": "platform-integration"
   },
   {
+    "method": "PUT",
+    "path": "/api/admin/cloud-credentials/{id}",
+    "service": "agent"
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/admin/cloud-credentials/{id}",
+    "service": "agent"
+  },
+  {
     "method": "POST",
     "path": "/api/admin/mcp-servers/{id}/probe",
     "service": "agent"
@@ -614,6 +684,21 @@ export const ROUTES =
   },
   {
     "method": "GET",
+    "path": "/api/admin/cloud-credentials",
+    "service": "agent"
+  },
+  {
+    "method": "PUT",
+    "path": "/api/admin/domain-providers/{id}",
+    "service": "content-automation"
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/admin/domain-providers/{id}",
+    "service": "content-automation"
+  },
+  {
+    "method": "GET",
     "path": "/api/admin/operations/ledger",
     "service": "core"
   },
@@ -633,6 +718,26 @@ export const ROUTES =
     "service": "core"
   },
   {
+    "method": "GET",
+    "path": "/api/admin/settings/gateway/{section}",
+    "service": "core"
+  },
+  {
+    "method": "PUT",
+    "path": "/api/admin/settings/gateway/{section}",
+    "service": "core"
+  },
+  {
+    "method": "GET",
+    "path": "/api/admin/settings/payment/{section}",
+    "service": "payment"
+  },
+  {
+    "method": "PUT",
+    "path": "/api/admin/settings/payment/{section}",
+    "service": "payment"
+  },
+  {
     "method": "DELETE",
     "path": "/api/admin/wechat-credential",
     "service": "core"
@@ -645,6 +750,21 @@ export const ROUTES =
   {
     "method": "PUT",
     "path": "/api/admin/wechat-credential",
+    "service": "core"
+  },
+  {
+    "method": "POST",
+    "path": "/api/auth/phone/confirm-link",
+    "service": "core"
+  },
+  {
+    "method": "PUT",
+    "path": "/api/authenticator/accounts/{id}",
+    "service": "core"
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/authenticator/accounts/{id}",
     "service": "core"
   },
   {
@@ -683,6 +803,16 @@ export const ROUTES =
     "service": "core"
   },
   {
+    "method": "GET",
+    "path": "/api/admin/domain-providers",
+    "service": "content-automation"
+  },
+  {
+    "method": "POST",
+    "path": "/api/admin/domain-providers",
+    "service": "content-automation"
+  },
+  {
     "method": "DELETE",
     "path": "/api/admin/model-providers/{id}",
     "service": "core"
@@ -700,6 +830,26 @@ export const ROUTES =
   {
     "method": "GET",
     "path": "/api/admin/services/traffic",
+    "service": "core"
+  },
+  {
+    "method": "GET",
+    "path": "/api/admin/settings/shared/{section}",
+    "service": "core"
+  },
+  {
+    "method": "PUT",
+    "path": "/api/admin/settings/shared/{section}",
+    "service": "core"
+  },
+  {
+    "method": "GET",
+    "path": "/api/authenticator/accounts",
+    "service": "core"
+  },
+  {
+    "method": "POST",
+    "path": "/api/authenticator/accounts",
     "service": "core"
   },
   {
@@ -736,6 +886,16 @@ export const ROUTES =
     "method": "POST",
     "path": "/api/admin/model-providers",
     "service": "core"
+  },
+  {
+    "method": "GET",
+    "path": "/api/admin/settings/agent/{section}",
+    "service": "agent"
+  },
+  {
+    "method": "PUT",
+    "path": "/api/admin/settings/agent/{section}",
+    "service": "agent"
   },
   {
     "method": "PUT",
@@ -780,6 +940,16 @@ export const ROUTES =
   {
     "method": "POST",
     "path": "/api/recitations/materials",
+    "service": "core"
+  },
+  {
+    "method": "GET",
+    "path": "/api/admin/settings/core/{section}",
+    "service": "core"
+  },
+  {
+    "method": "PUT",
+    "path": "/api/admin/settings/core/{section}",
     "service": "core"
   },
   {
@@ -974,6 +1144,16 @@ export const ROUTES =
   },
   {
     "method": "GET",
+    "path": "/api/admin/system-logs",
+    "service": "core"
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/admin/system-logs",
+    "service": "core"
+  },
+  {
+    "method": "GET",
     "path": "/api/agent/mcp-servers",
     "service": "agent"
   },
@@ -1144,7 +1324,17 @@ export const ROUTES =
   },
   {
     "method": "POST",
+    "path": "/api/auth/phone/bind",
+    "service": "core"
+  },
+  {
+    "method": "POST",
     "path": "/api/auth/qr/confirm",
+    "service": "core"
+  },
+  {
+    "method": "GET",
+    "path": "/api/auth/sms/config",
     "service": "core"
   },
   {
@@ -1173,6 +1363,16 @@ export const ROUTES =
     "service": "platform-integration"
   },
   {
+    "method": "PUT",
+    "path": "/api/admin/domains/{id}",
+    "service": "content-automation"
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/admin/domains/{id}",
+    "service": "content-automation"
+  },
+  {
     "method": "GET",
     "path": "/api/agent/memories",
     "service": "agent"
@@ -1196,6 +1396,21 @@ export const ROUTES =
     "method": "GET",
     "path": "/api/auth/qr/status",
     "service": "core"
+  },
+  {
+    "method": "POST",
+    "path": "/api/auth/sms/login",
+    "service": "core"
+  },
+  {
+    "method": "GET",
+    "path": "/api/admin/domains",
+    "service": "content-automation"
+  },
+  {
+    "method": "POST",
+    "path": "/api/admin/domains",
+    "service": "content-automation"
   },
   {
     "method": "DELETE",
@@ -1223,6 +1438,11 @@ export const ROUTES =
     "service": "core"
   },
   {
+    "method": "POST",
+    "path": "/api/auth/sms/send",
+    "service": "core"
+  },
+  {
     "method": "GET",
     "path": "/api/auth/validate",
     "service": "core"
@@ -1241,6 +1461,11 @@ export const ROUTES =
     "method": "GET",
     "path": "/api/points/prices",
     "service": "core"
+  },
+  {
+    "method": "GET",
+    "path": "/api/agent/config",
+    "service": "agent"
   },
   {
     "method": "GET",

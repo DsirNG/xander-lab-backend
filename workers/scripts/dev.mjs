@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { createHmac, randomBytes } from "node:crypto";
 import { spawn } from "node:child_process";
 import { access, readFile, readdir, unlink, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
@@ -121,6 +121,7 @@ const coreSecretEnvironmentKeys = [
   "MODEL_PROVIDER_ENCRYPTION_KEY",
   "WECHAT_CREDENTIAL_ENCRYPTION_KEY",
   "AUTH_REFRESH_ENCRYPTION_KEY",
+  "AUTHENTICATOR_ENCRYPTION_KEY",
 ];
 const tokens = Object.fromEntries(services.slice(1).map((service) => [
   service.name,
@@ -631,6 +632,23 @@ try {
       }
     });
     await waitForWorker(service);
+  }
+
+  try {
+    const nowSeconds = Math.floor(Date.now() / 1000);
+    const payload = `v1.${nowSeconds}.gateway`;
+    const sig = createHmac("sha256", localClusterSecret).update(payload).digest("base64url");
+    await fetch("http://127.0.0.1:8787/internal/admin/bootstrap-config", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-dinqor-service-token": `${payload}.${sig}`,
+      },
+      body: "{}",
+      signal: AbortSignal.timeout(10_000),
+    });
+  } catch (error) {
+    console.warn("Local managed config bootstrap skipped:", error instanceof Error ? error.message : error);
   }
 } catch (error) {
   console.error(error instanceof Error ? error.message : error);

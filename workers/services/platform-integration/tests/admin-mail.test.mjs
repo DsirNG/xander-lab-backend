@@ -16,7 +16,7 @@ test("managed mail persists encrypted keys, retains on blank edits, and disables
         MAIL_FROM: "test@example.com",
         MAIL_CREDENTIAL_ENCRYPTION_KEY: key,
       });
-    assert.equal((await service.view()).source, "environment");
+    assert.equal((await service.view()).source, "admin");
     await service.save(
       {
         enabled: true,

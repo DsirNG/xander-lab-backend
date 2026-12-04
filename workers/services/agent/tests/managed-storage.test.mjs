@@ -101,3 +101,16 @@ test('signed URL failure never deletes an already persisted attachment', async (
   await assert.rejects(attachments.upload(42, { name: 'file.pdf', type: 'application/pdf', size: 1, bytes: new Uint8Array([1]) }));
   assert.equal(deleted, 0);
 });
+
+ test('cloud credential admin proxy never allowlists secret resolution and propagates verified administrator',async()=>{
+ const previous=globalThis.fetch;let seen;
+ globalThis.fetch=async(url,init)=>{seen={url:String(url),init};return response({records:[],phoneBinding:{credential_id:'',revision:0}});};
+ const admin={async currentAdminUserId(){return 7;}};
+ try {
+   const list=await handleAdminStorageRequest(new Request('https://agent.test/api/admin/cloud-credentials',{headers:{'x-admin-user-id':'999'}}),env,admin);
+   assert.equal(list.status,200);assert.equal(seen.url,'https://storage.test/v1/admin/cloud-credentials');assert.equal(seen.init.headers['x-admin-user-id'],'7');
+   assert.equal((await handleAdminStorageRequest(new Request('https://agent.test/api/admin/cloud-credentials/phone-login'),env,admin)).status,404);
+   const save=await handleAdminStorageRequest(new Request('https://agent.test/api/admin/cloud-credentials/phone-binding',{method:'PUT',body:JSON.stringify({credential_id:'ram',revision:0})}),env,admin);
+   assert.equal(save.status,200);assert.equal(seen.url,'https://storage.test/v1/admin/cloud-credentials/phone-binding');
+ }finally{globalThis.fetch=previous;}
+ });

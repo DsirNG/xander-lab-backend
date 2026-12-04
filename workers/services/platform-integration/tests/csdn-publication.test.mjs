@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import integrationWorker from "../.test-build/index.js";
+import rawWorker from "../.test-build/index.js";
+import { workerWithAdminSettings } from "../../../scripts/admin-settings-fixture.mjs";
+const integrationWorker = workerWithAdminSettings(rawWorker, "platform-integration");
 import { handleCsdnPublicationRequest } from "../.test-build/controllers/csdn-publication-controller.js";
 import { CsdnProviderError } from "../.test-build/interfaces/csdn-publication-port.js";
 import { CsdnPublicationMapper } from "../.test-build/mappers/csdn-publication-mapper.js";

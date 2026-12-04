@@ -140,7 +140,7 @@ async function modelProviders(
   const auth = await requireAdmin(request, env.resolveUser!);
   if (auth) return auth;
   if (!modelGatewayEnabled(env)) {
-    return apiError(503, "模型供应商管理尚未启用，请配置 ADMIN_MODEL_GATEWAY_ENABLED=true 并应用数据库迁移");
+    return apiError(503, "模型供应商管理未启用，请在管理端“模型接入与默认回退”中开启模型网关");
   }
 
   if (collection && request.method === "GET") {
@@ -273,7 +273,7 @@ async function featureConfigs(
   const auth = await requireAdmin(request, env.resolveUser!);
   if (auth) return auth;
   if (!modelGatewayEnabled(env)) {
-    return apiError(503, "模型供应商管理尚未启用，请配置 ADMIN_MODEL_GATEWAY_ENABLED=true 并应用数据库迁移");
+    return apiError(503, "模型供应商管理未启用，请在管理端“模型接入与默认回退”中开启模型网关");
   }
   if (collection) {
     return success((await service.list()).map(featureView));

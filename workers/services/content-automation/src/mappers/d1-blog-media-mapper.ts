@@ -9,14 +9,24 @@ const COLUMNS = `id, user_id AS userId, url, original_name AS originalName,
 export class D1BlogMediaMapper implements BlogMediaRepository {
   constructor(private readonly db: D1Binding) {}
 
-  async listImages(userId: number, contentType: string | null, keyword: string | null, limit: number): Promise<BlogMediaAsset[]> {
+  async countImages(userId: number, contentType: string | null, keyword: string | null): Promise<number> {
     const filters = ["user_id = ?"];
     const values: (number | string | null)[] = [userId];
     if (contentType) { filters.push("content_type = ?"); values.push(contentType); }
     if (keyword) { filters.push("original_name LIKE ?"); values.push(`%${keyword}%`); }
-    values.push(limit);
+    const row = await this.db.prepare(`SELECT COUNT(*) AS count FROM blog_media_asset
+      WHERE ${filters.join(" AND ")}`).bind(...values).first<{ count: number }>();
+    return row?.count ?? 0;
+  }
+
+  async listImages(userId: number, contentType: string | null, keyword: string | null, limit: number, offset = 0): Promise<BlogMediaAsset[]> {
+    const filters = ["user_id = ?"];
+    const values: (number | string | null)[] = [userId];
+    if (contentType) { filters.push("content_type = ?"); values.push(contentType); }
+    if (keyword) { filters.push("original_name LIKE ?"); values.push(`%${keyword}%`); }
+    values.push(limit, offset);
     const result = await this.db.prepare(`SELECT ${COLUMNS} FROM blog_media_asset
-      WHERE ${filters.join(" AND ")} ORDER BY created_at DESC, id DESC LIMIT ?`)
+      WHERE ${filters.join(" AND ")} ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?`)
       .bind(...values).all<BlogMediaAsset>();
     return result.results;
   }

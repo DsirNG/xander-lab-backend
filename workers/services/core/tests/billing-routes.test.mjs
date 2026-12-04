@@ -16,6 +16,8 @@ function createDb(role = "USER") {
     email: "billing@example.com",
     avatar: null,
     openid: null,
+    phoneHash: "billing-user-phone-hash",
+    phoneMasked: "138****0000",
     role,
     tier: "FREE",
     tierExpiresAt: null,
@@ -183,7 +185,7 @@ test("global billing defaults are readable by admins only with real HTTP authori
   );
   assert.equal(response.status, 200);
   const data = (await response.json()).data;
-  assert.equal(data.source, "environment");
+  assert.equal(data.source, "effective");
   assert.equal(data.grantRegister, 2000000);
   assert.equal(data.preCheckMinBalance, 1000);
   assert.equal(data.flat["email-reminder"], 5000);

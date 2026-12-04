@@ -75,6 +75,7 @@ export async function refreshAccessToken(
     userInfo: userInfo(result.user),
     needsEmailBinding: !result.user.email,
     pendingBind: false,
+    pendingPhoneBind: false,
     pendingBindToken: null,
   });
 }

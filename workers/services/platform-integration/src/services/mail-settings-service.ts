@@ -100,7 +100,7 @@ export class MailSettingsService {
       apiKeyConfigured: row ? !!row.encryptedApiKey : !!this.env.RESEND_API_KEY,
       apiKeyHint: maskSecret(rawKey),
       encryptionReady: !!this.keyBytes(),
-      source: row ? "admin" : "environment",
+      source: row || rawKey ? "admin" : "unconfigured",
       updatedAt: row?.updatedAt ?? null,
       updatedBy: row?.updatedBy ?? null,
       supplierBalance: null,

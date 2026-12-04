@@ -4,7 +4,9 @@ import { OssBlogMediaMapper } from "../.test-build/mappers/oss-blog-media-mapper
 afterEach(() => mock.restoreAll());
 import { handleBlogMediaRequest } from "../.test-build/controllers/blog-media-controller.js";
 import { BlogMediaService } from "../.test-build/services/blog-media-service.js";
-import worker from "../.test-build/index.js";
+import rawWorker from "../.test-build/index.js";
+import { workerWithAdminSettings } from "../../../scripts/admin-settings-fixture.mjs";
+const worker = workerWithAdminSettings(rawWorker, "content-automation");
 
 const tinyPng = Uint8Array.from(Buffer.from(
   "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000b4944415408d763f8cfc000000301010018dd8db10000000049454e44ae426082",
@@ -16,10 +18,14 @@ function setup() {
   const objects = new Map();
   let nextId = 1;
   const repository = {
-    async listImages(userId, contentType, keyword, limit) {
+    async countImages(userId, contentType, keyword) {
+      return rows.filter((row) => row.userId === userId && (!contentType || row.contentType === contentType)
+        && (!keyword || row.originalName.toLowerCase().includes(keyword.toLowerCase()))).length;
+    },
+    async listImages(userId, contentType, keyword, limit, offset = 0) {
       return rows.filter((row) => row.userId === userId && (!contentType || row.contentType === contentType)
         && (!keyword || row.originalName.toLowerCase().includes(keyword.toLowerCase())))
-        .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id - a.id).slice(0, limit);
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id - a.id).slice(offset, offset + limit);
     },
     async countAgentImages(userId) { return rows.filter((row) => row.userId === userId && row.sourceType === "agent_generated").length; },
     async listAgentImages(userId, limit, offset) {
@@ -173,6 +179,7 @@ test("public media URLs work without the internal service token while other Cont
     const environment = {
       DB: { prepare() { return statement; }, async batch() { return []; } },
       ALIYUN_OSS_ENDPOINT: "oss-cn-beijing.aliyuncs.com",
+      ALIYUN_OSS_REGION: "cn-beijing", CONTENT_MEDIA_OSS_OBJECT_PREFIX: "photos/blog",
       ALIYUN_OSS_BUCKET: "dinqor",
       ALIYUN_OSS_ACCESS_KEY_ID: "test-access-key",
       ALIYUN_OSS_ACCESS_KEY_SECRET: "test-access-secret",
@@ -335,4 +342,76 @@ test("legacy public image links redirect to OSS without reading bytes and reject
   assert.equal(response.headers.get("cache-control"), "no-store");
   const missing = await handleBlogMediaRequest(new Request("https://api.example/api/public/blog/media/42/2026/11/00000000-0000-0000-0000-000000000000.png"), service);
   assert.equal(missing.status, 404);
+});
+
+test("media images endpoint supports pagination and validates page parameters", async () => {
+  const { service } = setup();
+  for (let i = 1; i <= 5; i++) {
+    await service.uploadImage({ userId: 42, bytes: tinyPng, originalName: `photo-${i}.png`, contentType: "image/png" });
+  }
+  const page1Response = await handleBlogMediaRequest(
+    new Request("https://api.dinqor.cn/api/blog/media/images?page=1&size=2", { headers: { "x-user-id": "42" } }),
+    service,
+    "https://api.dinqor.cn/api/public/blog/media",
+  );
+  assert.equal(page1Response.status, 200);
+  const page1 = (await page1Response.json()).data;
+  assert.equal(page1.total, 5);
+  assert.equal(page1.current, 1);
+  assert.equal(page1.pages, 3);
+  assert.equal(page1.size, 2);
+  assert.equal(page1.hasMore, true);
+  assert.deepEqual(page1.records.map((item) => item.originalName), ["photo-5.png", "photo-4.png"]);
+
+  const page3Response = await handleBlogMediaRequest(
+    new Request("https://api.dinqor.cn/api/blog/media/images?page=3&size=2", { headers: { "x-user-id": "42" } }),
+    service,
+    "https://api.dinqor.cn/api/public/blog/media",
+  );
+  const page3 = (await page3Response.json()).data;
+  assert.equal(page3.hasMore, false);
+  assert.deepEqual(page3.records.map((item) => item.originalName), ["photo-1.png"]);
+
+  const badPage = await handleBlogMediaRequest(
+    new Request("https://api.dinqor.cn/api/blog/media/images?page=abc&size=24", { headers: { "x-user-id": "42" } }),
+    service,
+  );
+  assert.equal(badPage.status, 400);
+});
+
+test("media list bounds concurrent signing requests and falls back to proxy URL on per-item failure", async () => {
+  const { service, storage } = setup();
+  const uploaded = [];
+  for (let i = 1; i <= 8; i++) {
+    uploaded.push(await service.uploadImage({ userId: 42, bytes: tinyPng, originalName: `img-${i}.png`, contentType: "image/png" }));
+  }
+  const brokenKey = uploaded[2].storedName;
+  let inFlight = 0;
+  let maxInFlight = 0;
+  storage.signedUrl = async (key) => {
+    inFlight++;
+    maxInFlight = Math.max(maxInFlight, inFlight);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    inFlight--;
+    if (key === brokenKey) {
+      const error = new Error("Storage center request failed");
+      error.status = 404;
+      throw error;
+    }
+    return `https://images.oss-cn-beijing.aliyuncs.com/photos/blog/${key}?signature=ok`;
+  };
+
+  const response = await handleBlogMediaRequest(
+    new Request("https://api.dinqor.cn/api/blog/media/images?page=1&size=8", { headers: { "x-user-id": "42" } }),
+    service,
+    "https://api.dinqor.cn/api/public/blog/media",
+  );
+  assert.equal(response.status, 200);
+  assert.ok(maxInFlight <= 3, `expected max concurrency <= 3, got ${maxInFlight}`);
+  const { records } = (await response.json()).data;
+  assert.equal(records.length, 8);
+  const broken = records.find((item) => item.storedName === brokenKey);
+  assert.equal(broken.url, `https://api.dinqor.cn/api/public/blog/media/${brokenKey}`);
+  const healthy = records.find((item) => item.storedName !== brokenKey);
+  assert.match(healthy.url, /signature=ok$/);
 });

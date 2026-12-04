@@ -13,6 +13,10 @@ export class HttpManagedStorageMapper implements AgentAttachmentStorage {
     if (env.STORAGE_SERVICE_ENABLED === "true") this.generateDocument = this.generate.bind(this);
   }
 
+  get usesConfiguredFileRules(): boolean {
+    return this.env.STORAGE_SERVICE_ENABLED === "true";
+  }
+
   private identity(key: string) {
     const match = /^storage:([1-9][0-9]*):([a-f0-9-]{36})$/.exec(key);
     if (!match) throw new AgentAttachmentError("存储文件标识无效", 400);

@@ -87,6 +87,8 @@ const user = {
   nickname: "Reader",
   email: "reader@example.com",
   avatar: null,
+  phoneHash: "reader-phone-hash",
+  phoneMasked: "138****0027",
   role: "USER",
   tier: "FREE",
   tierExpiresAt: null,
@@ -189,6 +191,8 @@ test("Core /api/auth/me and /api/auth/profile read and update only the token own
     tier: "FREE",
     tierExpiresAt: null,
     email: "reader@example.com",
+    phoneBound: true,
+    phoneMasked: "138****0027",
     createdAt: "2026-10-10T10:00:00",
   });
 
@@ -249,6 +253,18 @@ test("Core /api/auth/validate returns false for absent, invalid, refresh, or dis
     DB: createDb({ ...user, status: 0 }),
   });
   assert.equal((await disabled.json()).data, false);
+  const unbound = await coreWorker.fetch(requestFor(accessToken), {
+    ...env,
+    DB: createDb({ ...user, phoneHash: null, phoneMasked: null }),
+  });
+  assert.equal((await unbound.json()).data, false);
+  const unboundMe = await coreWorker.fetch(
+    new Request("https://core.test/api/auth/me", {
+      headers: { ...serviceHeader, authorization: "Bearer " + accessToken },
+    }),
+    { ...env, DB: createDb({ ...user, phoneHash: null, phoneMasked: null }) },
+  );
+  assert.equal(unboundMe.status, 401);
 });
 
 test("Core logout revokes only the presented access token until its expiry", async () => {

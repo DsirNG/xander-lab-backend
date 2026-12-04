@@ -2,7 +2,9 @@ import { testD1 } from "../../../scripts/test-d1.mjs";
 const databases = [];
 import assert from "node:assert/strict";
 import test, { afterEach, mock } from "node:test";
-import integrationWorker from "../.test-build/index.js";
+import rawWorker from "../.test-build/index.js";
+import { workerWithAdminSettings } from "../../../scripts/admin-settings-fixture.mjs";
+const integrationWorker = workerWithAdminSettings(rawWorker, "platform-integration");
 
 const serviceToken = "platform-integration-test-token";
 

@@ -125,3 +125,41 @@ test("registry API enforces admin auth, validates input and revision and uses re
     assert.equal((await handleServiceRegistryRequest(req("POST", { ...input, name: "x".repeat(9000) }), service, async () => 1)).status, 413);
   } finally { db.close(); }
 });
+
+test("autoRegister idempotently registers allowed cluster services and probes them immediately", async () => {
+  const db = testD1(new URL("../migrations/", import.meta.url));
+  try {
+    let probed = 0;
+    const service = new ServiceRegistryService(
+      new D1ServiceRegistryMapper(db.binding),
+      { check: async () => { probed += 1; return probeResult(true); } },
+      "health.example.com",
+    );
+    const req = new Request("https://core.example/internal/admin/services/auto-register", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        operator: 1,
+        entries: [
+          { name: "dinqor-core", environment: "production", healthUrl: "https://health.example.com/healthz" },
+          { name: "evil-service", environment: "production", healthUrl: "https://evil.example/healthz" },
+        ],
+      }),
+    });
+    const first = await (await handleServiceRegistryRequest(req, service, async () => 1)).json();
+    assert.deepEqual(first.data.registered, ["dinqor-core"]);
+    assert.deepEqual(first.data.skipped, ["evil-service"]);
+    assert.equal(probed, 1);
+
+    const list = await service.list();
+    assert.equal(list.services.length, 1);
+    assert.equal(list.services[0].status, "ready");
+
+    const second = await service.autoRegister([
+      { name: "dinqor-core", environment: "production", healthUrl: "https://health.example.com/healthz" },
+    ], 1);
+    assert.deepEqual(second.registered, []);
+    assert.deepEqual(second.skipped, ["dinqor-core"]);
+    assert.equal(probed, 1);
+  } finally { db.close(); }
+});

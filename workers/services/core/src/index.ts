@@ -1,3 +1,6 @@
+import { handleCloudCredentialImport } from "./controllers/cloud-credential-controller.js";
+import { HttpPhoneCredentialMapper } from "./mappers/http-phone-credential-mapper.js";
+import { CloudCredentialService } from "./services/cloud-credential-service.js";
 import { handleServiceRegistryRequest } from "./controllers/service-registry-controller.js";
 import { ServiceRegistryService } from "./services/service-registry-service.js";
 import { D1ServiceRegistryMapper } from "./mappers/d1-service-registry-mapper.js";
@@ -69,8 +72,11 @@ import { OssRecitationAudioMapper } from "./mappers/oss-recitation-audio-mapper.
 import { DashScopeRecitationAsrMapper } from "./mappers/dashscope-recitation-asr-mapper.js";
 import { D1AgentRecitationMapper } from "./mappers/d1-agent-recitation-mapper.js";
 import { D1PaymentEntitlementMapper } from "./mappers/d1-payment-entitlement-mapper.js";
-import { IdentityAuthService } from "./services/identity-auth-service.js";
+import { IdentityAuthService, hasVerifiedPhoneAccess } from "./services/identity-auth-service.js";
 import { IdentityAccountService } from "./services/identity-account-service.js";
+import { PhoneBindingService } from "./services/phone-binding-service.js";
+import { RedisPhoneBindingMapper } from "./mappers/redis-phone-binding-mapper.js";
+import { handlePhoneBindingRequest } from "./controllers/phone-binding-controller.js";
 import { IdentityProfileService } from "./services/identity-profile-service.js";
 import { IdentitySessionService } from "./services/identity-session-service.js";
 import { ProfileOverviewService } from "./services/profile-overview-service.js";
@@ -102,7 +108,23 @@ import {
   hasRedisCredentials,
 } from "./redis.js";
 
-interface CoreEnvironment extends ServiceEnvironment {
+import { handleSmsLoginRequest } from "./controllers/sms-login-controller.js";
+import { SmsLoginService } from "./services/sms-login-service.js";
+import { D1SmsLoginMapper } from "./mappers/d1-sms-login-mapper.js";
+import { AliyunSmsProvider } from "./mappers/aliyun-sms-provider.js";
+import { SmsLoginError, type SmsLoginSettings } from "./interfaces/sms-login.js";
+import { handleAuthenticatorRequest } from "./controllers/authenticator-controller.js";
+import { AuthenticatorService } from "./services/authenticator-service.js";
+import { D1AuthenticatorMapper } from "./mappers/d1-authenticator-mapper.js";
+import { AesAuthenticatorCipher } from "./mappers/authenticator-cipher.js";
+import { handleSystemLogAdminRequest } from "./controllers/system-log-controller.js";
+import { D1SystemLogMapper } from "./mappers/d1-system-log-mapper.js";
+import { SystemLogService } from "./services/system-log-service.js";
+
+interface CoreEnvironment extends ServiceEnvironment, SmsLoginSettings {
+  STORAGE_SERVICE_URL?: string;
+  STORAGE_SERVICE_TOKEN?: string;
+  STORAGE_ADMIN_TOKEN?: string;
   SERVICE_REGISTRY_ALLOWED_HOSTS?: string;
   DB: D1Binding;
   JWT_SECRET?: string;
@@ -129,6 +151,7 @@ interface CoreEnvironment extends ServiceEnvironment {
   WECHAT_MINIAPP_CODE2SESSION_URL?: string;
   WECHAT_CREDENTIAL_ENCRYPTION_KEY?: string;
   MODEL_PROVIDER_ENCRYPTION_KEY?: string;
+  AUTHENTICATOR_ENCRYPTION_KEY?: string;
   ADMIN_MODEL_GATEWAY_ENABLED?: string;
   BLOG_AGENT_WEB_SEARCH_ENABLED?: string;
   RECITATION_ENABLED?: string;
@@ -198,6 +221,9 @@ async function createTokenResponse(
   env: CoreEnvironment,
   sessions: IdentitySessionService,
 ): Promise<Response> {
+  if (!hasVerifiedPhoneAccess(user)) {
+    return apiError(403, "请先绑定已验证手机号");
+  }
   if (!env.JWT_SECRET || new TextEncoder().encode(env.JWT_SECRET).byteLength < 32) {
     return apiError(503, "身份服务尚未配置");
   }
@@ -231,6 +257,7 @@ async function createTokenResponse(
     userInfo: userInfo(user),
     needsEmailBinding: !user.email,
     pendingBind: false,
+    pendingPhoneBind: false,
     pendingBindToken: null,
   });
 }
@@ -244,17 +271,23 @@ async function handleCoreRequest(
       const user = await resolveCurrentUser(request, env, new IdentityAuthService(new D1IdentityMapper(env.DB)));
       return user instanceof Response ? user : user.role === "ADMIN" ? user.id : apiError(403, "无权访问");
     };
-    const registryResponse = await handleServiceRegistryRequest(request,
-      new ServiceRegistryService(new D1ServiceRegistryMapper(env.DB), new HttpServiceHealthMapper(env.SERVICE_REGISTRY_ALLOWED_HOSTS || ""), env.SERVICE_REGISTRY_ALLOWED_HOSTS || ""), authorizeCoreAdmin);
-    if (registryResponse) return registryResponse;
     const runtimeResponse = await handleRuntimeSettings(request, env, "core", authorizeCoreAdmin);
     if (runtimeResponse) return runtimeResponse;
     const controlPlaneResponse = await handleControlPlaneSettings(request, env, authorizeCoreAdmin);
     if (controlPlaneResponse) return controlPlaneResponse;
     env = await resolveRuntimeSettings(env, "core");
+    const registryResponse = await handleServiceRegistryRequest(request,
+      new ServiceRegistryService(new D1ServiceRegistryMapper(env.DB), new HttpServiceHealthMapper(env.SERVICE_REGISTRY_ALLOWED_HOSTS || "", undefined, env.CLUSTER_INTERNAL_SECRET), env.SERVICE_REGISTRY_ALLOWED_HOSTS || ""), authorizeCoreAdmin);
+    if (registryResponse) return registryResponse;
+
+    const cloudCredentials = new CloudCredentialService(new HttpPhoneCredentialMapper(env));
+    const cloudImport = await handleCloudCredentialImport(request, env, authorizeCoreAdmin, cloudCredentials);
+    if (cloudImport) return cloudImport;
+    const systemLogs = new SystemLogService(new D1SystemLogMapper(env.DB));
     const clusterTrafficResponse = await handleInternalClusterTrafficRequest(
       request,
       new ClusterTrafficService(new D1ClusterTrafficMapper(env.DB)),
+      systemLogs,
     );
     if (clusterTrafficResponse) return clusterTrafficResponse;
     const url = new URL(request.url);
@@ -262,6 +295,10 @@ async function handleCoreRequest(
     const billingService = new BillingService(new D1BillingMapper(env.DB));
     const identityAuth = new IdentityAuthService(identityMapper);
     const identityAccounts = new IdentityAccountService(identityMapper, identityMapper);
+    const phoneBindingService = new PhoneBindingService(
+      new RedisPhoneBindingMapper(env),
+      identityMapper,
+    );
     const wechatAccountBinding = new WechatAccountBindingService(identityAccounts);
     const identityProfiles = new IdentityProfileService(identityMapper);
     const identitySessions = new IdentitySessionService(identityMapper);
@@ -370,8 +407,49 @@ async function handleCoreRequest(
       ]),
     });
     if (paymentHandoff) return paymentHandoff;
+    const smsPath = new URL(request.url).pathname;
+    const resolveSmsService = async (allowDisabledConfig = false) => {
+      let smsEnv: CoreEnvironment = env;
+      if (env.ALIYUN_PNVS_ENABLED === "true") {
+        try {
+          smsEnv = await cloudCredentials.resolvePhoneSettings(env);
+        } catch (error) {
+          if (allowDisabledConfig) {
+            smsEnv = { ...env, ALIYUN_PNVS_ENABLED: "false" };
+          } else {
+            throw error;
+          }
+        }
+      }
+      return new SmsLoginService(new D1SmsLoginMapper(env.DB), new AliyunSmsProvider(smsEnv), smsEnv);
+    };
+    if (smsPath.startsWith("/api/auth/sms/")) {
+      let smsService: SmsLoginService;
+      try {
+        smsService = await resolveSmsService(request.method === "GET" && smsPath === "/api/auth/sms/config");
+      } catch (error) {
+        return error instanceof SmsLoginError
+          ? apiError(error.status, error.message)
+          : apiError(503, "短信服务暂不可用，请稍后重试");
+      }
+      const smsLoginResponse = await handleSmsLoginRequest(request,
+        smsService,
+        user => createTokenResponse(user, env, identitySessions),
+        userId => grantRegistrationPoints(env, billingService, userId));
+      if (smsLoginResponse) return smsLoginResponse;
+    }
+    const phoneBindingResponse = await handlePhoneBindingRequest(request, {
+      phoneBinding: phoneBindingService,
+      resolveSmsService: () => resolveSmsService(false),
+      passwordPepper: env.AUTH_PASSWORD_PEPPER,
+      enforceLimits: (limitedRequest, rules) => enforceAuthLimits(limitedRequest, env, rules),
+      createTokenResponse: (user) => createTokenResponse(user, env, identitySessions),
+      grantRegistrationPoints: (userId) => grantRegistrationPoints(env, billingService, userId),
+    });
+    if (phoneBindingResponse) return phoneBindingResponse;
     const identityAccountResponse = await handleIdentityAccountRequest(request, {
       accounts: identityAccounts,
+      phoneBinding: phoneBindingService,
       verificationCodes,
       passwordPepper: env.AUTH_PASSWORD_PEPPER,
       enforceLimits: (limitedRequest, rules) => enforceAuthLimits(limitedRequest, env, rules),
@@ -383,6 +461,7 @@ async function handleCoreRequest(
     const wechatAuthResponse = await handleWechatAuthRequest(request, {
       environment: env,
       accounts: identityAccounts,
+      phoneBinding: phoneBindingService,
       wechatLogin: wechatLoginService,
       accountBinding: wechatAccountBinding,
       verificationCodes,
@@ -402,6 +481,15 @@ async function handleCoreRequest(
       request, env, identityAuth, profileOverview,
     );
     if (profileOverviewResponse) return profileOverviewResponse;
+    const authenticatorResponse = await handleAuthenticatorRequest(
+      request,
+      new AuthenticatorService(
+        new D1AuthenticatorMapper(env.DB),
+        new AesAuthenticatorCipher(env.MASTER_ENCRYPTION_KEY, env.AUTHENTICATOR_ENCRYPTION_KEY),
+      ),
+      (authRequest) => resolveCurrentUser(authRequest, env, identityAuth),
+    );
+    if (authenticatorResponse) return authenticatorResponse;
     const identityAuthResponse = await handleIdentityAuthRequest(request, env, identityAuth);
     if (identityAuthResponse) return identityAuthResponse;
     const sessionResponse = await handleIdentitySessionRequest(
@@ -426,6 +514,8 @@ async function handleCoreRequest(
     if (recitationResponse) return recitationResponse;
     const userAdminResponse = await handleUserAdminRequest(request, env, identityAuth, userAdmin);
     if (userAdminResponse) return userAdminResponse;
+    const systemLogResponse = await handleSystemLogAdminRequest(request, env, identityAuth, systemLogs);
+    if (systemLogResponse) return systemLogResponse;
     const broadcast = await handleAdminNotificationRequest(
       request,
       notificationDiagnostics,
@@ -484,7 +574,7 @@ export default {
     const now = Date.now();
     const work = Promise.all([
       env.SERVICE_REGISTRY_ALLOWED_HOSTS?.trim()
-        ? new ServiceRegistryService(new D1ServiceRegistryMapper(env.DB), new HttpServiceHealthMapper(env.SERVICE_REGISTRY_ALLOWED_HOSTS), env.SERVICE_REGISTRY_ALLOWED_HOSTS).run()
+        ? new ServiceRegistryService(new D1ServiceRegistryMapper(env.DB), new HttpServiceHealthMapper(env.SERVICE_REGISTRY_ALLOWED_HOSTS, undefined, env.CLUSTER_INTERNAL_SECRET), env.SERVICE_REGISTRY_ALLOWED_HOSTS).run()
         : Promise.resolve(),
       sessions.cleanupExpiredRevocations(now),
       sessions.cleanupRefreshData(now),

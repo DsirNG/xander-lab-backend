@@ -21,7 +21,7 @@ def size_limit(purpose):
 
 DEFAULT_RULES = (
     ('agent.document', 'Agent 生成文档', 'agent-attachments/{owner}/documents/{yyyy}/{mm}', 'pdf,docx'),
-    ('agent.attachment', 'Agent 对话附件', 'agent-attachments/{owner}', 'pdf,txt,md,json,html,xml,doc,docx,rtf,odt,ppt,pptx,csv,xls,xlsx,tsv,java,js,jsx,ts,tsx,py,css,png,jpg,jpeg,webp,gif'),
+    ('agent.attachment', 'Agent 对话附件', 'agent-attachments/{owner}', 'pdf,txt,md,json,html,xml,doc,docx,rtf,odt,ppt,pptx,csv,xls,xlsx,tsv,java,js,jsx,ts,tsx,py,css,png,jpg,jpeg,webp,gif,mp3,m4a,wav,aac,ogg,opus,flac,webm'),
     ('agent.attachment-image', 'Agent 对话图片', 'agent-attachments/{owner}/images/{yyyy}/{mm}', 'png,jpg,webp,gif'),
     ('agent.image', 'Agent 生成图片', 'photos/agent/{owner}/{yyyy}/{mm}', 'png,jpg,webp,gif'),
     ('agent.presentation', 'Agent 演示文稿', 'agent-attachments/{owner}/presentations/{yyyy}/{mm}', 'pptx,json,png'),
@@ -147,12 +147,13 @@ class Store:
             db.execute('PRAGMA user_version=1')
         self.migrate_credentials()
         self.migrate_rule_names()
+        self.migrate_cloud_credentials()
 
     def migrate_credentials(self):
         with self.db() as db:
             db.execute('BEGIN IMMEDIATE')
             version = db.execute('PRAGMA user_version').fetchone()[0]
-            if version in (2, 3):
+            if version in (2, 3, 4):
                 return
             if version != 1:
                 raise StorageError(503, 'Unsupported storage schema')
@@ -170,7 +171,7 @@ class Store:
         with self.db() as db:
             db.execute('BEGIN IMMEDIATE')
             version = db.execute('PRAGMA user_version').fetchone()[0]
-            if version == 3:
+            if version in (3, 4):
                 return
             if version != 2:
                 raise StorageError(503, 'Unsupported storage schema')
@@ -183,32 +184,147 @@ class Store:
             return [dict(row) for row in db.execute(
                 'SELECT id,name,is_default FROM credential_profiles ORDER BY is_default DESC,id')]
 
+    def migrate_cloud_credentials(self):
+        """Explicit v3 -> v4 migration; existing profile IDs and encryption stay intact."""
+        with self.db() as db:
+            db.execute('BEGIN IMMEDIATE')
+            version = db.execute('PRAGMA user_version').fetchone()[0]
+            if version == 4:
+                return
+            if version != 3:
+                raise StorageError(503, 'Unsupported storage schema')
+            db.execute("ALTER TABLE credential_profiles ADD COLUMN revision INTEGER NOT NULL DEFAULT 1") # 凭证乐观锁版本
+            db.execute('''CREATE TABLE credential_bindings (
+                purpose TEXT PRIMARY KEY CHECK(purpose='phone-login'), -- 固定服务用途，禁止任意解密查询
+                credential_id TEXT NOT NULL REFERENCES credential_profiles(id), -- 引用中心凭证
+                revision INTEGER NOT NULL DEFAULT 1 -- 绑定乐观锁版本
+            )''')
+            db.execute('PRAGMA user_version=4')
+
+    def cloud_credentials(self):
+        with self.db() as db:
+            profiles = []
+            for row in db.execute('SELECT id,name,is_default,revision FROM credential_profiles ORDER BY is_default DESC,id'):
+                item = dict(row)
+                item['provider'] = 'aliyun'
+                item['usages'] = [{'kind': 'space', 'id': s['id'], 'name': s['name']} for s in db.execute(
+                    "SELECT id,name FROM spaces WHERE credential_id=? OR (credential_id IS NULL AND COALESCE(credentials,'')='' AND ?=1)", (row['id'], row['is_default']))]
+                item['usages'] += [{'kind': 'phone-login', 'id': b['purpose']} for b in db.execute(
+                    'SELECT purpose FROM credential_bindings WHERE credential_id=?', (row['id'],))]
+                profiles.append(item)
+            binding = db.execute("SELECT credential_id,revision FROM credential_bindings WHERE purpose='phone-login'").fetchone()
+            return {'records': profiles, 'phoneBinding': dict(binding) if binding else {'credential_id': '', 'revision': 0}}
+
+    def save_cloud_credential(self, identifier, payload, actor):
+        # Serialize revision checks and encryption changes in the same SQLite transaction.
+        revision = payload.get('revision')
+        if type(revision) is not int or revision < 0:
+            raise StorageError(400, 'Invalid revision')
+        with self.db() as db:
+            db.execute('BEGIN IMMEDIATE')
+            old = db.execute('SELECT revision FROM credential_profiles WHERE id=?', (identifier,)).fetchone()
+            if (old['revision'] if old else 0) != revision:
+                raise StorageError(409, 'Credential changed; refresh before saving')
+            self._save_profile(db, identifier, payload, actor)
+            db.execute('UPDATE credential_profiles SET revision=? WHERE id=?', (revision + 1, identifier))
+
+    def bind_cloud_credential(self, payload, actor):
+        identifier, revision = payload.get('credential_id'), payload.get('revision')
+        if not isinstance(identifier, str) or type(revision) is not int or revision < 0:
+            raise StorageError(400, 'Invalid credential binding')
+        with self.db() as db:
+            db.execute('BEGIN IMMEDIATE')
+            old = db.execute("SELECT revision FROM credential_bindings WHERE purpose='phone-login'").fetchone()
+            if (old['revision'] if old else 0) != revision:
+                raise StorageError(409, 'Binding changed; refresh before saving')
+            if identifier and not db.execute('SELECT id FROM credential_profiles WHERE id=?', (identifier,)).fetchone():
+                raise StorageError(400, 'Credential does not exist')
+            if identifier:
+                db.execute("INSERT INTO credential_bindings VALUES('phone-login',?,?) ON CONFLICT(purpose) DO UPDATE SET credential_id=excluded.credential_id,revision=excluded.revision", (identifier,revision + 1))
+            else:
+                raise StorageError(400, 'Select a credential before binding')
+            self.audit(db, actor, 'credential.bind', 'phone-login:' + identifier)
+
+    def remove_cloud_credential(self, identifier, revision, actor):
+        if type(revision) is not int or revision < 1:
+            raise StorageError(400, 'Invalid revision')
+        with self.db() as db:
+            db.execute('BEGIN IMMEDIATE')
+            old = db.execute('SELECT is_default,revision FROM credential_profiles WHERE id=?', (identifier,)).fetchone()
+            if not old or old['revision'] != revision:
+                raise StorageError(409, 'Credential changed; refresh before deleting')
+            if old['is_default'] or db.execute('SELECT 1 FROM spaces WHERE credential_id=?', (identifier,)).fetchone() or db.execute('SELECT 1 FROM credential_bindings WHERE credential_id=?', (identifier,)).fetchone():
+                raise StorageError(409, 'Credential is still in use')
+            db.execute('DELETE FROM credential_profiles WHERE id=?', (identifier,))
+            self.audit(db, actor, 'credential.delete', identifier)
+
+    def resolve_phone_credential(self):
+        with self.db() as db:
+            row = db.execute("SELECT ciphertext FROM credential_profiles JOIN credential_bindings ON credential_id=id WHERE purpose='phone-login'").fetchone()
+            return self.decrypt(row['ciphertext']) if row else None
+
+    def import_inline_credentials(self, actor):
+        imported = 0
+        with self.db() as db:
+            db.execute('BEGIN IMMEDIATE')
+            spaces = db.execute("SELECT id,name,credentials FROM spaces WHERE credentials!='' AND credential_id IS NULL").fetchall()
+            if len(spaces) + db.execute('SELECT COUNT(*) FROM credential_profiles').fetchone()[0] > 200:
+                raise StorageError(409, 'Credential limit reached')
+            for space in spaces:
+                identifier = 'import-' + hashlib.sha256(space['id'].encode()).hexdigest()[:32]
+                if db.execute('SELECT 1 FROM credential_profiles WHERE id=?', (identifier,)).fetchone():
+                    raise StorageError(409, 'Imported credential identifier already exists')
+                db.execute('INSERT INTO credential_profiles(id,name,ciphertext,is_default,revision) VALUES(?,?,?,0,1)', (identifier,space['name'][:80] + ' RAM',space['credentials']))
+                db.execute("UPDATE spaces SET credential_id=?,credentials='' WHERE id=?", (identifier,space['id']))
+                self.audit(db, actor, 'credential.import-space', space['id'])
+                imported += 1
+        return {'imported': imported}
+
+    def import_phone_credentials(self, payload, actor):
+        # Import is explicit, creates a separate profile, and never overwrites a bound account.
+        with self.db() as db:
+            db.execute('BEGIN IMMEDIATE')
+            if db.execute("SELECT 1 FROM credential_bindings WHERE purpose='phone-login'").fetchone():
+                raise StorageError(409, 'Phone credential already bound')
+            identifier = 'phone-' + uuid.uuid4().hex
+            self._save_profile(db, identifier, {'name': 'Phone login RAM', 'is_default': False, 'credentials': payload}, actor)
+            db.execute("INSERT INTO credential_bindings VALUES('phone-login',?,1)", (identifier,))
+            self.audit(db, actor, 'credential.import-phone', identifier)
+        return {'id': identifier}
+
     def save_credential_profile(self, identifier, payload, actor):
+        with self.db() as db:
+            db.execute('BEGIN IMMEDIATE')
+            self._save_profile(db, identifier, payload, actor)
+            db.execute('UPDATE credential_profiles SET revision=revision+1 WHERE id=?', (identifier,))
+
+    def _save_profile(self, db, identifier, payload, actor):
         name = payload.get('name')
-        if not re.fullmatch(r'[a-z0-9-]{1,48}', identifier) or not isinstance(name, str) or not 1 <= len(name.strip()) <= 100:
+        if not isinstance(identifier, str) or not re.fullmatch(r'[a-z0-9-]{1,48}', identifier) or identifier in ('phone-binding', 'import-spaces', 'import-phone') or not isinstance(name, str) or not 1 <= len(name.strip()) <= 100:
             raise StorageError(400, 'Invalid credential profile')
         default = payload.get('is_default')
         if type(default) is not bool:
             raise StorageError(400, 'Invalid default selection')
         credentials = payload.get('credentials')
-        with self.db() as db:
-            db.execute('BEGIN IMMEDIATE')
-            old = db.execute('SELECT ciphertext FROM credential_profiles WHERE id=?', (identifier,)).fetchone()
-            if credentials is not None:
-                keys = ('accessKeyId', 'accessKeySecret')
-                if not isinstance(credentials, dict) or any(not isinstance(credentials.get(k), str) or not 1 <= len(credentials[k]) <= 256 for k in keys):
-                    raise StorageError(400, 'Provide both credential fields')
-                ciphertext = self.encrypt({k: credentials[k] for k in keys})
-            elif old:
-                ciphertext = old['ciphertext']
-            else:
-                raise StorageError(400, 'Credentials required')
-            if default:
-                db.execute('UPDATE credential_profiles SET is_default=0 WHERE is_default=1')
-            db.execute('''INSERT INTO credential_profiles VALUES(?,?,?,?)
-                ON CONFLICT(id) DO UPDATE SET name=excluded.name,ciphertext=excluded.ciphertext,is_default=excluded.is_default''',
-                (identifier, name.strip(), ciphertext, int(default)))
-            self.audit(db, actor, 'credential.save', identifier)
+        old = db.execute('SELECT ciphertext FROM credential_profiles WHERE id=?', (identifier,)).fetchone()
+        if not old and db.execute('SELECT COUNT(*) FROM credential_profiles').fetchone()[0] >= 200:
+            raise StorageError(409, 'Credential limit reached')
+        if credentials is not None:
+            keys = ('accessKeyId', 'accessKeySecret')
+            if not isinstance(credentials, dict) or any(not isinstance(credentials.get(k), str) or not 1 <= len(credentials[k]) <= 256 for k in keys):
+                raise StorageError(400, 'Provide both credential fields')
+            ciphertext = self.encrypt({k: credentials[k] for k in keys})
+        elif old:
+            ciphertext = old['ciphertext']
+        else:
+            raise StorageError(400, 'Credentials required')
+        if default:
+            db.execute('UPDATE credential_profiles SET is_default=0,revision=revision+1 WHERE is_default=1 AND id!=?', (identifier,))
+        db.execute('''INSERT INTO credential_profiles(id,name,ciphertext,is_default) VALUES(?,?,?,?)
+            ON CONFLICT(id) DO UPDATE SET name=excluded.name,ciphertext=excluded.ciphertext,is_default=excluded.is_default''',
+            (identifier, name.strip(), ciphertext, int(default)))
+        self.audit(db, actor, 'credential.save', identifier)
+
 
     def effective_credentials(self, db, space):
         if space['credential_id']:
@@ -479,6 +595,10 @@ if __name__ == '__main__':
     elif sys.argv[1:] == ['migrate-rule-names']:
         storage.migrate_credentials()
         storage.migrate_rule_names()
+    elif sys.argv[1:] == ['migrate-cloud-credentials']:
+        storage.migrate_credentials()
+        storage.migrate_rule_names()
+        storage.migrate_cloud_credentials()
     elif len(sys.argv) == 3 and sys.argv[1] == 'seed-rules':
         storage.seed_rules(sys.argv[2])
     elif sys.argv[1:] == ['verify-cutover']:
@@ -488,4 +608,4 @@ if __name__ == '__main__':
             raise SystemExit(error.message) from None
         print('Storage rules and historical locations verified.')
     else:
-        raise SystemExit('Usage: python store.py init|migrate-credentials|migrate-rule-names|seed-rules SPACE|verify-cutover')
+        raise SystemExit('Usage: python store.py init|migrate-credentials|migrate-rule-names|migrate-cloud-credentials|seed-rules SPACE|verify-cutover')

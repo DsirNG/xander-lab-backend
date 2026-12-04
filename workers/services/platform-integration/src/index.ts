@@ -79,8 +79,8 @@ const platformWorker = createBusinessService<PlatformEnvironment>("platform-inte
     new WebDriverPlatformBrowserMapper(env.PLATFORM_SELENIUM_URL),
     credentialService,
     {
-      csdn: Number(env.PLATFORM_CSDN_AUTHORIZATION_TIMEOUT_SECONDS ?? 35),
-      juejin: Number(env.PLATFORM_JUEJIN_AUTHORIZATION_TIMEOUT_SECONDS ?? 60),
+      csdn: Number(env.PLATFORM_CSDN_AUTHORIZATION_TIMEOUT_SECONDS) || 35,
+      juejin: Number(env.PLATFORM_JUEJIN_AUTHORIZATION_TIMEOUT_SECONDS) || 60,
     },
   );
   const extensionAuthorizationService = new PlatformExtensionAuthorizationService(
@@ -185,8 +185,8 @@ function createAuthorizationService(env: PlatformEnvironment): PlatformAuthoriza
     new WebDriverPlatformBrowserMapper(env.PLATFORM_SELENIUM_URL),
     new PlatformCredentialService(new D1PlatformCredentialMapper(env.DB), env.PLATFORM_CREDENTIAL_ENCRYPTION_KEY),
     {
-      csdn: Number(env.PLATFORM_CSDN_AUTHORIZATION_TIMEOUT_SECONDS ?? 35),
-      juejin: Number(env.PLATFORM_JUEJIN_AUTHORIZATION_TIMEOUT_SECONDS ?? 60),
+      csdn: Number(env.PLATFORM_CSDN_AUTHORIZATION_TIMEOUT_SECONDS) || 35,
+      juejin: Number(env.PLATFORM_JUEJIN_AUTHORIZATION_TIMEOUT_SECONDS) || 60,
     },
   );
 }

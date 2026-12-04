@@ -11,6 +11,10 @@ export async function fingerprintAccessToken(token: string): Promise<string> {
   return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
+export function hasVerifiedPhoneAccess(user: IdentityUser): boolean {
+  return Boolean(user.phoneHash) || user.role === "ADMIN";
+}
+
 export class IdentityAuthService {
   constructor(private readonly identities: IdentityRepository) {}
 
@@ -30,7 +34,8 @@ export class IdentityAuthService {
       Date.now(),
     );
     const tokenVersion = claims.ver === undefined ? 0 : claims.ver;
-    if (!user || user.status !== 1 || !Number.isSafeInteger(tokenVersion)
+    if (!user || user.status !== 1 || !hasVerifiedPhoneAccess(user)
+      || !Number.isSafeInteger(tokenVersion)
       || tokenVersion !== (user.authVersion ?? 0)) {
       return { kind: "invalid" };
     }

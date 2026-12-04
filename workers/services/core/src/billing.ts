@@ -1,3 +1,4 @@
+import { BILLING_DEFAULTS } from "@dinqor/worker-runtime/settings";
 import { apiError, jsonResponse, type ServiceEnvironment } from "@dinqor/worker-runtime";
 import type { BillingLedgerInput, BillingModelPrice, BillingTokenPrice } from "./interfaces/billing-repository.js";
 import { BillingService } from "./services/billing-service.js";
@@ -78,18 +79,18 @@ function billingEnabled(env: BillingEnvironment): boolean {
 function settings(env: BillingEnvironment) {
   return {
     enabled: billingEnabled(env),
-    grantRegister: configuredInteger(env.BILLING_GRANT_REGISTER, 2_000_000),
-    preCheckMinBalance: configuredInteger(env.BILLING_PRE_CHECK_MIN_BALANCE, 1_000),
+    grantRegister: configuredInteger(env.BILLING_GRANT_REGISTER, Number(BILLING_DEFAULTS.BILLING_GRANT_REGISTER)),
+    preCheckMinBalance: configuredInteger(env.BILLING_PRE_CHECK_MIN_BALANCE, Number(BILLING_DEFAULTS.BILLING_PRE_CHECK_MIN_BALANCE)),
     price: {
       ...DEFAULT_PRICE,
-      inputMilliPer1kToken: configuredInteger(env.BILLING_INPUT_MILLI_PER_1K_TOKEN, 50),
-      outputMilliPer1kToken: configuredInteger(env.BILLING_OUTPUT_MILLI_PER_1K_TOKEN, 200),
-      cachedMilliPer1kToken: configuredInteger(env.BILLING_CACHED_MILLI_PER_1K_TOKEN, 5),
+      inputMilliPer1kToken: configuredInteger(env.BILLING_INPUT_MILLI_PER_1K_TOKEN, Number(BILLING_DEFAULTS.BILLING_INPUT_MILLI_PER_1K_TOKEN)),
+      outputMilliPer1kToken: configuredInteger(env.BILLING_OUTPUT_MILLI_PER_1K_TOKEN, Number(BILLING_DEFAULTS.BILLING_OUTPUT_MILLI_PER_1K_TOKEN)),
+      cachedMilliPer1kToken: configuredInteger(env.BILLING_CACHED_MILLI_PER_1K_TOKEN, Number(BILLING_DEFAULTS.BILLING_CACHED_MILLI_PER_1K_TOKEN)),
     },
     flat: {
-      "email-reminder": configuredInteger(env.BILLING_FLAT_EMAIL_REMINDER, 5_000),
-      "csdn-publish": configuredInteger(env.BILLING_FLAT_CSDN_PUBLISH, 10_000),
-      "juejin-publish": configuredInteger(env.BILLING_FLAT_JUEJIN_PUBLISH, 10_000),
+      "email-reminder": configuredInteger(env.BILLING_FLAT_EMAIL_REMINDER, Number(BILLING_DEFAULTS.BILLING_FLAT_EMAIL_REMINDER)),
+      "csdn-publish": configuredInteger(env.BILLING_FLAT_CSDN_PUBLISH, Number(BILLING_DEFAULTS.BILLING_FLAT_CSDN_PUBLISH)),
+      "juejin-publish": configuredInteger(env.BILLING_FLAT_JUEJIN_PUBLISH, Number(BILLING_DEFAULTS.BILLING_FLAT_JUEJIN_PUBLISH)),
     } as Record<string, number>,
   };
 }
@@ -567,7 +568,7 @@ export async function handleBillingRequest(
     const user = await resolveUser(request);
     if (user instanceof Response) return user;
     if (user.role !== "ADMIN") return apiError(403, "无权访问");
-    return success({ ...settings(env), source: "environment", unit: "milli-points" });
+    return success({ ...settings(env), source: "effective", unit: "milli-points" });
   }
   if (url.pathname === "/api/admin/billing/model-prices"
     || url.pathname.startsWith("/api/admin/billing/model-prices/")) {

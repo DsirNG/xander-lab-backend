@@ -32,7 +32,7 @@ export class AgentWebSettingsService {
     return { budgets: WEB_RESEARCH_BUDGET, provider: "tavily", enabled: row ? row.enabled : this.env.AGENT_WEB_SEARCH_ENABLED !== "false" && !!this.env.TAVILY_API_KEY?.trim(),
       apiKeyConfigured: row ? !!row.encryptedApiKey : !!this.env.TAVILY_API_KEY?.trim(),
       apiKeyHint: maskSecret(rawKey),
-      encryptionReady: !!this.keyBytes(), source: row ? "admin" : "environment", updatedAt: row?.updatedAt ?? null };
+      encryptionReady: !!this.keyBytes(), source: row || rawKey ? "admin" : "unconfigured", updatedAt: row?.updatedAt ?? null };
   }
 
   async save(value: unknown, adminId: number) {
@@ -59,7 +59,7 @@ export class AgentWebSettingsService {
     // An explicit admin disable or key removal must never fall back to a paid provider.
     if (row) return { apiKey: row.enabled && row.encryptedApiKey ? await this.decrypt(row.encryptedApiKey) : undefined, allowNativeSearch: false };
     if (this.env.AGENT_WEB_SEARCH_ENABLED === "false") return { allowNativeSearch: false };
-    return { apiKey: this.env.TAVILY_API_KEY?.trim() || undefined, allowNativeSearch: !this.env.TAVILY_API_KEY?.trim() };
+    return { apiKey: this.env.TAVILY_API_KEY?.trim() || undefined, allowNativeSearch: false };
   }
 
   async probe(signal: AbortSignal) {

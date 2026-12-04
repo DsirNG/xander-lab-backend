@@ -10,7 +10,7 @@ import { ContentAgentMediaMapper } from "../.test-build/mappers/content-agent-me
 
 afterEach(() => mock.restoreAll());
 
-function attachmentHarness(mediaAssets) {
+function attachmentHarness(mediaAssets, storageOverrides = {}) {
   const rows = new Map();
   const written = [];
   const removed = [];
@@ -32,6 +32,7 @@ function attachmentHarness(mediaAssets) {
       });
     },
   }, {
+    ...storageOverrides,
     async write(key, bytes, type) { written.push({ key, bytes: [...bytes], type }); },
     async delete(key) { removed.push(key); },
     async signedReadUrl(key) { return `https://oss.example/${key}?signed=short-lived`; },
@@ -553,4 +554,146 @@ test("OSS document reads enforce declared and streaming limits and never forward
   assert.deepEqual([...await storage.read("42/doc.txt", 3)], [1, 2, 3]);
   oversized = true;
   await assert.rejects(storage.read("42/doc.txt", 3), /exceeds/);
+});
+
+test("Managed attachment rules allow configured archive extensions while legacy OSS retains its whitelist and audio is natively supported", async () => {
+  const audioFile = { name: "瑶族舞曲.m4a", type: "audio/mp4", size: 2, bytes: new Uint8Array([1, 2]) };
+  const legacyUploaded = await attachmentHarness().service.upload(42, audioFile);
+  assert.equal(legacyUploaded.name, audioFile.name);
+  const modelResolved = await attachmentHarness().service.upload(42, audioFile);
+  assert.equal(modelResolved.contentType, "audio/mp4");
+
+  const customRuleFile = { name: "bundle.zip", type: "application/zip", size: 2, bytes: new Uint8Array([3, 4]) };
+  const managed = attachmentHarness(undefined, { usesConfiguredFileRules: true });
+  const uploaded = await managed.service.upload(42, customRuleFile);
+  assert.equal(uploaded.name, customRuleFile.name);
+  assert.equal(managed.written.length, 1);
+  await assert.rejects(attachmentHarness().service.upload(42, customRuleFile), /暂不支持/);
+});
+
+test("M4A reaches configured storage rules and rejected files never create metadata", async () => {
+  const { HttpManagedStorageMapper } = await import("../.test-build/mappers/http-managed-storage-mapper.js");
+  const env = { STORAGE_SERVICE_ENABLED: "true", STORAGE_SERVICE_URL: "https://storage.test", STORAGE_SERVICE_TOKEN: "test-token" };
+  const file = { name: "music.m4a", type: "audio/mp4", size: 2, bytes: new Uint8Array([1, 2]) };
+  let calls = 0;
+  const storage = new HttpManagedStorageMapper(env, {}, async (url, init) => {
+    calls++;
+    assert.equal(init.headers["x-storage-purpose"], "agent.attachment");
+    assert.equal(decodeURIComponent(init.headers["x-file-name"]), "music.m4a");
+    return Response.json({ code: 415, message: "unsupported", data: null }, { status: 415 });
+  });
+  const service = new AgentAttachmentService({ create() { assert.fail("Rejected files must not create metadata"); } }, storage);
+  await assert.rejects(service.upload(42, file), error => error.status === 415);
+  assert.equal(calls, 1);
+  assert.equal(new HttpManagedStorageMapper({ ...env, STORAGE_SERVICE_ENABLED: "false" }, {}).usesConfiguredFileRules, false);
+});
+
+test("Responses API omits input_file for non-PDF binary attachments like m4a and degrades when PDF input_file returns 400", async () => {
+  const managed = attachmentHarness(undefined, { usesConfiguredFileRules: true });
+  const audio = await managed.service.upload(42, {
+    name: "瑶族舞曲.m4a",
+    type: "audio/x-m4a",
+    size: 4,
+    bytes: new Uint8Array([1, 2, 3, 4]),
+  });
+  const pdf = await managed.service.upload(42, {
+    name: "slides.pdf",
+    type: "application/pdf",
+    size: 4,
+    bytes: new Uint8Array([5, 6, 7, 8]),
+  });
+
+  const audioHarness = runHarness("RESPONSES", managed.service, []);
+  let audioBody;
+  mock.method(globalThis, "fetch", async (_input, init) => {
+    audioBody = JSON.parse(init.body);
+    return new Response('data: {"type":"response.output_text.delta","delta":"Audio noted"}\n\ndata: [DONE]\n\n', {
+      headers: { "content-type": "text/event-stream" },
+    });
+  });
+  const v1 = await audioHarness.service.claimTurn(42, 7, "听一下这段音频", [audio]);
+  await audioHarness.service.executeTurn(42, 7, v1, () => {});
+  const audioBlocks = audioBody.input.at(-1).content;
+  assert.deepEqual(audioBlocks.map((b) => b.type), ["input_text"]);
+  assert.match(audioBlocks[0].text, /附件无法读取：瑶族舞曲\.m4a/);
+
+  mock.restoreAll();
+  const pdfHarness = runHarness("RESPONSES", managed.service, []);
+  const seenPayloads = [];
+  mock.method(globalThis, "fetch", async (_input, init) => {
+    const parsed = JSON.parse(init.body);
+    seenPayloads.push(parsed);
+    const hasFile = parsed.input.some((item) => Array.isArray(item.content) && item.content.some((c) => c.type === "input_file"));
+    if (hasFile) return new Response("unsupported input_file", { status: 400 });
+    return new Response('data: {"type":"response.output_text.delta","delta":"Fallback succeeded"}\n\ndata: [DONE]\n\n', {
+      headers: { "content-type": "text/event-stream" },
+    });
+  });
+  const v2 = await pdfHarness.service.claimTurn(42, 7, "看看这份文档", [pdf]);
+  await pdfHarness.service.executeTurn(42, 7, v2, () => {});
+  assert.equal(seenPayloads.length, 2);
+  assert.deepEqual(seenPayloads[0].input.at(-1).content.map((b) => b.type), ["input_text", "input_file"]);
+  assert.deepEqual(seenPayloads[1].input.at(-1).content.map((b) => b.type), ["input_text"]);
+  assert.equal(pdfHarness.state.status, "ready");
+});
+
+test("external service diagnostics probes canonical /health endpoints and reports endpointHost", async () => {
+  const { probeExternalServices } = await import("../.test-build/services/external-service-diagnostics.js");
+  const hitPaths = [];
+  const result = await probeExternalServices({
+    PPT_RENDERER_URL: "https://ppt.example.com",
+    PPT_RENDERER_TOKEN: "ppt-token",
+    DOCUMENT_CONVERTER_URL: "https://doc.example.com/base",
+    DOCUMENT_CONVERTER_TOKEN: "doc-token",
+    STORAGE_SERVICE_URL: "https://storage.example.com",
+    STORAGE_SERVICE_TOKEN: "storage-token",
+  }, async (input) => {
+    const url = new URL(input);
+    hitPaths.push(`${url.host}${url.pathname}`);
+    return Response.json({ status: "ok", sqlite: "ready" });
+  });
+  assert.deepEqual(hitPaths.sort(), [
+    "doc.example.com/health",
+    "ppt.example.com/health",
+    "storage.example.com/health",
+  ]);
+  assert.equal(result.storage.status, "ready");
+  assert.equal(result.storage.database, "ok");
+  assert.equal(result.storage.endpointHost, "storage.example.com");
+  assert.equal(result["ppt-renderer"].status, "ready");
+  assert.equal(result["document-converter"].status, "ready");
+
+  const proxyResult = await probeExternalServices({
+    PPT_RENDERER_URL: "https://proxy.example.com",
+    PPT_RENDERER_TOKEN: "ppt-token",
+    DOCUMENT_CONVERTER_URL: "https://proxy.example.com",
+    DOCUMENT_CONVERTER_TOKEN: "doc-token",
+    STORAGE_SERVICE_URL: "https://proxy.example.com",
+    STORAGE_SERVICE_TOKEN: "storage-token",
+  }, async (input, init) => {
+    const url = new URL(input);
+    const auth = new Headers(init?.headers).get("authorization");
+    if (url.pathname === "/health") return new Response("<html>404</html>", { status: 404, headers: { "content-type": "text/html" } });
+    if (url.pathname.startsWith("/v1/files/")) {
+      return auth === "Bearer storage-token"
+        ? Response.json({ code: 404, message: "File not found", data: null }, { status: 404 })
+        : Response.json({ code: 401, message: "Unauthorized", data: null }, { status: 401 });
+    }
+    if (url.pathname === "/v1/info") return new Response("<html>404</html>", { status: 404, headers: { "content-type": "text/html" } });
+    if (url.pathname === "/v1/convert") {
+      return auth === "Bearer doc-token"
+        ? Response.json({ detail: "Unsupported document" }, { status: 400 })
+        : Response.json({ detail: "Unauthorized" }, { status: 401 });
+    }
+    if (url.pathname === "/v1/render") {
+      return auth === "Bearer ppt-token"
+        ? Response.json({ detail: "Invalid slide data" }, { status: 400 })
+        : Response.json({ detail: "Unauthorized" }, { status: 401 });
+    }
+    return new Response(null, { status: 500 });
+  });
+  assert.equal(proxyResult.storage.status, "ready");
+  assert.equal(proxyResult.storage.database, "ok");
+  assert.equal(proxyResult["ppt-renderer"].status, "ready");
+  assert.equal(proxyResult["document-converter"].status, "ready");
 });

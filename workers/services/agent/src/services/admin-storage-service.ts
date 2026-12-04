@@ -10,10 +10,10 @@ export class AdminStorageService {
       configured: !!this.env.STORAGE_SERVICE_URL && !!this.env.STORAGE_SERVICE_TOKEN && !!this.env.STORAGE_ADMIN_TOKEN,
       enabled: this.env.STORAGE_SERVICE_ENABLED === "true",
     } };
-    const allowed = method === "GET" ? /^(spaces|rules|files|audit|credentials|spaces\/[a-z0-9-]+\/objects)$/
-      : method === "PUT" ? /^(spaces\/[a-z0-9-]+(\/directories)?|rules\/[a-z][a-z0-9.-]+|credentials\/[a-z0-9-]{1,48})$/
-      : method === "POST" ? /^(spaces\/[a-z0-9-]+\/test|files\/[a-f0-9-]+\/(download|reconcile))$/
-      : method === "DELETE" ? /^(files\/[a-f0-9-]+|spaces\/[a-z0-9-]+\/directories)$/ : null;
+    const allowed = method === "GET" ? /^(spaces|rules|files|audit|credentials|spaces\/[a-z0-9-]+\/objects|cloud-credentials)$/
+      : method === "PUT" ? /^(spaces\/[a-z0-9-]+(\/directories)?|rules\/[a-z][a-z0-9.-]+|credentials\/[a-z0-9-]{1,48}|cloud-credentials\/[a-z0-9-]{1,48})$/
+      : method === "POST" ? /^(spaces\/[a-z0-9-]+\/test|files\/[a-f0-9-]+\/(download|reconcile)|cloud-credentials\/import-spaces)$/
+      : method === "DELETE" ? /^(files\/[a-f0-9-]+|spaces\/[a-z0-9-]+\/directories|cloud-credentials\/[a-z0-9-]{1,48})$/ : null;
     if (!allowed?.test(path)) throw new AgentAttachmentError("接口不存在", 404);
     const response = await storageRequest(this.env, "/v1/admin/" + path + search, {
       method, body, headers: { "content-type": "application/json", "x-admin-user-id": String(actor) },

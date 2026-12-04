@@ -41,7 +41,7 @@ export class WechatCredentialService {
   deleteAdminCredential(): Promise<void> { return this.credentials.deleteWechatCredential(); }
 
   async resolve(fallbackAppId: string | undefined, fallbackAppSecret: string | undefined, encryptionKey: string | undefined): Promise<ResolvedWechatCredential> {
-    // Keep the existing environment-credential fallback when no decryption key is configured.
+    // Compatibility arguments contain only resolved administration settings.
     if (!encryptionKey && fallbackAppId && fallbackAppSecret) {
       return { kind: "configured", appId: fallbackAppId, appSecret: fallbackAppSecret,
         envVersion: wechatEnvironment(this.fallbackEnvironment) };

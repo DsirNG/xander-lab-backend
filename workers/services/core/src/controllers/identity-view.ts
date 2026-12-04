@@ -15,6 +15,8 @@ export function userInfo(user: IdentityUser) {
     tier: effectiveIdentityTier(user),
     tierExpiresAt: localDateTime(user.tierExpiresAt),
     email: user.email,
+    phoneBound: Boolean(user.phoneHash),
+    phoneMasked: user.phoneMasked ?? null,
     createdAt: localDateTime(user.createdAt),
   };
 }

@@ -7,10 +7,11 @@ import type { StorageServiceEnvironment } from "../mappers/http-managed-storage-
 /** Explicit allowlist; browser credentials never reach the domestic service. */
 export async function handleAdminStorageRequest(request: Request, env: StorageServiceEnvironment, auth: AgentAuthService): Promise<Response | null> {
   const url = new URL(request.url);
-  if (!url.pathname.startsWith("/api/admin/storage/")) return null;
+  const cloud = url.pathname === "/api/admin/cloud-credentials" || url.pathname.startsWith("/api/admin/cloud-credentials/");
+  if (!cloud && !url.pathname.startsWith("/api/admin/storage/")) return null;
   const actor = await auth.currentAdminUserId(request);
   if (actor instanceof Response) return actor;
-  const path = url.pathname.slice("/api/admin/storage/".length);
+  const path = cloud ? "cloud-credentials" + url.pathname.slice("/api/admin/cloud-credentials".length) : url.pathname.slice("/api/admin/storage/".length);
   try {
     let body: string | undefined;
     if (request.method === "PUT") {

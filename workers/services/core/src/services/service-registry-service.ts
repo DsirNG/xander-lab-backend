@@ -45,6 +45,42 @@ export class ServiceRegistryService {
     if (!service || service.lifecycle === "removed") return "missing";
     return await this.repository.save(id, { ...service, lifecycle: "removed" }, revision, actor, new Date(this.clock()).toISOString()) ? "removed" : "conflict";
   }
+  async autoRegister(entries: Array<Record<string, unknown>>, actor: number) {
+    const existing = await this.repository.list();
+    const seen = new Set(existing.map(item => `${item.environment.toLowerCase()}|${item.name.toLowerCase()}`));
+    const registered: string[] = [];
+    const skipped: string[] = [];
+    for (const raw of entries) {
+      const name = typeof raw.name === "string" ? raw.name.trim() : "";
+      const environment = typeof raw.environment === "string" ? raw.environment.trim() : "production";
+      if (!name) continue;
+      const key = `${environment.toLowerCase()}|${name.toLowerCase()}`;
+      if (seen.has(key)) {
+        skipped.push(name);
+        continue;
+      }
+      const saved = await this.save({
+        owner: "dinqor-cluster",
+        description: "",
+        intervalSeconds: 60,
+        failureThreshold: 3,
+        lifecycle: "active",
+        ...raw,
+        name,
+        environment,
+      }, actor);
+      if (typeof saved === "object") {
+        seen.add(key);
+        registered.push(name);
+      } else {
+        skipped.push(name);
+      }
+    }
+    if (registered.length > 0) {
+      await this.run();
+    }
+    return { registered, skipped };
+  }
   async run() {
     const now = this.clock();
     const claimed = await this.repository.claim(new Date(now).toISOString(), new Date(now + 45000).toISOString(), crypto.randomUUID());

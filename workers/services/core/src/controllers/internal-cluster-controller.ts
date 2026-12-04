@@ -1,5 +1,6 @@
 import { adminSuccess, apiError } from "@dinqor/worker-runtime";
 import type { ClusterTrafficService } from "../services/cluster-traffic-service.js";
+import type { SystemLogService } from "../services/system-log-service.js";
 
 export async function readJsonPayload(
   request: Request,
@@ -33,6 +34,7 @@ export async function readJsonPayload(
 export async function handleInternalClusterTrafficRequest(
   request: Request,
   service: ClusterTrafficService,
+  systemLogs?: SystemLogService,
 ): Promise<Response | null> {
   const url = new URL(request.url);
   if (
@@ -43,7 +45,15 @@ export async function handleInternalClusterTrafficRequest(
     if (body instanceof Response) return body;
     const result = await service.ingest(body.buckets ?? [], body.errors ?? []);
     if (!result) return apiError(400, "请求内容格式不正确");
-    return adminSuccess(result);
+    let logsIngested = 0;
+    if (systemLogs && Array.isArray(body.logs) && body.logs.length > 0) {
+      try {
+        logsIngested = await systemLogs.ingestRaw(body.logs);
+      } catch {
+        // Older D1 snapshots without admin_system_logs table must not break traffic ingestion.
+      }
+    }
+    return adminSuccess({ ...result, logsIngested });
   }
 
   if (

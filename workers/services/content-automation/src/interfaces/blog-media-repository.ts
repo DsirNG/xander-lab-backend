@@ -29,7 +29,8 @@ export interface BlogMediaInsert {
 }
 
 export interface BlogMediaRepository {
-  listImages(userId: number, contentType: string | null, keyword: string | null, limit: number): Promise<BlogMediaAsset[]>;
+  countImages(userId: number, contentType: string | null, keyword: string | null): Promise<number>;
+  listImages(userId: number, contentType: string | null, keyword: string | null, limit: number, offset?: number): Promise<BlogMediaAsset[]>;
   countAgentImages(userId: number): Promise<number>;
   listAgentImages(userId: number, limit: number, offset: number): Promise<BlogMediaAsset[]>;
   findOwned(userId: number, id: number): Promise<BlogMediaAsset | null>;

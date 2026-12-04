@@ -38,6 +38,12 @@ const storageCenter: Field[] = [
   field("STORAGE_SERVICE_TOKEN", "secret"),
   field("STORAGE_SERVICE_ENABLED", "boolean"),
 ];
+const storageConnectionKeys = ["STORAGE_SERVICE_URL", "STORAGE_SERVICE_TOKEN"] as const;
+
+/** A URL and its credential form one connection; never mix local and shared halves. */
+function storageConnectionIsLocal(values: Record<string, string>): boolean {
+  return storageConnectionKeys.some(key => Object.hasOwn(values, key));
+}
 const oss: Field[] = [
   field("ALIYUN_OSS_ENDPOINT"),
   field("ALIYUN_OSS_REGION"),
@@ -50,6 +56,7 @@ const oss: Field[] = [
 /** Global profiles stored in Core D1 and distributed to downstream Workers. */
 export const CONTROL_PLANE_SETTINGS_FIELDS: Record<ControlPlaneOwner, Field[]> = {
   shared: [
+    ...storageCenter.filter(f => f.key !== "STORAGE_SERVICE_ENABLED"),
     ...oss,
     field("MAIL_FROM"),
     field("RESEND_API_KEY", "secret"),
@@ -72,11 +79,24 @@ export const SHARED_TARGET_OWNERS: readonly SettingsOwner[] = [
   "bloghtml-preview",
 ];
 
-/** Only business settings are writable. Trust roots, auth/session policy and service topology stay deployment-owned. */
+/** Complete persisted field catalog. Public editing is partitioned by settingsSection; trust roots and topology remain deployment-owned. */
 export const SETTINGS_FIELDS: Record<SettingsOwner, Field[]> = {
   core: [
+    field("SERVICE_REGISTRY_ALLOWED_HOSTS"),
+    ...[
+      field("ALIYUN_PNVS_ENABLED", "boolean"),
+      field("ALIYUN_PNVS_ACCESS_KEY_ID", "secret"),
+      field("ALIYUN_PNVS_ACCESS_KEY_SECRET", "secret"),
+      field("ALIYUN_PNVS_SIGN_NAME"),
+      field("ALIYUN_PNVS_TEMPLATE_CODE"),
+      field("ALIYUN_PNVS_SCHEME_NAME"),
+      field("ALIYUN_PNVS_DAILY_LIMIT", "integer", 10000, 1),
+      field("ALIYUN_PNVS_PRIVACY_URL", "url"),
+      field("ALIYUN_PNVS_TERMS_URL", "url"),
+    ],
     ...oss,
     ...storageCenter,
+    field("STORAGE_ADMIN_TOKEN", "secret"),
     field("BILLING_ENABLED", "boolean"),
     ...[
       "GRANT_REGISTER",
@@ -115,6 +135,7 @@ export const SETTINGS_FIELDS: Record<SettingsOwner, Field[]> = {
     field("STORAGE_SERVICE_TOKEN", "secret"),
     field("STORAGE_ADMIN_TOKEN", "secret"),
     field("STORAGE_SERVICE_ENABLED", "boolean"),
+    field("AGENT_CHAT_ENABLED", "boolean"),
     field("AGENT_MCP_CLIENT_ENABLED", "boolean"),
     field("AGENT_WEB_SEARCH_ENABLED", "boolean"),
     field("TAVILY_API_KEY", "secret"),
@@ -191,6 +212,69 @@ export const SETTINGS_FIELDS: Record<SettingsOwner, Field[]> = {
     field("BLOG_HTML_PREVIEW_OSS_PREFIX"),
   ],
 };
+
+/** Shared with billing execution so administrators see the actual fallback policy. */
+export const BILLING_DEFAULTS = {
+  BILLING_ENABLED: "true",
+  BILLING_GRANT_REGISTER: "2000000",
+  BILLING_PRE_CHECK_MIN_BALANCE: "1000",
+  BILLING_INPUT_MILLI_PER_1K_TOKEN: "50",
+  BILLING_OUTPUT_MILLI_PER_1K_TOKEN: "200",
+  BILLING_CACHED_MILLI_PER_1K_TOKEN: "5",
+  BILLING_FLAT_EMAIL_REMINDER: "5000",
+  BILLING_FLAT_CSDN_PUBLISH: "10000",
+  BILLING_FLAT_JUEJIN_PUBLISH: "10000",
+  BILLING_MODEL_PRICES_JSON: "{}",
+} as const;
+
+/** One editing owner per field; encrypted legacy values remain readable during the UI split. */
+export type SettingsSection = "runtime" | "billing" | "payment" | "wechat" | "mail" | "models" | "search" | "platform" | "storage";
+export const SETTINGS_SECTIONS: readonly SettingsSection[] = ["runtime", "billing", "payment", "wechat", "mail", "models", "search", "platform", "storage"];
+
+const RUNTIME_SETTING_KEYS = new Set([
+  "SERVICE_REGISTRY_ALLOWED_HOSTS",
+  "CORS_ALLOWED_ORIGINS", "GATEWAY_RATE_LIMIT_ENABLED",
+  "GATEWAY_SOFT_RATE_LIMIT_PER_MINUTE", "GATEWAY_MAINTENANCE_SERVICES",
+  "GATEWAY_MAINTENANCE_MESSAGE", "STORAGE_SERVICE_URL", "STORAGE_SERVICE_TOKEN",
+  "STORAGE_SERVICE_ENABLED", "STORAGE_ADMIN_TOKEN", "PPT_RENDERER_URL",
+  "PPT_RENDERER_TOKEN", "DOCUMENT_CONVERTER_URL", "DOCUMENT_CONVERTER_TOKEN",
+  "AGENT_CHAT_ENABLED", "AGENT_MCP_CLIENT_ENABLED", "WEATHER_USER_AGENT", "WEATHER_GEOCODING_URL",
+  "WEATHER_FORECAST_URL", "RECITATION_ENABLED", "RECITATION_MAX_AUDIO_BYTES",
+  "RECITATION_WORKER_BATCH_SIZE", "RECITATION_STALE_CLAIM_SECONDS",
+  "PLATFORM_SELENIUM_URL", "PLATFORM_CSDN_AUTHORIZATION_TIMEOUT_SECONDS",
+  "PLATFORM_JUEJIN_AUTHORIZATION_TIMEOUT_SECONDS", "JUEJIN_API_BASE_URL",
+  "JUEJIN_CATALOG_FRESHNESS_HOURS", "BLOG_HTML_PREVIEW_PAGE_URL_PATTERN",
+  "BLOG_HTML_PREVIEW_FRAME_ANCESTORS", "BLOG_HTML_PREVIEW_TTL_SECONDS",
+  "BLOG_HTML_PREVIEW_MAX_CODE_BYTES", "BLOG_HTML_PREVIEW_RATE_LIMIT_MAX_REQUESTS",
+  "BLOG_HTML_PREVIEW_RATE_LIMIT_WINDOW_SECONDS",
+]);
+
+export function settingsSection(key: string): SettingsSection {
+  if (RUNTIME_SETTING_KEYS.has(key)) return "runtime";
+  if (key.startsWith("ALIYUN_PNVS_")) return "platform";
+  if (key.startsWith("BILLING_")) return "billing";
+  if (key.startsWith("ALIPAY_") || key.startsWith("WECHAT_VIRTUAL_PAY_")) return "payment";
+  if (key.startsWith("WECHAT_MINIAPP_")) return "wechat";
+  if (key === "MAIL_FROM" || key === "RESEND_API_KEY" || key.startsWith("EMAIL_REMINDER_")) return "mail";
+  if (key.includes("OSS") || key === "AGENT_MEDIA_PUBLIC_BASE_URL" || key === "CONTENT_MEDIA_PUBLIC_BASE_URL" || key === "PLATFORM_FILE_ACCESS_URL" || key === "BLOG_HTML_PREVIEW_STORAGE_MODE") return "storage";
+  if (key.startsWith("AGENT_MODEL_") || key.startsWith("AGENT_IMAGE_MODEL_") || key === "ADMIN_MODEL_GATEWAY_ENABLED") return "models";
+  if (key === "TAVILY_API_KEY" || key.includes("WEB_SEARCH_ENABLED")) return "search";
+  if ((key.startsWith("PLATFORM_CSDN_") && !key.endsWith("TIMEOUT_SECONDS")) || key.startsWith("MCP_") || key === "JUEJIN_DEFAULT_AID") return "platform";
+  throw new Error(`Setting requires an explicit editing owner: ${key}`);
+}
+
+export type SettingsSectionFilter = SettingsSection | "all";
+
+function publicSection(pathname: string, owner: AnySettingsOwner): SettingsSectionFilter | null {
+  if (pathname === `/api/admin/runtime-settings/${owner}`) return "runtime";
+  const prefix = `/api/admin/settings/${owner}/`;
+  if (!pathname.startsWith(prefix)) return null;
+  const section = pathname.slice(prefix.length);
+  if (section === "all") return "all";
+  return SETTINGS_SECTIONS.includes(section as SettingsSection) && section !== "runtime"
+    ? (section as SettingsSection)
+    : null;
+}
 
 export interface RuntimeSettingsEnvironment extends ServiceEnvironment {
   RUNTIME_SETTINGS_ENABLED?: string;
@@ -367,7 +451,7 @@ function fieldsFor(owner: AnySettingsOwner): Field[] {
 
 function isRuntimeEnabled(env: RuntimeSettingsEnvironment): boolean {
   if (env.RUNTIME_SETTINGS_ENABLED === "true") return true;
-  if (env.RUNTIME_SETTINGS_ENABLED !== undefined) return false;
+  if (env.RUNTIME_SETTINGS_ENCRYPTION_KEY) return true;
   try {
     return decode(env.MASTER_ENCRYPTION_KEY ?? "").byteLength === 32;
   } catch {
@@ -575,7 +659,7 @@ class RuntimeSettingsService {
   async overrides() {
     return this.read(await this.repository.find());
   }
-  async view() {
+  async view(section?: SettingsSectionFilter) {
     const [row, sharedRow, ready] = await Promise.all([
       this.repository.find(),
       this.repository.findShared(),
@@ -585,8 +669,8 @@ class RuntimeSettingsService {
       this.read(row),
       this.readShared(sharedRow),
     ]);
-    const environment = this.env as unknown as Record<string, unknown>;
     const specs = fieldsFor(this.owner);
+    const localStorage = storageConnectionIsLocal(values);
     return {
       owner: this.owner,
       enabled: isRuntimeEnabled(this.env),
@@ -596,28 +680,30 @@ class RuntimeSettingsService {
       sharedSyncedAt: sharedRow?.synced_at ?? null,
       updatedAt: row?.updated_at ?? null,
       updatedBy: row?.updated_by ?? null,
-      fields: specs.map((f) => {
+      ...(specs.some(f => f.key === "STORAGE_SERVICE_URL") ? {
+        storageConnection: {
+          mode: localStorage ? "local" : "shared",
+          sharedConfigured: storageConnectionKeys.every(key => !!sharedValues[key]),
+        },
+      } : {}),
+      fields: specs.filter((f) => !section || section === "all" || settingsSection(f.key) === section).map((f) => {
         const managed = Object.hasOwn(values, f.key);
-        const inherited = !managed && Object.hasOwn(sharedValues, f.key);
-        const value = managed
-          ? values[f.key]
-          : inherited
-            ? sharedValues[f.key]
-            : typeof environment[f.key] === "string"
-              ? (environment[f.key] as string)
-              : "";
-        const source = managed ? "admin" : inherited ? "shared" : "environment";
+        const inherited = !managed && !(localStorage && storageConnectionKeys.some(key => key === f.key)) && Object.hasOwn(sharedValues, f.key);
+        const rawValue = managed ? values[f.key] : inherited ? sharedValues[f.key] : unconfiguredValue(f);
+        const value = f.type === "boolean" ? String(rawValue === "true") : rawValue;
+        const source = managed ? "admin" : inherited ? "shared" : "unconfigured";
         return {
           ...f,
+          section: settingsSection(f.key),
           value: f.type === "secret" ? "" : value,
           ...(f.type === "secret" ? { maskedValue: maskSecret(value) } : {}),
-          configured: !!value,
+          configured: (managed || inherited) && !!value,
           source,
         };
       }),
     };
   }
-  async save(input: Record<string, unknown>, operator: number) {
+  async save(input: Record<string, unknown>, operator: number, section?: SettingsSectionFilter) {
     if (!isRuntimeEnabled(this.env))
       throw new RuntimeSettingsError(503, "Runtime settings are not enabled");
     if (
@@ -646,7 +732,7 @@ class RuntimeSettingsService {
       !keys.length ||
       keys.some(
         (k) =>
-          typeof k !== "string" || !specs.some((f) => f.key === k),
+          typeof k !== "string" || !specs.some((f) => f.key === k && (!section || section === "all" || settingsSection(f.key) === section)),
       ) ||
       new Set(keys).size !== keys.length
     )
@@ -687,7 +773,126 @@ class RuntimeSettingsService {
         "Runtime settings changed; refresh before saving",
       );
     clearIsolateCache(this.env.DB);
-    return this.view();
+    return this.view(section);
+  }
+  async bootstrap(
+    defaults: Record<string, unknown>,
+    operator: number,
+    mergeCsvKeys: Record<string, string[]> = {},
+  ) {
+    if (!isRuntimeEnabled(this.env))
+      throw new RuntimeSettingsError(503, "Runtime settings are not enabled");
+    const specs = fieldsFor(this.owner);
+    const rawEnv = this.env as unknown as Record<string, unknown>;
+    const [row, sharedRow] = await Promise.all([
+      this.repository.find(),
+      this.repository.findShared(),
+    ]);
+    const [values, sharedValues] = await Promise.all([
+      this.read(row),
+      this.readShared(sharedRow),
+    ]);
+    const appliedKeys: string[] = [];
+
+    for (const spec of specs) {
+      const csvMergeItems = mergeCsvKeys[spec.key];
+      if (csvMergeItems?.length) {
+        const currentCsv = values[spec.key] ?? "";
+        const envCsv = typeof rawEnv[spec.key] === "string" ? (rawEnv[spec.key] as string) : "";
+        const defaultCsv = typeof defaults[spec.key] === "string" ? (defaults[spec.key] as string) : "";
+        const merged = [
+          ...new Set(
+            [currentCsv, envCsv, defaultCsv, ...csvMergeItems]
+              .flatMap((part) => part.split(","))
+              .map((item) => item.trim())
+              .filter(Boolean),
+          ),
+        ].join(",");
+        if (merged && merged !== currentCsv) {
+          try {
+            validateFieldValue(spec.key, merged, spec);
+            values[spec.key] = merged;
+            appliedKeys.push(spec.key);
+          } catch {
+            // Skip invalid candidate without aborting remaining fields.
+          }
+        }
+        continue;
+      }
+
+      if (Object.hasOwn(values, spec.key) && values[spec.key] !== "") continue;
+      const localStorage = storageConnectionIsLocal(values);
+      const canInheritShared = !(
+        localStorage && storageConnectionKeys.some((key) => key === spec.key)
+      );
+      if (
+        canInheritShared &&
+        Object.hasOwn(sharedValues, spec.key) &&
+        sharedValues[spec.key] !== ""
+      ) {
+        continue;
+      }
+
+      const envCandidate =
+        typeof rawEnv[spec.key] === "string" && (rawEnv[spec.key] as string).trim()
+          ? (rawEnv[spec.key] as string).trim()
+          : undefined;
+      const defaultCandidate =
+        typeof defaults[spec.key] === "string" && (defaults[spec.key] as string).trim()
+          ? (defaults[spec.key] as string).trim()
+          : undefined;
+
+      for (const candidate of [envCandidate, defaultCandidate]) {
+        if (!candidate) continue;
+        try {
+          validateFieldValue(spec.key, candidate, spec);
+          values[spec.key] = candidate;
+          appliedKeys.push(spec.key);
+          break;
+        } catch {
+          // Try fallback default if legacy env value failed validation.
+        }
+      }
+    }
+
+    if (appliedKeys.length === 0) {
+      return {
+        owner: this.owner,
+        revision: row?.revision ?? 0,
+        appliedKeys: [] as string[],
+      };
+    }
+
+    if (new TextEncoder().encode(JSON.stringify(values)).byteLength > 60000) {
+      throw new RuntimeSettingsError(400, "Runtime settings exceed the size limit");
+    }
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const cipher = await crypto.subtle.encrypt(
+      {
+        name: "AES-GCM",
+        iv,
+        additionalData: new TextEncoder().encode(`runtime:${this.owner}:v1`),
+      },
+      await this.key(),
+      new TextEncoder().encode(JSON.stringify(values)),
+    );
+    const currentRevision = row?.revision ?? 0;
+    if (
+      !(await this.repository.save(
+        currentRevision,
+        `v1.${encode(iv)}.${encode(new Uint8Array(cipher))}`,
+        operator,
+        appliedKeys,
+      ))
+    ) {
+      throw new RuntimeSettingsError(409, "Runtime settings changed; retry bootstrap");
+    }
+    clearIsolateCache(this.env.DB);
+    return {
+      owner: this.owner,
+      revision: currentRevision + 1,
+      appliedKeys,
+    };
   }
   async applySharedPush(
     sharedRevision: number,
@@ -782,6 +987,12 @@ export async function resolveBootstrapEnvironment<
       }
     }
   }
+  for (const [tokenKey, target] of OUTGOING_SERVICE_TOKEN_TARGETS) {
+    const binding = tokenKey.slice(0, -"_TOKEN".length);
+    if (record[binding] && !record[binding + "_URL"]) {
+      ensureClone()[binding + "_URL"] = "https://" + target + ".internal";
+    }
+  }
   if (env.CLUSTER_INTERNAL_SECRET) {
     for (const [tokenKey, targetService] of OUTGOING_SERVICE_TOKEN_TARGETS) {
       if (targetService === owner) continue;
@@ -823,11 +1034,31 @@ const clusterService = (
   );
 };
 
+/** Only persisted administration values may populate editable business fields. */
+function unconfiguredValue(spec: Field): string {
+  return spec.type === "boolean" ? "false" : "";
+}
+
+function withoutDeploymentSettings<E extends RuntimeSettingsEnvironment>(env: E, owner: SettingsOwner): E {
+  return Object.assign({ ...env }, Object.fromEntries(fieldsFor(owner).map(spec => [spec.key, unconfiguredValue(spec)]))) as E;
+}
+
+function applyManagedSettings<E extends RuntimeSettingsEnvironment>(env: E, owner: SettingsOwner, shared: Record<string, string>, overrides: Record<string, string>): E {
+  const result = Object.assign({ ...env }, shared, overrides) as Record<string, unknown>;
+  if (storageConnectionIsLocal(overrides)) {
+    for (const key of storageConnectionKeys) result[key] = overrides[key] ?? "";
+  }
+  for (const spec of fieldsFor(owner)) {
+    if (spec.type === "boolean") result[spec.key] = String(result[spec.key] === "true");
+  }
+  return result as E;
+}
+
 /** Uses a 30s per-isolate cache invalidated immediately on writes; never mutates the shared Worker env. */
 export async function resolveRuntimeSettings<
   E extends RuntimeSettingsEnvironment,
 >(env: E, owner: SettingsOwner): Promise<E> {
-  const baseEnv = await resolveBootstrapEnvironment(env, owner);
+  const baseEnv = withoutDeploymentSettings(await resolveBootstrapEnvironment(env, owner), owner);
   if (!isRuntimeEnabled(baseEnv)) return baseEnv;
   if (!baseEnv.DB)
     throw new RuntimeSettingsError(
@@ -840,7 +1071,7 @@ export async function resolveRuntimeSettings<
   let dbMap = isolateSettingsCache.get(baseEnv.DB);
   const hit = dbMap?.get(keyFingerprint);
   if (hit && hit.expiresAt > now) {
-    return Object.assign({ ...baseEnv }, hit.shared, hit.overrides) as E;
+    return applyManagedSettings(baseEnv, owner, hit.shared, hit.overrides);
   }
 
   const layers = await service(baseEnv, owner).resolvedLayers();
@@ -853,7 +1084,7 @@ export async function resolveRuntimeSettings<
     overrides: layers.overrides,
     shared: layers.shared,
   });
-  return Object.assign({ ...baseEnv }, layers.shared, layers.overrides) as E;
+  return applyManagedSettings(baseEnv, owner, layers.shared, layers.overrides);
 }
 
 async function readSettingsBody(request: Request): Promise<Record<string, unknown> | Response> {
@@ -895,6 +1126,36 @@ export async function handleRuntimeSettings(
 ): Promise<Response | null> {
   const pathname = new URL(request.url).pathname;
 
+  if (pathname === "/internal/admin/bootstrap-runtime-settings") {
+    if (request.method !== "POST") return apiError(405, "Method not allowed");
+    const payload = await readSettingsBody(request);
+    if (payload instanceof Response) return payload;
+    const defaults =
+      payload.defaults && typeof payload.defaults === "object" && !Array.isArray(payload.defaults)
+        ? (payload.defaults as Record<string, unknown>)
+        : {};
+    const mergeCsv =
+      payload.mergeCsv && typeof payload.mergeCsv === "object" && !Array.isArray(payload.mergeCsv)
+        ? Object.fromEntries(
+            Object.entries(payload.mergeCsv as Record<string, unknown>).filter(
+              (entry): entry is [string, string[]] =>
+                Array.isArray(entry[1]) && entry[1].every((item) => typeof item === "string"),
+            ),
+          )
+        : {};
+    const operator =
+      typeof payload.operator === "number" && Number.isSafeInteger(payload.operator)
+        ? payload.operator
+        : 0;
+    try {
+      return adminSuccess(await service(env, owner).bootstrap(defaults, operator, mergeCsv));
+    } catch (error) {
+      return error instanceof RuntimeSettingsError
+        ? apiError(error.status, error.message)
+        : apiError(503, "Runtime settings are unavailable");
+    }
+  }
+
   if (pathname === "/internal/admin/shared-runtime-settings") {
     if (request.method !== "PUT") return apiError(405, "Method not allowed");
     const payload = await readSettingsBody(request);
@@ -922,16 +1183,17 @@ export async function handleRuntimeSettings(
     }
   }
 
-  if (pathname !== `/api/admin/runtime-settings/${owner}`) return null;
+  const section = publicSection(pathname, owner);
+  if (!section) return null;
   const admin = await authorize();
   if (admin instanceof Response) return admin;
   try {
     const settings = service(env, owner);
-    if (request.method === "GET") return adminSuccess(await settings.view());
+    if (request.method === "GET") return adminSuccess(await settings.view(section));
     if (request.method !== "PUT") return apiError(405, "Method not allowed");
     const input = await readSettingsBody(request);
     if (input instanceof Response) return input;
-    return adminSuccess(await settings.save(input, admin));
+    return adminSuccess(await settings.save(input, admin, section));
   } catch (error) {
     return error instanceof RuntimeSettingsError
       ? apiError(error.status, error.message)
@@ -946,6 +1208,46 @@ export async function handleControlPlaneSettings(
   authorize: () => Promise<number | Response>,
 ): Promise<Response | null> {
   const pathname = new URL(request.url).pathname;
+
+  const bootstrapClusterMatch = pathname.match(
+    /^\/internal\/admin\/cluster-settings\/(shared|gateway)\/bootstrap$/,
+  );
+  if (bootstrapClusterMatch) {
+    if (request.method !== "POST") return apiError(405, "Method not allowed");
+    const scope = bootstrapClusterMatch[1] as ControlPlaneOwner;
+    const payload = await readSettingsBody(request);
+    if (payload instanceof Response) return payload;
+    const defaults =
+      payload.defaults && typeof payload.defaults === "object" && !Array.isArray(payload.defaults)
+        ? (payload.defaults as Record<string, unknown>)
+        : {};
+    const mergeCsv =
+      payload.mergeCsv && typeof payload.mergeCsv === "object" && !Array.isArray(payload.mergeCsv)
+        ? Object.fromEntries(
+            Object.entries(payload.mergeCsv as Record<string, unknown>).filter(
+              (entry): entry is [string, string[]] =>
+                Array.isArray(entry[1]) && entry[1].every((item) => typeof item === "string"),
+            ),
+          )
+        : {};
+    const operator =
+      typeof payload.operator === "number" && Number.isSafeInteger(payload.operator)
+        ? payload.operator
+        : 0;
+    try {
+      const settings = clusterService(env, scope);
+      const result = await settings.bootstrap(defaults, operator, mergeCsv);
+      const rawValues = await settings.overrides();
+      if (scope === "shared") {
+        await service(env, "core").applySharedPush(result.revision, rawValues);
+      }
+      return adminSuccess({ ...result, values: rawValues });
+    } catch (error) {
+      return error instanceof RuntimeSettingsError
+        ? apiError(error.status, error.message)
+        : apiError(503, "Runtime settings are unavailable");
+    }
+  }
 
   const internalMatch = pathname.match(
     /^\/internal\/admin\/cluster-settings\/(shared|gateway)$/,
@@ -995,20 +1297,20 @@ export async function handleControlPlaneSettings(
     }
   }
 
-  const adminMatch = pathname.match(
-    /^\/api\/admin\/runtime-settings\/(shared|gateway)$/,
-  );
+  const adminMatch = pathname.match(/^\/api\/admin\/(?:runtime-settings|settings)\/(shared|gateway)(?:\/[^/]+)?$/);
   if (!adminMatch) return null;
   const scope = adminMatch[1] as ControlPlaneOwner;
+  const section = publicSection(pathname, scope);
+  if (!section) return null;
   const admin = await authorize();
   if (admin instanceof Response) return admin;
   try {
     const settings = clusterService(env, scope);
-    if (request.method === "GET") return adminSuccess(await settings.view());
+    if (request.method === "GET") return adminSuccess(await settings.view(section));
     if (request.method !== "PUT") return apiError(405, "Method not allowed");
     const input = await readSettingsBody(request);
     if (input instanceof Response) return input;
-    const saved = await settings.save(input, admin);
+    const saved = await settings.save(input, admin, section);
     if (scope === "shared") {
       const sharedValues = await settings.overrides();
       if (isRuntimeEnabled(env)) {

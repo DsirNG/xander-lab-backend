@@ -93,6 +93,78 @@ class StorageTests(unittest.TestCase):
         self.assertIn('photos/agent/42/', reply.json()['data']['url'])
         self.assertEqual(401, self.client.get('/v1/objects/blog.media', params={'key': key}).status_code)
 
+    def test_cloud_profiles_are_write_only_and_revisions_guard_rotation(self):
+        root = '/v1/admin/cloud-credentials'
+        draft = {'name': 'Phone RAM', 'revision': 0, 'is_default': False,
+                 'credentials': {'accessKeyId': 'phone-id', 'accessKeySecret': 'phone-secret'}}
+        self.assertEqual(200, self.client.put(root + '/phone', headers=self.admin, json=draft).status_code)
+        self.assertEqual(409, self.client.put(root + '/phone', headers=self.admin, json=draft).status_code)
+        listed = self.client.get(root, headers=self.admin)
+        self.assertNotIn('phone-id', listed.text)
+        self.assertNotIn('phone-secret', listed.text)
+        row = listed.json()['data']['records'][0]
+        self.assertEqual(1, row['revision'])
+        self.assertEqual(200, self.client.put(root + '/phone', headers=self.admin, json={
+            'name': 'Renamed', 'revision': 1, 'is_default': False}).status_code)
+        with self.store.db() as db:
+            encrypted = db.execute("SELECT ciphertext FROM credential_profiles WHERE id='phone'").fetchone()[0]
+        self.assertNotIn('phone-secret', encrypted)
+        self.assertEqual('phone-secret', self.store.decrypt(encrypted)['accessKeySecret'])
+        self.assertEqual(409, self.client.delete(root + '/phone?revision=1', headers=self.admin).status_code)
+        self.assertEqual(200, self.client.delete(root + '/phone?revision=2', headers=self.admin).status_code)
+
+    def test_cloud_binding_is_scoped_authenticated_and_blocks_delete(self):
+        root = '/v1/admin/cloud-credentials'
+        self.store.save_cloud_credential('phone', {'name': 'Phone', 'revision': 0, 'is_default': False,
+            'credentials': {'accessKeyId': 'phone-id', 'accessKeySecret': 'phone-secret'}}, '1')
+        payload = {'credential_id': 'phone', 'revision': 0}
+        self.assertEqual(401, self.client.put(root + '/phone-binding', headers=self.service, json=payload).status_code)
+        self.assertEqual(200, self.client.put(root + '/phone-binding', headers=self.admin, json=payload).status_code)
+        self.assertEqual(409, self.client.put(root + '/phone-binding', headers=self.admin, json=payload).status_code)
+        self.assertEqual(409, self.client.delete(root + '/phone?revision=1', headers=self.admin).status_code)
+        self.assertEqual(401, self.client.get('/v1/service-credentials/phone-login').status_code)
+        resolved = self.client.get('/v1/service-credentials/phone-login', headers=self.service)
+        self.assertEqual('phone-secret', resolved.json()['data']['accessKeySecret'])
+        self.assertEqual('private, no-store', resolved.headers['cache-control'])
+        self.assertEqual(404, self.client.get('/v1/service-credentials/phone', headers=self.service).status_code)
+
+    def test_import_keeps_space_credentials_identical_and_is_repeatable(self):
+        previous = self.store.space('test')[1]
+        self.assertEqual({'imported': 1}, self.store.import_inline_credentials('1'))
+        self.assertEqual(previous, self.store.space('test')[1])
+        self.assertEqual({'imported': 0}, self.store.import_inline_credentials('1'))
+        row = self.store.cloud_credentials()['records'][0]
+        self.assertEqual('test', row['usages'][0]['id'])
+        with self.assertRaises(StorageError) as caught:
+            self.store.remove_cloud_credential(row['id'], row['revision'], '1')
+        self.assertEqual(409, caught.exception.status)
+
+    def test_phone_import_requires_admin_token_and_never_merges_or_overwrites(self):
+        path = '/v1/service-credentials/phone-login'
+        keys = {'accessKeyId': 'phone-id', 'accessKeySecret': 'phone-secret'}
+        self.assertIsNone(self.store.resolve_phone_credential())
+        self.assertEqual(401, self.client.post(path, headers={**self.service, 'x-admin-user-id': '1'}, json=keys).status_code)
+        self.assertEqual(200, self.client.post(path, headers=self.admin, json=keys).status_code)
+        self.assertEqual(409, self.client.post(path, headers=self.admin, json=keys).status_code)
+        self.assertEqual(keys, self.store.resolve_phone_credential())
+        self.assertNotIn('phone-secret', self.client.get('/v1/admin/cloud-credentials', headers=self.admin).text)
+
+    def test_cloud_migration_preserves_existing_profiles_and_is_explicit(self):
+        self.store.save_credential_profile('original', {'name': 'Original', 'is_default': True,
+            'credentials': {'accessKeyId': 'original-id', 'accessKeySecret': 'original-secret'}}, '1')
+        with self.store.db() as db:
+            db.execute('DROP TABLE credential_bindings')
+            db.execute('ALTER TABLE credential_profiles DROP COLUMN revision')
+            db.execute('PRAGMA user_version=3')
+        self.assertEqual(503, self.client.get('/health').status_code)
+        self.store.migrate_cloud_credentials()
+        self.store.migrate_cloud_credentials()
+        self.assertEqual(200, self.client.get('/health').status_code)
+        self.assertEqual('original', self.store.cloud_credentials()['records'][0]['id'])
+        with self.store.db() as db:
+            encrypted = db.execute("SELECT ciphertext FROM credential_profiles WHERE id='original'").fetchone()[0]
+        self.assertEqual('original-secret', self.store.decrypt(encrypted)['accessKeySecret'])
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.oss = FakeOss()

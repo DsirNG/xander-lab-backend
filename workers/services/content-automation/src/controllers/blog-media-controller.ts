@@ -7,6 +7,8 @@ const MAX_MULTIPART_BYTES = MAX_IMAGE_BYTES + 64 * 1024;
 const MAX_INTERNAL_JSON_BYTES = 32 * 1024;
 const USER_ID = /^[1-9]\d{0,17}$/;
 const PUBLIC_MEDIA_PATH = "/api/public/blog/media/";
+// Keep per-request signing fan-out bounded so storage-service concurrency gates stay healthy.
+const SIGN_CONCURRENCY = 3;
 
 function success(data: unknown): Response {
   return jsonResponse({ code: 200, message: "success", data });
@@ -14,7 +16,32 @@ function success(data: unknown): Response {
 
 function errorResponse(error: unknown): Response {
   if (error instanceof BlogMediaInputError) return apiError(error.status, error.message);
+  const status = typeof (error as { status?: unknown })?.status === "number"
+    ? (error as { status: number }).status
+    : undefined;
+  console.error("content.media.request-failed", {
+    error: error instanceof Error ? error.name : "UnknownError",
+    status,
+  });
   return apiError(503, "媒体服务暂不可用");
+}
+
+async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  limit: number,
+  mapper: (item: T) => Promise<R>,
+): Promise<R[]> {
+  if (items.length === 0) return [];
+  const results = new Array<R>(items.length);
+  let cursor = 0;
+  const workerCount = Math.min(Math.max(limit, 1), items.length);
+  await Promise.all(Array.from({ length: workerCount }, async () => {
+    while (cursor < items.length) {
+      const index = cursor++;
+      results[index] = await mapper(items[index]);
+    }
+  }));
+  return results;
 }
 
 function publicImageUrl(request: Request, storedName: string, publicMediaBaseUrl?: string): string {
@@ -29,6 +56,28 @@ function publicImageUrl(request: Request, storedName: string, publicMediaBaseUrl
   return url.toString();
 }
 
+async function resolvePresentationUrl(
+  request: Request,
+  storedName: string,
+  publicMediaBaseUrl?: string,
+  service?: BlogMediaService,
+): Promise<string> {
+  const fallback = publicImageUrl(request, storedName, publicMediaBaseUrl);
+  if (!service) return fallback;
+  try {
+    return await service.presentationUrl(storedName, fallback);
+  } catch (error) {
+    // Fall back to the public proxy URL so a single missing or transient signing failure does not fail the whole list.
+    console.warn("content.media.presentation-url-fallback", {
+      error: error instanceof Error ? error.name : "UnknownError",
+      status: typeof (error as { status?: unknown })?.status === "number"
+        ? (error as { status: number }).status
+        : undefined,
+    });
+    return fallback;
+  }
+}
+
 async function publicMediaAsset<T extends { url: string; storedName: string | null }>(
   request: Request,
   asset: T,
@@ -36,7 +85,7 @@ async function publicMediaAsset<T extends { url: string; storedName: string | nu
   service?: BlogMediaService,
 ): Promise<T> {
   return asset.storedName && isPublicBlogImageObjectKey(asset.storedName)
-    ? { ...asset, url: await service?.presentationUrl(asset.storedName, publicImageUrl(request, asset.storedName, publicMediaBaseUrl)) ?? publicImageUrl(request, asset.storedName, publicMediaBaseUrl) }
+    ? { ...asset, url: await resolvePresentationUrl(request, asset.storedName, publicMediaBaseUrl, service) }
     : asset;
 }
 
@@ -48,7 +97,7 @@ async function publicAgentImage<T extends { url: string; storedName: string | nu
 ) {
   const { storedName, ...asset } = image;
   return storedName && isPublicBlogImageObjectKey(storedName)
-    ? { ...asset, url: await service?.presentationUrl(storedName, publicImageUrl(request, storedName, publicMediaBaseUrl)) ?? publicImageUrl(request, storedName, publicMediaBaseUrl) }
+    ? { ...asset, url: await resolvePresentationUrl(request, storedName, publicMediaBaseUrl, service) }
     : asset;
 }
 
@@ -152,9 +201,37 @@ export async function handleBlogMediaRequest(
   if (request.method === "GET" && url.pathname === "/api/blog/media/images") {
     const userId = projectedUserId(request);
     if (userId === null) return apiError(401, "未登录或登录已过期");
+    const paginated = url.searchParams.has("page") || url.searchParams.has("size");
+    if (paginated) {
+      const page = queryInteger(url.searchParams.get("page"), 1);
+      const size = queryInteger(url.searchParams.get("size"), 24);
+      if (page === null || size === null) return apiError(400, "分页参数无效");
+      try {
+        const result = await service.imagesPage(
+          userId,
+          url.searchParams.get("scope") ?? "all",
+          url.searchParams.get("keyword"),
+          page,
+          size,
+        );
+        return success({
+          ...result,
+          records: await mapWithConcurrency(
+            result.records,
+            SIGN_CONCURRENCY,
+            (image) => publicMediaAsset(request, image, publicMediaBaseUrl, service),
+          ),
+        });
+      }
+      catch (error) { return errorResponse(error); }
+    }
     try {
       const images = await service.images(userId, url.searchParams.get("scope") ?? "recent", url.searchParams.get("keyword"));
-      return success(await Promise.all(images.map((image) => publicMediaAsset(request, image, publicMediaBaseUrl, service))));
+      return success(await mapWithConcurrency(
+        images,
+        SIGN_CONCURRENCY,
+        (image) => publicMediaAsset(request, image, publicMediaBaseUrl, service),
+      ));
     }
     catch (error) { return errorResponse(error); }
   }
@@ -168,7 +245,11 @@ export async function handleBlogMediaRequest(
       const result = await service.agentImages(userId, page, size);
       return success({
         ...result,
-        records: await Promise.all(result.records.map((image) => publicAgentImage(request, image, publicMediaBaseUrl, service))),
+        records: await mapWithConcurrency(
+          result.records,
+          SIGN_CONCURRENCY,
+          (image) => publicAgentImage(request, image, publicMediaBaseUrl, service),
+        ),
       });
     }
     catch (error) { return errorResponse(error); }
@@ -236,7 +317,11 @@ export async function handleBlogMediaRequest(
     if (userId === null || taskId === null) return apiError(400, "Agent 任务 ID 无效");
     try {
       const assets = await service.listByTask(userId, taskId);
-      return jsonResponse(await Promise.all(assets.map((asset) => publicMediaAsset(request, asset, publicMediaBaseUrl, service))));
+      return jsonResponse(await mapWithConcurrency(
+        assets,
+        SIGN_CONCURRENCY,
+        (asset) => publicMediaAsset(request, asset, publicMediaBaseUrl, service),
+      ));
     }
     catch (error) { return errorResponse(error); }
   }

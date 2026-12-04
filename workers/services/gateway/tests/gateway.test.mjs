@@ -3,6 +3,8 @@ import { createHmac } from "node:crypto";
 import test from "node:test";
 import gatewayWorker from "../.test-build/index.js";
 
+import { refreshGatewayDynamicConfig } from "../.test-build/cluster-control.js";
+let managedRateLimit = false;
 const secret = "gateway-local-test-secret-with-at-least-32-bytes";
 
 test("web search settings routes require ADMIN and forward to Agent rather than Core", async () => {
@@ -87,8 +89,16 @@ function environment() {
 
 async function withFetch(mockFetch, action) {
   const originalFetch = globalThis.fetch;
-  globalThis.fetch = mockFetch;
+  globalThis.fetch = (input, init) => {
+    if (new URL(input instanceof Request ? input.url : String(input)).pathname === "/internal/admin/cluster-settings/gateway") {
+      return Promise.resolve(Response.json({ code: 200, data: { revision: 1, values: {
+        CORS_ALLOWED_ORIGINS: "https://app.example", GATEWAY_RATE_LIMIT_ENABLED: String(managedRateLimit),
+      } } }));
+    }
+    return mockFetch(input, init);
+  };
   try {
+    await refreshGatewayDynamicConfig(environment());
     return await action();
   } finally {
     globalThis.fetch = originalFetch;
@@ -478,6 +488,7 @@ test("optional public writes continue anonymously when the bearer token is inval
 test("coarse rate limiting keys requests by route and authenticated user or edge IP", async () => {
   let rateKey;
   let upstreamCalled = false;
+  managedRateLimit = true;
   const env = {
     ...environment(),
     GATEWAY_RATE_LIMIT_ENABLED: "true",
@@ -505,6 +516,7 @@ test("coarse rate limiting keys requests by route and authenticated user or edge
     assert.equal(rateKey, "core:POST:/api/auth/login:198.51.100.25");
     assert.equal(upstreamCalled, false);
   });
+  managedRateLimit = false;
 });
 
 test("Swagger UI and OpenAPI docs are public and generated from the Gateway route manifest", async () => {
@@ -587,6 +599,15 @@ test("internal immediate-email sending is never exposed through the public Gatew
 test("operations, quota and mail routes require admin and route to the owning service", async () => {
   const routes = [
     ["GET", "/runtime-settings/core", "core"],
+    ["GET", "/settings/core/billing", "core"],
+    ["PUT", "/settings/core/billing", "core"],
+    ["GET", "/settings/shared/storage", "core"],
+    ["PUT", "/settings/shared/mail", "core"],
+    ["GET", "/settings/agent/models", "agent"],
+    ["PUT", "/settings/agent/search", "agent"],
+    ["PUT", "/settings/payment/payment", "payment"],
+    ["PUT", "/settings/platform-integration/platform", "integration"],
+    ["GET", "/settings/content-automation/mail", "content"],
     ["PUT", "/runtime-settings/core", "core"],
     ["GET", "/runtime-settings/agent", "agent"],
     ["PUT", "/runtime-settings/agent", "agent"],
@@ -738,4 +759,35 @@ test("attachment byte downloads require a verified owner and retain binary respo
     assert.equal(response.headers.get("access-control-allow-origin"), "https://app.example");
     assert.deepEqual([...new Uint8Array(await response.arrayBuffer())], [1, 2, 3]);
   });
+});
+
+test("authenticator routes reject anonymous access and forward authenticated requests to Core", async () => {
+  const routes = [
+    ["GET", "/api/authenticator/accounts"],
+    ["POST", "/api/authenticator/accounts"],
+    ["POST", "/api/authenticator/accounts/import"],
+    ["PUT", "/api/authenticator/accounts/abcdef0123456789"],
+    ["DELETE", "/api/authenticator/accounts/abcdef0123456789"],
+    ["POST", "/api/authenticator/accounts/abcdef0123456789/export"],
+  ];
+  for (const [method, path] of routes) {
+    let forwarded;
+    await withFetch(async (input, init) => {
+      forwarded = asRequest(input, init);
+      return Response.json({ code: 200, message: "success", data: {} }, { headers: { "cache-control": "no-store" } });
+    }, async () => {
+      const url = `https://gateway.example${path}`;
+      assert.equal((await gatewayWorker.fetch(new Request(url, { method }), environment())).status, 401);
+      assert.equal(forwarded, undefined);
+      const authed = await gatewayWorker.fetch(new Request(url, {
+        method,
+        headers: { authorization: `Bearer ${signToken()}`, "x-user-id": "999" },
+      }), environment());
+      assert.equal(authed.status, 200);
+      assert.equal(new URL(forwarded.url).origin, "https://core.example");
+      assert.equal(new URL(forwarded.url).pathname, path);
+      assert.equal(forwarded.headers.get("x-user-id"), null);
+      assert.match(forwarded.headers.get("authorization"), /^Bearer /);
+    });
+  }
 });

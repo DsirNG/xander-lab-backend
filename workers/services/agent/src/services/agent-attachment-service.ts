@@ -14,10 +14,24 @@ const MAX_BYTES = 20 * 1024 * 1024;
 /** Prompt budget for extracted attachment text: one long document fits, five cannot flood the context. */
 export const MODEL_TEXT_BUDGET = { perFile: 30_000, total: 60_000 };
 const MAX_NAME_LENGTH = 255;
+export const AUDIO_EXTENSIONS = new Set(["mp3", "m4a", "wav", "aac", "ogg", "opus", "flac", "webm"]);
+const AUDIO_MIME_TYPES = new Set([
+  "audio/mpeg", "audio/mp3", "audio/mp4", "audio/x-m4a", "audio/m4a", "audio/wav", "audio/x-wav",
+  "audio/wave", "audio/aac", "audio/x-aac", "audio/ogg", "audio/opus", "audio/flac", "audio/x-flac", "audio/webm",
+]);
 const ALLOWED_EXTENSIONS = new Set([
   "png", "jpg", "jpeg", "webp", "gif", "pdf", "txt", "md", "json", "html", "xml", "doc", "docx",
   "rtf", "odt", "ppt", "pptx", "csv", "xls", "xlsx", "tsv", "java", "js", "jsx", "ts", "tsx", "py", "css",
+  ...AUDIO_EXTENSIONS,
 ]);
+
+export function isAudioAttachment(name: string, contentType: string): boolean {
+  const mime = contentType.toLowerCase().split(";")[0].trim();
+  if (mime.startsWith("audio/") || AUDIO_MIME_TYPES.has(mime)) return true;
+  const dot = name.trim().lastIndexOf(".");
+  if (dot < 0) return false;
+  return AUDIO_EXTENSIONS.has(name.trim().slice(dot + 1).toLowerCase());
+}
 
 export class AgentAttachmentError extends Error {
   constructor(message: string, readonly status = 400) {
@@ -45,7 +59,11 @@ export class AgentAttachmentService {
     if (file.size > MAX_BYTES) throw new AgentAttachmentError("单个附件不能超过20MB", 413);
     const name = file.name.trim().slice(0, MAX_NAME_LENGTH) || "attachment";
     const extension = name.toLowerCase().split(".").at(-1) ?? "";
-    if (!name.includes(".") || !ALLOWED_EXTENSIONS.has(extension)) throw new AgentAttachmentError("暂不支持该附件格式");
+    // Managed storage owns the purpose whitelist; retain defaults for legacy OSS.
+    if (!name.includes(".") || !/^[a-z0-9]{1,20}$/.test(extension)
+      || (!this.storage.usesConfiguredFileRules && !ALLOWED_EXTENSIONS.has(extension))) {
+      throw new AgentAttachmentError("暂不支持该附件格式");
+    }
     const contentType = file.type.trim().slice(0, 120) || "application/octet-stream";
     let objectKey = `${userId}/${crypto.randomUUID()}.${extension}`;
     let stage = "oss-write";
@@ -177,9 +195,12 @@ export class AgentAttachmentService {
   }
 
   private async extractForModel(row: AgentAttachmentRecord): Promise<
-    { kind: "image" } | { kind: "file"; reason: NonNullable<AgentAttachmentModelContext["reason"]> } | { kind: "text"; text: string; chars: number }
+    { kind: "image" } | { kind: "audio" } | { kind: "file"; reason: NonNullable<AgentAttachmentModelContext["reason"]> } | { kind: "text"; text: string; chars: number }
   > {
     if (row.contentType.toLowerCase().startsWith("image/")) return { kind: "image" };
+    if (!row.objectKey.startsWith("content-media/") && isAudioAttachment(row.name, row.contentType)) {
+      return { kind: "audio" };
+    }
     if (!canExtractAttachmentText(row.name, row.contentType) || row.objectKey.startsWith("content-media/")) {
       return { kind: "file", reason: "unsupported_format" };
     }

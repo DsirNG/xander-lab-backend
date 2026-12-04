@@ -3,6 +3,7 @@ import {
   healthResponse,
   readyResponse,
   verifyAccessToken,
+  verifyServiceRequestToken,
   fetchWithServiceBinding,
   type AccessTokenClaims,
   type WorkerExecutionContextLike,
@@ -13,8 +14,9 @@ import { ROUTES } from "./routes.generated.js";
 import { localizeApiResponse } from "./api-language.js";
 import {
   checkSoftRateLimit,
-  currentGatewayDynamicConfig,
+  resolveGatewayDynamicConfig,
   fanoutSharedSettings,
+  handleClusterBootstrapRequest,
   handleGatewayTopologyRequest,
   handleGatewayTrafficReportRequest,
   handleServiceGovernanceUpdateRequest,
@@ -496,9 +498,7 @@ async function applyCoarseRateLimit(
     return limited;
   }
 
-  const rateLimitEnabled = dynamicConfig.rateLimitEnabled !== undefined
-    ? dynamicConfig.rateLimitEnabled
-    : env.GATEWAY_RATE_LIMIT_ENABLED === "true";
+  const rateLimitEnabled = dynamicConfig.rateLimitEnabled === true;
   if (!rateLimitEnabled) return null;
   if (!env.GATEWAY_RATE_LIMITER) return apiError(503, "请求限流服务尚未配置");
 
@@ -527,7 +527,7 @@ function corsContext(
   const preflight = request.method === "OPTIONS";
   if (!origin) return { origin: null, allowed: true, preflight };
 
-  const rawOrigins = dynamicConfig.corsAllowedOrigins || env.CORS_ALLOWED_ORIGINS || "https://dinqor.cn";
+  const rawOrigins = dynamicConfig.corsAllowedOrigins || "";
   const configured = rawOrigins
     .split(",")
     .map((candidate) => candidate.trim())
@@ -614,6 +614,37 @@ function validPreflightMethod(request: Request): boolean {
   return !method || CORS_METHODS.includes(method.toUpperCase());
 }
 
+const SENSITIVE_QUERY_KEYS = /(token|secret|password|passwd|key|code|signature|auth|ticket|credential)/i;
+
+function sanitizeLogPath(url: URL): string {
+  if (!url.search) return url.pathname.slice(0, 512);
+  const safe = new URLSearchParams();
+  url.searchParams.forEach((value, key) => {
+    safe.append(key, SENSITIVE_QUERY_KEYS.test(key) ? "[REDACTED]" : value.slice(0, 120));
+  });
+  const qs = safe.toString();
+  return (qs ? `${url.pathname}?${qs}` : url.pathname).slice(0, 512);
+}
+
+async function extractErrorMessage(response: Response): Promise<string | undefined> {
+  if (response.status < 400) return undefined;
+  const contentType = response.headers.get("content-type") ?? "";
+  if (!contentType.toLowerCase().includes("application/json")) return undefined;
+  try {
+    const payload: unknown = await response.clone().json();
+    if (!isRecord(payload)) return undefined;
+    const raw = typeof payload.message === "string"
+      ? payload.message
+      : typeof payload.error === "string"
+        ? payload.error
+        : "";
+    const trimmed = raw.trim();
+    return trimmed ? trimmed.slice(0, 300) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export default {
   async fetch(
     request: Request,
@@ -625,7 +656,7 @@ export default {
     const url = new URL(request.url);
     const traceId = correlationId(request.headers.get("x-trace-id"));
     const requestId = correlationId(request.headers.get("x-request-id"));
-    const dynamicConfig = currentGatewayDynamicConfig(env, context);
+    const dynamicConfig = await resolveGatewayDynamicConfig(env);
     const cors = corsContext(request, env, dynamicConfig);
     const finish = async (response: Response) => {
       const result = finishResponse(await localizeApiResponse(response, request), traceId, cors, request);
@@ -634,6 +665,13 @@ export default {
       result.headers.append("server-timing", [...timings, `gateway;dur=${(performance.now() - started).toFixed(1)}`].join(", "));
       return result;
     };
+
+    if (request.method === "POST" && url.pathname === "/internal/admin/bootstrap-config") {
+      if (!(await verifyServiceRequestToken(request.headers.get("x-dinqor-service-token"), "gateway", env))) {
+        return apiError(401, "Service authentication required");
+      }
+      return handleClusterBootstrapRequest(0, env);
+    }
 
     if (!cors.allowed) return finish(apiError(403, "Origin is not allowed"));
     if (cors.preflight) {
@@ -669,9 +707,13 @@ export default {
       (request.method === "GET" && url.pathname === "/api/admin/services/topology")
       || (request.method === "GET" && url.pathname === "/api/admin/services/traffic")
       || (request.method === "POST" && url.pathname === "/api/admin/runtime-settings/shared/sync")
+      || (request.method === "POST" && url.pathname === "/api/admin/services/bootstrap-config")
       || Boolean(request.method === "PUT" && governanceMatch);
 
     const authStarted = performance.now();
+    const sanitizedPath = sanitizeLogPath(url);
+    const edgeClientIp = request.headers.get("cf-connecting-ip") ?? undefined;
+    const clientUserAgent = request.headers.get("user-agent")?.slice(0, 240) ?? undefined;
     const identity = await authorize(
       request,
       route,
@@ -681,7 +723,31 @@ export default {
       isGatewayOrchestrated,
     );
     timings.push(`auth;dur=${(performance.now() - authStarted).toFixed(1)}`);
-    if (identity instanceof Response) return finish(identity);
+    if (identity instanceof Response) {
+      if (identity.status >= 400) {
+        recordGatewayTraffic({
+          service: route.service,
+          method: request.method,
+          routePattern: route.path,
+          path: sanitizedPath,
+          status: identity.status,
+          latencyMs: performance.now() - started,
+          traceId,
+          requestId,
+          clientIp: edgeClientIp,
+          userAgent: clientUserAgent,
+          errorReason: identity.status === 429 ? "rate_limited" : `auth_${identity.status}`,
+          message: await extractErrorMessage(identity),
+        }, env, context);
+      }
+      return finish(identity);
+    }
+
+    const rawAuthenticatedUserId = identity?.userId ? Number(identity.userId) : NaN;
+    const authenticatedUserId =
+      Number.isSafeInteger(rawAuthenticatedUserId) && rawAuthenticatedUserId > 0
+        ? rawAuthenticatedUserId
+        : undefined;
 
     if (isGatewayOrchestrated) {
       if (url.pathname === "/api/admin/services/topology") {
@@ -692,6 +758,9 @@ export default {
       }
       if (url.pathname === "/api/admin/runtime-settings/shared/sync") {
         return finish(await handleSharedSyncCommand(env));
+      }
+      if (url.pathname === "/api/admin/services/bootstrap-config") {
+        return finish(await handleClusterBootstrapRequest(Number(identity?.userId ?? 0), env));
       }
       if (governanceMatch && identity) {
         return finish(await handleServiceGovernanceUpdateRequest(
@@ -713,10 +782,16 @@ export default {
         service: route.service,
         method: request.method,
         routePattern: route.path,
+        path: sanitizedPath,
         status: 503,
         latencyMs: performance.now() - started,
         traceId,
+        requestId,
+        userId: authenticatedUserId,
+        clientIp: edgeClientIp,
+        userAgent: clientUserAgent,
         errorReason: "maintenance",
+        message: msg,
       }, env, context);
       return finish(apiError(503, msg));
     }
@@ -727,16 +802,23 @@ export default {
       serviceRule?.upstreamUrlOverride,
     );
     if ((!dest.baseUrl && !dest.binding) || !dest.token) {
+      const unconfiguredMsg = `Service ${route.service} is not configured`;
       recordGatewayTraffic({
         service: route.service,
         method: request.method,
         routePattern: route.path,
+        path: sanitizedPath,
         status: 503,
         latencyMs: performance.now() - started,
         traceId,
+        requestId,
+        userId: authenticatedUserId,
+        clientIp: edgeClientIp,
+        userAgent: clientUserAgent,
         errorReason: "service_unconfigured",
+        message: unconfiguredMsg,
       }, env, context);
-      return finish(apiError(503, `Service ${route.service} is not configured`));
+      return finish(apiError(503, unconfiguredMsg));
     }
 
     const upstreamUrl = new URL(`${url.pathname}${url.search}`, dest.baseUrl ?? `https://${route.service}.internal`);
@@ -746,7 +828,6 @@ export default {
       addTrustedIdentity(upstreamRequest.headers, identity);
       upstreamRequest.headers.set("x-trace-id", traceId);
       upstreamRequest.headers.set("x-request-id", requestId);
-      const edgeClientIp = request.headers.get("cf-connecting-ip");
       if (edgeClientIp) upstreamRequest.headers.set("x-dinqor-client-ip", edgeClientIp);
       upstreamRequest.headers.set("x-dinqor-service-token", dest.token);
       const upstreamStarted = performance.now();
@@ -756,13 +837,13 @@ export default {
 
       if (
         request.method === "PUT"
-        && (url.pathname === "/api/admin/runtime-settings/shared"
-          || url.pathname === "/api/admin/runtime-settings/gateway")
+        && (url.pathname.startsWith("/api/admin/settings/shared/") || url.pathname === "/api/admin/runtime-settings/shared"
+          || url.pathname === "/api/admin/runtime-settings/gateway" || url.pathname.startsWith("/api/admin/settings/gateway/"))
         && response.ok
       ) {
         const payload: unknown = await response.clone().json().catch(() => null);
         if (isRecord(payload) && isRecord(payload.data)) {
-          if (url.pathname === "/api/admin/runtime-settings/shared" && isRecord(payload.data._fanoutValues)) {
+          if ((url.pathname === "/api/admin/runtime-settings/shared" || url.pathname.startsWith("/api/admin/settings/shared/")) && isRecord(payload.data._fanoutValues)) {
             const fanoutValues = payload.data._fanoutValues;
             const cleanedData = { ...payload.data };
             delete cleanedData._fanoutValues;
@@ -775,33 +856,53 @@ export default {
               JSON.stringify({ ...payload, data: { ...cleanedData, syncResults } }),
               { status: response.status, headers: response.headers },
             );
-          } else if (url.pathname === "/api/admin/runtime-settings/gateway") {
+          } else if (url.pathname === "/api/admin/runtime-settings/gateway" || url.pathname.startsWith("/api/admin/settings/gateway/")) {
             updateCachedGatewayConfigFromView(env, payload.data);
           }
         }
       }
 
+      const responseErrorMessage = response.status >= 400
+        ? await extractErrorMessage(response)
+        : undefined;
       recordGatewayTraffic({
         service: route.service,
         method: request.method,
         routePattern: route.path,
+        path: sanitizedPath,
         status: response.status,
         latencyMs: performance.now() - started,
         traceId,
-        ...(response.status >= 500 ? { errorReason: `upstream_${response.status}` } : {}),
+        requestId,
+        userId: authenticatedUserId,
+        clientIp: edgeClientIp,
+        userAgent: clientUserAgent,
+        ...(response.status >= 500
+          ? { errorReason: `upstream_${response.status}` }
+          : response.status >= 400
+            ? { errorReason: `client_${response.status}` }
+            : {}),
+        ...(responseErrorMessage ? { message: responseErrorMessage } : {}),
       }, env, context);
       return finish(response);
     } catch {
+      const unavailableMsg = `Service ${route.service} is unavailable`;
       recordGatewayTraffic({
         service: route.service,
         method: request.method,
         routePattern: route.path,
+        path: sanitizedPath,
         status: 502,
         latencyMs: performance.now() - started,
         traceId,
+        requestId,
+        userId: authenticatedUserId,
+        clientIp: edgeClientIp,
+        userAgent: clientUserAgent,
         errorReason: "upstream_unavailable",
+        message: unavailableMsg,
       }, env, context);
-      return finish(apiError(502, `Service ${route.service} is unavailable`));
+      return finish(apiError(502, unavailableMsg));
     }
   },
 };

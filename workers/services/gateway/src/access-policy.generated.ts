@@ -334,6 +334,17 @@ export const ACCESS_POLICY =
       "token_location": "header"
     },
     {
+      "id": "authenticator-private",
+      "match": {
+        "method": "ANY",
+        "path_prefix": "/api/authenticator/"
+      },
+      "access": "authenticated",
+      "identity_mode": "required",
+      "token_location": "header",
+      "note": "用户个人 2FA 令牌库整段要求登录，所有查询与变更严格按当前登录用户隔离。"
+    },
+    {
       "id": "admin-console",
       "match": {
         "method": "ANY",
@@ -454,6 +465,17 @@ export const ACCESS_POLICY =
     }
   ],
   "public_get": [
+    {
+      "id": "agent-config-read",
+      "match": {
+        "method": "GET",
+        "path": "/api/agent/config"
+      },
+      "owner": "agent",
+      "access": "public",
+      "identity_mode": "none",
+      "note": "读取后端运行时控制的智能体对话显示开关（Web 与小程序未登录态共用）。"
+    },
     {
       "id": "blog-media-public-image",
       "match": {

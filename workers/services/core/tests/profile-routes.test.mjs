@@ -9,7 +9,8 @@ const serviceToken = "core-profile-route-service-token";
 function environment(overrides = {}) {
   const user = {
     id: 42, username: "profile-user", nickname: "Profile User", email: "profile@example.com",
-    avatar: null, openid: null, role: "USER", tier: "FREE", tierExpiresAt: null,
+    avatar: null, openid: null, phoneHash: "profile-phone-hash", phoneMasked: "138****0042",
+    role: "USER", tier: "FREE", tierExpiresAt: null,
     status: 1, createdAt: "2026-10-10T00:00:00.000Z", authVersion: 0,
   };
   return {
@@ -60,7 +61,8 @@ test("profile overview combines Core identity/balance with the protected Content
     assert.deepEqual((await response.json()).data, {
       user: {
         username: "profile-user", nickname: "Profile User", avatar: null, role: "USER",
-        tier: "FREE", tierExpiresAt: null, email: "profile@example.com", createdAt: "2026-10-10T00:00:00.000Z",
+        tier: "FREE", tierExpiresAt: null, email: "profile@example.com",
+        phoneBound: true, phoneMasked: "138****0042", createdAt: "2026-10-10T00:00:00.000Z",
       },
       points: 1250,
       blogCount: 7,

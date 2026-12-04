@@ -1,10 +1,14 @@
+import type { AgentAudioProcessorPort, MusicTranscriptionResult } from "../interfaces/agent-audio.js";
 import type { AgentDocumentService } from "../interfaces/agent-document-converter.js";
 import { AgentAttachmentError } from "../services/agent-attachment-service.js";
+import { AgentAudioError } from "../services/agent-audio-service.js";
 
 const MAX_PDF_BYTES = 20 * 1024 * 1024;
+const MAX_MP3_BYTES = 16 * 1024 * 1024;
+const MAX_MUSIC_JSON_BYTES = 2 * 1024 * 1024;
 
 /** Sends only owner-checked bytes to the isolated converter; no storage URLs or browser headers. */
-export class HttpDocumentConverterMapper implements AgentDocumentService {
+export class HttpDocumentConverterMapper implements AgentDocumentService, AgentAudioProcessorPort {
   constructor(private readonly endpoint?: string, private readonly token?: string,
     private readonly transport: typeof fetch = fetch.bind(globalThis)) {}
 
@@ -16,6 +20,87 @@ export class HttpDocumentConverterMapper implements AgentDocumentService {
 
   generate(content: string, format: "docx" | "pdf", title = "", signal?: AbortSignal) {
     return this.binary("/v1/generate", JSON.stringify({ content, format, title }), format, { "content-type": "application/json" }, signal);
+  }
+
+  async transcodeToMp3(
+    bytes: Uint8Array,
+    format: string,
+    signal?: AbortSignal,
+  ): Promise<{ bytes: Uint8Array; durationMs: number }> {
+    const body = new ArrayBuffer(bytes.byteLength);
+    new Uint8Array(body).set(bytes);
+    let response: Response;
+    try {
+      response = await this.request("/v1/audio/transcode", body, {
+        "x-audio-format": format.toLowerCase().replace(/^\./, ""),
+      }, signal);
+    } catch (error) {
+      throw this.mapAudioError(error, "音频转码服务尚未配置或暂不可用");
+    }
+    if (response.headers.get("content-type")?.split(";")[0].trim() !== "audio/mpeg") {
+      await response.body?.cancel().catch(() => {});
+      throw new AgentAudioError("AUDIO_PROCESSOR_INVALID", "音频转码返回格式无效", 502, true);
+    }
+    const durationMs = Math.max(0, Number(response.headers.get("x-audio-duration-ms")) || 0);
+    const mp3 = await this.read(response, MAX_MP3_BYTES);
+    return { bytes: mp3, durationMs };
+  }
+
+  async transcribeMusic(
+    bytes: Uint8Array,
+    options: { format: string; instrument?: string; startSec?: number; maxDurationSec?: number; title?: string },
+    signal?: AbortSignal,
+  ): Promise<MusicTranscriptionResult> {
+    const body = new ArrayBuffer(bytes.byteLength);
+    new Uint8Array(body).set(bytes);
+    const headers: Record<string, string> = {
+      "x-audio-format": options.format.toLowerCase().replace(/^\./, ""),
+      "x-instrument": (options.instrument ?? "violin").toLowerCase(),
+    };
+    if (typeof options.startSec === "number" && Number.isFinite(options.startSec) && options.startSec >= 0) {
+      headers["x-start-sec"] = String(options.startSec);
+    }
+    if (typeof options.maxDurationSec === "number" && Number.isFinite(options.maxDurationSec) && options.maxDurationSec > 0) {
+      headers["x-max-duration-sec"] = String(options.maxDurationSec);
+    }
+    if (options.title) {
+      headers["x-audio-title"] = encodeURIComponent(options.title.slice(0, 80));
+    }
+    let response: Response;
+    try {
+      response = await this.request("/v1/audio/transcribe-music", body, headers, signal);
+    } catch (error) {
+      throw this.mapAudioError(error, "音乐扒谱服务尚未配置或暂不可用");
+    }
+    const raw = await this.read(response, MAX_MUSIC_JSON_BYTES);
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(new TextDecoder().decode(raw));
+    } catch {
+      throw new AgentAudioError("MUSIC_TRANSCRIBE_INVALID", "音乐扒谱返回数据格式无效", 502, true);
+    }
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      throw new AgentAudioError("MUSIC_TRANSCRIBE_INVALID", "音乐扒谱返回结构无效", 502, true);
+    }
+    const data = parsed as Record<string, unknown>;
+    if (typeof data.abcNotation !== "string" || typeof data.musicXml !== "string" || !Array.isArray(data.notes)) {
+      throw new AgentAudioError("MUSIC_TRANSCRIBE_INVALID", "音乐扒谱结果缺少乐谱字段", 502, true);
+    }
+    return data as unknown as MusicTranscriptionResult;
+  }
+
+  private mapAudioError(error: unknown, fallbackMessage: string): AgentAudioError {
+    if (error instanceof AgentAudioError) return error;
+    if (error instanceof AgentAttachmentError) {
+      if (error.status === 422) {
+        return new AgentAudioError("AUDIO_UNREADABLE", "该音频无法解码或未检测到清晰旋律音高", 422, false);
+      }
+      if (error.status === 429) {
+        return new AgentAudioError("AUDIO_PROCESSOR_BUSY", "音频处理服务繁忙，请稍后重试", 429, true);
+      }
+      return new AgentAudioError("AUDIO_PROCESSOR_UNAVAILABLE", fallbackMessage, error.status, error.status >= 500);
+    }
+    return new AgentAudioError("AUDIO_PROCESSOR_UNAVAILABLE", fallbackMessage, 503, true);
   }
 
   async info() {

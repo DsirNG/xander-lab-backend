@@ -5,6 +5,16 @@ import { readJsonPayload } from "./internal-cluster-controller.js";
 export async function handleServiceRegistryRequest(request: Request, service: ServiceRegistryService,
   authorize: () => Promise<number | Response>): Promise<Response | null> {
   const url = new URL(request.url);
+  if (url.pathname === "/internal/admin/services/auto-register") {
+    if (request.method !== "POST") return apiError(405, "请求方法不支持");
+    const body = await readJsonPayload(request, 32768);
+    if (body instanceof Response) return body;
+    const entries = Array.isArray(body.entries)
+      ? body.entries.filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === "object" && !Array.isArray(item))
+      : [];
+    const operator = typeof body.operator === "number" && Number.isSafeInteger(body.operator) ? body.operator : 0;
+    return adminSuccess(await service.autoRegister(entries, operator));
+  }
   const match = url.pathname.match(/^\/api\/admin\/services\/registry(?:\/([a-f0-9-]{36})(\/history)?)?$/);
   if (!match) return null;
   const actor = await authorize();

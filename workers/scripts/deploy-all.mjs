@@ -135,6 +135,13 @@ function parseJsonc(source) {
   return JSON.parse(json);
 }
 
+function signClusterGatewayToken(clusterSecret) {
+  const nowSeconds = Math.floor(Date.now() / 1000);
+  const payload = `v1.${nowSeconds}.gateway`;
+  const sig = createHmac("sha256", clusterSecret).update(payload).digest("base64url");
+  return `${payload}.${sig}`;
+}
+
 function deriveStaticServiceToken(clusterSecret, serviceName) {
   return createHmac("sha256", clusterSecret)
     .update(`dinqor-static-service-token:${serviceName}:v1`)
@@ -473,7 +480,7 @@ async function main() {
       }
     }
 
-    console.log("4/4 Deploying all 7 Workers in topological dependency order...");
+    console.log("4/5 Deploying all 7 Workers in topological dependency order...");
     for (const step of DEPLOY_PLAN) {
       const cwd = resolve(workspace, `services/${step.name}`);
       const cfgFile = basename(deployConfigs.get(step.name));
@@ -486,7 +493,27 @@ async function main() {
       ], { cwd, extraEnv: cfExtraEnv });
     }
 
-    console.log("\nAll 7 Cloudflare Workers and 6 D1 databases are migrated, bound, and deployed!");
+    if (!args.has("--skip-bootstrap")) {
+      const gatewayOrigin = envMap.GATEWAY_PUBLIC_URL || "https://api.xiaodongding.dpdns.org";
+      console.log(`5/5 Bootstrapping managed D1 cluster & service configurations via ${gatewayOrigin}...`);
+      const token = signClusterGatewayToken(envMap.CLUSTER_INTERNAL_SECRET);
+      const res = await fetch(`${gatewayOrigin.replace(/\/+$/, "")}/internal/admin/bootstrap-config`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-dinqor-service-token": token,
+        },
+        body: "{}",
+      });
+      const json = await res.json().catch(() => null);
+      if (!res.ok) {
+        console.warn(`Warning: Cluster config bootstrap returned HTTP ${res.status}:`, json);
+      } else {
+        console.log("  -> Managed cluster & service configurations synchronized:", JSON.stringify(json?.data ?? json));
+      }
+    }
+
+    console.log("\nAll 7 Cloudflare Workers and 6 D1 databases are migrated, bound, deployed, and configured!");
   } finally {
     for (const tempPath of tempFiles) {
       try {

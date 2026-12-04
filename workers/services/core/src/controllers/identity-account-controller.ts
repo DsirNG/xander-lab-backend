@@ -1,6 +1,8 @@
 import { apiError, jsonResponse } from "@dinqor/worker-runtime";
 import type { IdentityUser } from "../interfaces/identity-repository.js";
 import type { IdentityAccountService } from "../services/identity-account-service.js";
+import { hasVerifiedPhoneAccess } from "../services/identity-auth-service.js";
+import type { PhoneBindingService } from "../services/phone-binding-service.js";
 import type { VerificationCodeService } from "../services/verification-code-service.js";
 import { readJsonObject } from "./http-input.js";
 
@@ -18,6 +20,7 @@ type RateLimitRule = { namespace: string; identifier: string; limit: number };
 
 export interface IdentityAccountControllerDependencies {
   accounts: IdentityAccountService;
+  phoneBinding: PhoneBindingService;
   verificationCodes: VerificationCodeService;
   passwordPepper?: string;
   enforceLimits(request: Request, rules: RateLimitRule[]): Promise<Response | null>;
@@ -98,12 +101,23 @@ async function login(
     }
     user = await dependencies.accounts.findByEmailOrUsername(email);
     if (!user) {
-      const generatedPassword = Array.from(
-        crypto.getRandomValues(new Uint8Array(32)),
-        (byte) => byte.toString(16).padStart(2, "0"),
-      ).join("");
-      user = await dependencies.accounts.createAccount(email, generatedPassword, email.split("@")[0], pepper);
-      if (!user) user = await dependencies.accounts.findByEmailOrUsername(email);
+      // 新邮箱先作为待关联身份持有，短信验证手机号后再创建主账号或关联既有手机号主账号。
+      const pendingBindToken = await dependencies.phoneBinding.createPendingBind({
+        kind: "new_email",
+        email,
+      });
+      return success({
+        accessToken: null,
+        refreshToken: null,
+        tokenType: "Bearer",
+        expiresIn: 0,
+        userInfo: null,
+        needsEmailBinding: false,
+        pendingBind: true,
+        pendingPhoneBind: true,
+        pendingBindToken,
+        bindSource: "email",
+      });
     }
   } else {
     if (typeof input.password !== "string" || input.password.length < 1 || input.password.length > 256) {
@@ -112,36 +126,26 @@ async function login(
     user = await dependencies.accounts.authenticatePassword(account, input.password, pepper);
     if (!user) return authBusinessError(1001, "用户名或密码错误；旧账号请先重置密码");
   }
-  if (!user) return apiError(503, "账号暂时无法创建");
   if (user.status !== 1) return authBusinessError(1001, "账号已被禁用，请联系管理员");
-  await dependencies.grantRegistrationPoints(user.id);
-  return dependencies.createTokenResponse(user);
-}
-
-async function register(
-  request: Request,
-  dependencies: IdentityAccountControllerDependencies,
-): Promise<Response> {
-  const pepper = configuredPepper(dependencies.passwordPepper);
-  if (!pepper) return apiError(503, "身份服务尚未配置");
-  const body = await readJsonObject(request, MAX_BODY_BYTES);
-  if (body instanceof Response) return body;
-  const email = normalizedEmail(body.email);
-  if (!email) return authBusinessError(400, "邮箱格式不正确");
-  if (typeof body.password !== "string" || body.password.length < 6 || body.password.length > 50) {
-    return authBusinessError(400, "密码长度为 6-50 个字符");
+  if (!hasVerifiedPhoneAccess(user)) {
+    const pendingBindToken = await dependencies.phoneBinding.createPendingBind({
+      kind: "existing_user",
+      userId: user.id,
+      source: type === "code" ? "email" : "account",
+    });
+    return success({
+      accessToken: null,
+      refreshToken: null,
+      tokenType: "Bearer",
+      expiresIn: 0,
+      userInfo: null,
+      needsEmailBinding: false,
+      pendingBind: true,
+      pendingPhoneBind: true,
+      pendingBindToken,
+      bindSource: type === "code" ? "email" : "account",
+    });
   }
-  if (typeof body.name !== "string" || !body.name.trim() || body.name.trim().length > 50) {
-    return authBusinessError(400, "用户名不能为空或超过 50 个字符");
-  }
-  const limited = await dependencies.enforceLimits(request, [
-    { namespace: "auth-register-email", identifier: email, limit: 1 },
-    { namespace: "auth-register-ip", identifier: requestIp(request), limit: 5 },
-  ]);
-  if (limited) return limited;
-  if (await dependencies.accounts.findByEmailOrUsername(email)) return authBusinessError(400, "该邮箱已注册");
-  const user = await dependencies.accounts.createAccount(email, body.password, body.name.trim(), pepper);
-  if (!user) return authBusinessError(400, "该邮箱已注册");
   await dependencies.grantRegistrationPoints(user.id);
   return dependencies.createTokenResponse(user);
 }
@@ -213,7 +217,7 @@ export async function handleIdentityAccountRequest(
     return login(request, dependencies);
   }
   if (request.method === "POST" && url.pathname === "/api/auth/register") {
-    return register(request, dependencies);
+    return apiError(410, "请通过登录完成身份验证，未注册账号将自动创建");
   }
   if (request.method === "POST" && url.pathname === "/api/auth/reset-password") {
     return resetPassword(request, dependencies);

@@ -1,5 +1,49 @@
 /** Additional public business notices shared by the API language boundary. */
 export const businessNotices: Record<string, string> = Object.fromEntries(`
+模型供应商管理未启用，请在管理端“模型接入与默认回退”中开启模型网关|Model provider management is disabled. Enable the model gateway in the administration model connection settings.
+云凭证导入失败|Cloud credential import failed
+云凭证服务尚未配置|Cloud credential service is not configured
+号码认证已绑定云凭证，请刷新查看|Phone verification already has a cloud credential binding. Refresh to view it
+云凭证服务暂不可用|Cloud credential service is temporarily unavailable
+云凭证格式无效|Invalid cloud credential format
+没有可导入的号码认证凭证|No legacy phone verification credentials are available to import
+请通过登录完成身份验证，未注册账号将自动创建|Sign in to verify your identity. New accounts are created automatically
+手机号登录尚未配置|Phone login is not configured
+请输入正确的中国大陆手机号|Enter a valid mainland China mobile number
+请先同意手机号登录协议|Accept the phone login agreements first
+短信服务暂不可用，请稍后重试|SMS service is unavailable. Please try again later
+请求格式不正确|Invalid request format
+域名商管理暂不可用|Registrar account management is temporarily unavailable
+控制台地址无效|Invalid console URL
+控制台地址必须是 HTTPS 且不含账号密码|The console URL must use HTTPS without embedded credentials
+域名商参数格式不正确|Invalid registrar account parameters
+请填写域名商名称、登录账号及有效通知邮箱|Enter a registrar name, login account and valid notification email
+清除密码参数无效|Invalid clear-password option
+不能同时设置和清除密码|A password cannot be set and cleared in the same request
+域名商不存在|Registrar account not found
+密码加密暂不可用，请检查服务加密配置|Password encryption is unavailable. Check the service encryption configuration
+域名商账号重复、记录已更新或已达上限，请刷新后重试|Duplicate registrar account, stale revision or account limit reached. Refresh and retry
+未保存密码|No password has been saved
+密码暂不可读取，请重新保存密码|The password cannot be read. Save the password again
+域名商仍有关联域名或记录已更新，请先解除关联并刷新|This account still has linked domains or its revision has changed. Unlink domains and refresh
+请选择有效域名商|Choose a valid registrar account
+所选域名商不存在，请刷新后重试|The selected registrar account no longer exists. Refresh and retry
+请先新增并选择域名商|Add and select a registrar account first
+域名管理暂不可用，请检查服务及数据库迁移|Domain management is unavailable. Check the service and database migrations
+域名参数格式不正确|Invalid domain parameters
+请输入有效域名（国际化域名请使用 Punycode）|Enter a valid domain name; use Punycode for internationalized domains
+续期开放日期不能晚于到期日期|The renewal opening date must not be later than the expiry date
+续期地址无效|Invalid renewal URL
+续期地址必须使用 HTTPS 且不含凭据|The renewal URL must use HTTPS without credentials
+请选择提醒状态|Select a reminder status
+版本号无效|Invalid revision
+域名重复、记录已变更、正在发送或已达 1000 条上限，请刷新后重试|Duplicate domain, stale record, delivery in progress, or the 1000-record limit reached. Refresh and retry
+记录已变更或正在发送，请刷新后重试|The record has changed or delivery is in progress. Refresh and retry
+
+服务登记不存在|Service registration not found
+服务参数无效；健康地址须使用允许域名内的 HTTPS 地址，周期 60–3600 秒，失败阈值 1–10 次|Invalid service parameters. Use an allowed HTTPS health URL, an interval of 60–3600 seconds, and a failure threshold of 1–10
+服务名称和环境重复、登记数已达上限，或记录已更新，请刷新后重试|Duplicate service and environment, registration limit reached, or stale revision. Refresh and retry
+
 文件名无效|Invalid filename
 接口不存在|Endpoint not found
 请求内容为空|Request body is required
@@ -673,7 +717,80 @@ CSDN 文章载荷非法|Invalid CSDN article body
 未找到对应技能|The requested skill was not found
 Skill自动沉淀失败|Unable to save the learned skill automatically
 智能体执行超时或连接中断，请重试。|The agent run timed out or lost connection. Please try again.
+模型服务繁忙，请稍后重试|The model service is busy. Please try again later
+模型服务凭据无效，请联系管理员|Invalid model service credentials. Contact an administrator
+模型服务暂时不可用，请稍后重试|The model service is temporarily unavailable. Please try again later
 GitHub Actions 触发地址发生重定向，已拒绝转发凭据|The GitHub Actions dispatch URL redirected; credential forwarding was refused
+验证器加密密钥配置无效|Invalid authenticator encryption key configuration
+验证器加密服务尚未配置|The authenticator encryption service is not configured
+验证器密钥无法读取，请重新导入该账号|The 2FA secret cannot be read. Please import this account again
+2FA 密钥长度无效，请检查密钥是否完整|Invalid 2FA secret length. Check that the secret is complete
+2FA 密钥格式不正确，仅支持 Base32 字符（A-Z、2-7）|Invalid 2FA secret format. Only Base32 characters (A-Z, 2-7) are supported
+不支持的动态口令算法，仅支持 SHA1、SHA256、SHA512|Unsupported TOTP algorithm. Only SHA1, SHA256, and SHA512 are supported
+动态口令位数仅支持 6、7 或 8 位|TOTP digits must be 6, 7, or 8
+动态口令刷新周期须为 10 到 120 秒之间的整数|TOTP period must be an integer between 10 and 120 seconds
+时间计数器无效|Invalid time counter
+无效的 otpauth 二维码链接|Invalid otpauth QR URI
+暂不支持基于计数器的 HOTP 令牌，仅支持标准基于时间的 TOTP 令牌|Counter-based HOTP tokens are not supported; only standard time-based TOTP tokens are supported
+无效的 otpauth 令牌类型，仅支持 TOTP|Invalid otpauth token type; only TOTP is supported
+二维码账号标签编码无效|Invalid QR account label encoding
+2FA 验证器服务暂不可用，请检查数据库迁移|2FA authenticator service is temporarily unavailable. Check database migrations
+2FA 验证器服务暂不可用|2FA authenticator service is temporarily unavailable
+请填写服务名称或账号名称|Enter a service name or account name
+2FA 令牌数量已达 200 条上限|You have reached the 200-token limit
+该 2FA 密钥已存在，无需重复添加|This 2FA secret already exists
+未检测到可导入的 2FA 账号|No importable 2FA accounts were found
+单次批量导入最多支持 100 个 2FA 账号|Up to 100 2FA accounts can be imported per batch
+2FA 令牌不存在|2FA token not found
+排序参数无效|Invalid sort order
+音频转码返回格式无效|The audio transcoding service returned an invalid format
+音乐扒谱返回数据格式无效|The music transcription service returned invalid data
+音乐扒谱返回结构无效|The music transcription service returned an invalid response structure
+音乐扒谱结果缺少乐谱字段|The music transcription result is missing score fields
+该音频无法解码或未检测到清晰旋律音高|Unable to decode this audio or detect a clear melody pitch
+音频处理服务繁忙，请稍后重试|The audio processing service is busy. Please try again later
+音频模型返回了空响应|The audio model returned an empty response
+音频模型响应过大|The audio model response is too large
+音频模型返回格式无效|The audio model returned an invalid format
+音频模型返回结构无效|The audio model returned an invalid response structure
+语音转写服务请求超时或网络异常|The speech transcription request timed out or encountered a network error
+当前模型网关不支持该语音转写模型|The current model gateway does not support this speech transcription model
+语音服务凭据无效，请联系管理员|Invalid speech service credentials. Contact an administrator
+语音识别服务繁忙，请稍后重试|The speech recognition service is busy. Please try again later
+语音转写服务暂不可用|The speech transcription service is temporarily unavailable
+语音转写失败|Speech transcription failed
+音频理解模型请求超时或网络异常|The audio understanding request timed out or encountered a network error
+当前模型网关未启用 input_audio 音频理解模型|The current model gateway does not enable an input_audio understanding model
+音频模型凭据无效，请联系管理员|Invalid audio model credentials. Contact an administrator
+音频理解模型服务繁忙，请稍后重试|The audio understanding service is busy. Please try again later
+音频理解服务暂不可用|The audio understanding service is temporarily unavailable
+音频理解模型未返回有效描述|The audio understanding model did not return a valid description
+音频理解失败|Audio understanding failed
+请传入有效的音频附件 ID（attachmentId）|Provide a valid audio attachment ID (attachmentId)
+音频识别模型尚未配置|The audio recognition model is not configured
+未能从该音频提取有效内容|Unable to extract readable content from this audio
+音乐扒谱服务尚未配置（需配置 DOCUMENT_CONVERTER_URL 与 DOCUMENT_CONVERTER_TOKEN）|The music transcription service is not configured (configure DOCUMENT_CONVERTER_URL and DOCUMENT_CONVERTER_TOKEN)
+读取音频附件失败|Unable to read the audio attachment
+音频工具执行失败|The audio tool failed to execute
+手机号绑定服务暂不可用，请稍后重试|Phone binding service is temporarily unavailable. Please try again later
+请先绑定手机号后再确认扫码登录|Bind a verified phone number before confirming QR sign-in
+请先通过手机号验证完成账号绑定|Verify and bind a phone number to complete account setup
+微信登录需绑定已验证手机号，暂不支持跳过绑定|WeChat sign-in requires a verified phone number and cannot skip binding
+请先绑定已验证手机号|Bind a verified phone number first
+关联确认凭证无效或已过期，请重新验证手机号|The link confirmation credential is invalid or expired. Please verify your phone number again
+关联目标账号不存在，请重新登录|The target account does not exist. Please sign in again
+该手机号关联的账号已被禁用，请联系管理员|The account bound to this phone number has been disabled. Please contact an administrator
+目标账号手机号状态已变更，请重新登录|The phone binding state of the target account has changed. Please sign in again
+该手机号所属账号已绑定其他邮箱，请使用原登录方式登录后在账号设置中处理|The account for this phone number is already bound to another email. Sign in with the original method and manage it in Account Settings
+邮箱关联失败，该邮箱已被占用或账号状态已变更|Unable to link email because it is already in use or the account state changed
+该手机号所属账号已绑定其他微信，请使用原登录方式登录后在账号设置中处理|The account for this phone number is already bound to another WeChat account. Sign in with the original method and manage it in Account Settings
+微信关联失败，该微信已被占用或账号状态已变更|Unable to link WeChat because it is already in use or the account state changed
+当前账号已绑定其他手机号，请在账号设置中处理|This account is already bound to another phone number. Manage it in Account Settings
+该手机号已绑定其他账号，请更换手机号或使用该手机号登录|This phone number is already bound to another account. Use a different phone number or sign in with this phone number
+手机号绑定失败，请重试|Unable to bind phone number. Please try again
+该邮箱已关联其他账号，请重新登录|This email is already linked to another account. Please sign in again
+账号创建冲突，请重试|Account creation conflicted. Please try again
+该微信已关联其他账号，请重新登录|This WeChat account is already linked to another account. Please sign in again
 `.trim().split("\n").map(line => {
   const separator = line.indexOf("|");
   return [line.slice(0, separator), line.slice(separator + 1)];

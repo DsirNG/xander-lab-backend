@@ -1,7 +1,7 @@
 import type { D1Binding } from "@dinqor/worker-runtime";
 import type { DomainInput, DomainRepository, ManagedDomain } from "../interfaces/domain-repository.js";
 
-const columns = `id,name,registrar,expires_on AS expiresOn,renewal_on AS renewalOn,recipient,
+const columns = `id,name,registrar,provider_id AS providerId,expires_on AS expiresOn,renewal_on AS renewalOn,recipient,
   renewal_url AS renewalUrl,notes,enabled,revision,status,attempts,next_attempt_at AS nextAttemptAt,sent_at AS sentAt,lease`;
 export class D1DomainMapper implements DomainRepository {
   constructor(private readonly db: D1Binding) {}
@@ -10,12 +10,12 @@ export class D1DomainMapper implements DomainRepository {
     return results.map(row => ({ ...row, enabled: Boolean(row.enabled) }));
   }
   async save(id: string, revision: number, input: DomainInput, now: string): Promise<boolean> {
-    const values = [input.name,input.registrar,input.expiresOn,input.renewalOn,input.recipient,input.renewalUrl,input.notes,Number(input.enabled),input.renewalOn + "T01:00:00.000Z",now];
+    const values = [input.name,input.registrar,input.providerId,input.expiresOn,input.renewalOn,input.recipient,input.renewalUrl,input.notes,Number(input.enabled),input.renewalOn + "T01:00:00.000Z",now];
     // A record being delivered cannot be edited: its claimed payload must remain stable.
     const statement = revision === 0
-      ? this.db.prepare(`INSERT INTO managed_domain(name,registrar,expires_on,renewal_on,recipient,renewal_url,notes,enabled,next_attempt_at,updated_at,id)
-          SELECT ?,?,?,?,?,?,?,?,?,?,? WHERE (SELECT COUNT(*) FROM managed_domain)<1000 ON CONFLICT(name) DO NOTHING`).bind(...values,id)
-      : this.db.prepare(`UPDATE managed_domain SET name=?,registrar=?,expires_on=?,renewal_on=?,recipient=?,renewal_url=?,notes=?,enabled=?,
+      ? this.db.prepare(`INSERT INTO managed_domain(name,registrar,provider_id,expires_on,renewal_on,recipient,renewal_url,notes,enabled,next_attempt_at,updated_at,id)
+          SELECT ?,?,?,?,?,?,?,?,?,?,?,? WHERE (SELECT COUNT(*) FROM managed_domain)<1000 ON CONFLICT(name) DO NOTHING`).bind(...values,id)
+      : this.db.prepare(`UPDATE managed_domain SET name=?,registrar=?,provider_id=?,expires_on=?,renewal_on=?,recipient=?,renewal_url=?,notes=?,enabled=?,
           next_attempt_at=?,updated_at=?,revision=revision+1,status='PENDING',attempts=0,sent_at=NULL,lease=NULL,lease_until=NULL
           WHERE id=? AND revision=? AND status<>'SENDING' AND NOT EXISTS (SELECT 1 FROM managed_domain WHERE name=? AND id<>?)`)
         .bind(...values,id,revision,input.name,id);

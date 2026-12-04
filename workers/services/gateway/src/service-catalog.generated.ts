@@ -21,8 +21,9 @@ export const SERVICE_CATALOG =
       "bloghtml-preview"
     ],
     "supportsRuntimeSettings": true,
+    "configOwner": "gateway",
     "inheritsSharedSettings": false,
-    "publicRouteCount": 291,
+    "publicRouteCount": 336,
     "routePrefixes": [],
     "sampleRoutes": []
   },
@@ -33,7 +34,7 @@ export const SERVICE_CATALOG =
     "port": 8788,
     "placementRegion": null,
     "hasDatabase": true,
-    "databaseName": "dinqor-core-local",
+    "databaseName": "dinqor-core",
     "crons": [
       "*/1 * * * *"
     ],
@@ -43,25 +44,34 @@ export const SERVICE_CATALOG =
       "content-automation"
     ],
     "supportsRuntimeSettings": true,
+    "configOwner": "core",
     "inheritsSharedSettings": true,
-    "publicRouteCount": 74,
+    "publicRouteCount": 95,
     "routePrefixes": [
       "/api/admin/billing",
+      "/api/admin/cloud-credentials",
       "/api/admin/feature-model-configs",
       "/api/admin/model-providers",
       "/api/admin/notifications",
       "/api/admin/operations",
       "/api/admin/runtime-settings",
       "/api/admin/services",
+      "/api/admin/settings",
+      "/api/admin/system-logs",
       "/api/admin/users",
       "/api/admin/wechat-credential",
       "/api/auth",
+      "/api/authenticator",
       "/api/payment-handoffs",
       "/api/points",
       "/api/profile",
       "/api/recitations"
     ],
     "sampleRoutes": [
+      {
+        "method": "POST",
+        "path": "/api/admin/cloud-credentials/import-phone"
+      },
       {
         "method": "PATCH",
         "path": "/api/admin/notifications/test-broadcast"
@@ -77,6 +87,10 @@ export const SERVICE_CATALOG =
       {
         "method": "GET",
         "path": "/api/admin/services/registry/{id}/history"
+      },
+      {
+        "method": "POST",
+        "path": "/api/admin/services/bootstrap-config"
       },
       {
         "method": "GET",
@@ -101,14 +115,6 @@ export const SERVICE_CATALOG =
       {
         "method": "POST",
         "path": "/api/admin/users/*/points-deductions"
-      },
-      {
-        "method": "POST",
-        "path": "/api/recitations/materials/{materialId}/archive"
-      },
-      {
-        "method": "GET",
-        "path": "/api/recitations/materials/{materialId}/quizzes"
       }
     ]
   },
@@ -119,7 +125,7 @@ export const SERVICE_CATALOG =
     "port": 8789,
     "placementRegion": "aws:ap-east-1",
     "hasDatabase": true,
-    "databaseName": "dinqor-agent-local",
+    "databaseName": "dinqor-agent",
     "crons": [],
     "durableObjects": [
       "IMAGE_TASKS",
@@ -130,15 +136,18 @@ export const SERVICE_CATALOG =
       "content-automation"
     ],
     "supportsRuntimeSettings": true,
+    "configOwner": "agent",
     "inheritsSharedSettings": true,
-    "publicRouteCount": 70,
+    "publicRouteCount": 77,
     "routePrefixes": [
       "/api/admin/agent-conversations",
       "/api/admin/agent-web-search",
+      "/api/admin/cloud-credentials",
       "/api/admin/document-service",
       "/api/admin/mcp-servers",
       "/api/admin/operations",
       "/api/admin/runtime-settings",
+      "/api/admin/settings",
       "/api/admin/storage",
       "/api/agent",
       "/ws"
@@ -155,6 +164,10 @@ export const SERVICE_CATALOG =
       {
         "method": "POST",
         "path": "/api/agent/conversations/attachments/{id}/preview"
+      },
+      {
+        "method": "POST",
+        "path": "/api/admin/cloud-credentials/import-spaces"
       },
       {
         "method": "POST",
@@ -187,10 +200,6 @@ export const SERVICE_CATALOG =
       {
         "method": "GET",
         "path": "/api/agent/conversations/{id}/approvals"
-      },
-      {
-        "method": "POST",
-        "path": "/api/admin/storage/files/{id}/download"
       }
     ]
   },
@@ -201,7 +210,7 @@ export const SERVICE_CATALOG =
     "port": 8794,
     "placementRegion": null,
     "hasDatabase": true,
-    "databaseName": "dinqor-payment-local",
+    "databaseName": "dinqor-payment",
     "crons": [
       "*/5 * * * *"
     ],
@@ -210,12 +219,14 @@ export const SERVICE_CATALOG =
       "core"
     ],
     "supportsRuntimeSettings": true,
+    "configOwner": "payment",
     "inheritsSharedSettings": false,
-    "publicRouteCount": 23,
+    "publicRouteCount": 25,
     "routePrefixes": [
       "/api/admin/alipay",
       "/api/admin/operations",
       "/api/admin/runtime-settings",
+      "/api/admin/settings",
       "/api/admin/virtual-pay-settings",
       "/api/alipay",
       "/api/virtual-pay"
@@ -278,7 +289,7 @@ export const SERVICE_CATALOG =
     "port": 8790,
     "placementRegion": null,
     "hasDatabase": true,
-    "databaseName": "dinqor-platform-integration-local",
+    "databaseName": "dinqor-platform-integration",
     "crons": [
       "* * * * *"
     ],
@@ -288,13 +299,15 @@ export const SERVICE_CATALOG =
       "content-automation"
     ],
     "supportsRuntimeSettings": true,
+    "configOwner": "platform-integration",
     "inheritsSharedSettings": true,
-    "publicRouteCount": 63,
+    "publicRouteCount": 65,
     "routePrefixes": [
       "/.well-known",
       "/api/admin/mail",
       "/api/admin/miniprogram-release",
       "/api/admin/runtime-settings",
+      "/api/admin/settings",
       "/api/blog",
       "/api/download",
       "/api/export",
@@ -339,20 +352,20 @@ export const SERVICE_CATALOG =
         "path": "/api/publishing/juejin/authorization/start"
       },
       {
+        "method": "GET",
+        "path": "/api/admin/settings/platform-integration/{section}"
+      },
+      {
+        "method": "PUT",
+        "path": "/api/admin/settings/platform-integration/{section}"
+      },
+      {
         "method": "POST",
         "path": "/api/publishing/csdn/authorization/cancel"
       },
       {
         "method": "GET",
         "path": "/api/publishing/csdn/authorization/status"
-      },
-      {
-        "method": "POST",
-        "path": "/api/publishing/wechat_mp/connection/test"
-      },
-      {
-        "method": "POST",
-        "path": "/api/publishing/csdn/authorization/start"
       }
     ]
   },
@@ -363,7 +376,7 @@ export const SERVICE_CATALOG =
     "port": 8791,
     "placementRegion": "aws:ap-southeast-1",
     "hasDatabase": true,
-    "databaseName": "dinqor-content-automation-local",
+    "databaseName": "dinqor-content-automation",
     "crons": [
       "* * * * *"
     ],
@@ -373,11 +386,15 @@ export const SERVICE_CATALOG =
       "platform-integration"
     ],
     "supportsRuntimeSettings": true,
+    "configOwner": "content-automation",
     "inheritsSharedSettings": true,
-    "publicRouteCount": 57,
+    "publicRouteCount": 68,
     "routePrefixes": [
+      "/api/admin/domain-providers",
+      "/api/admin/domains",
       "/api/admin/operations",
       "/api/admin/runtime-settings",
+      "/api/admin/settings",
       "/api/blog",
       "/api/blog-agent",
       "/api/blog-plan-series",
@@ -396,8 +413,20 @@ export const SERVICE_CATALOG =
         "path": "/api/admin/runtime-settings/content-automation"
       },
       {
+        "method": "GET",
+        "path": "/api/admin/settings/content-automation/{section}"
+      },
+      {
+        "method": "PUT",
+        "path": "/api/admin/settings/content-automation/{section}"
+      },
+      {
         "method": "POST",
         "path": "/api/blog-agent/tasks/{id}/messages/stream"
+      },
+      {
+        "method": "POST",
+        "path": "/api/admin/domain-providers/{id}/password"
       },
       {
         "method": "POST",
@@ -422,18 +451,6 @@ export const SERVICE_CATALOG =
       {
         "method": "GET",
         "path": "/api/blog/posts/publish-status"
-      },
-      {
-        "method": "GET",
-        "path": "/api/admin/operations/content"
-      },
-      {
-        "method": "GET",
-        "path": "/api/blog-agent/tasks/{id}/events"
-      },
-      {
-        "method": "GET",
-        "path": "/api/blog/media/images/agent"
       }
     ]
   },
@@ -444,17 +461,19 @@ export const SERVICE_CATALOG =
     "port": 8792,
     "placementRegion": null,
     "hasDatabase": true,
-    "databaseName": "dinqor-bloghtml-preview-local",
+    "databaseName": "dinqor-bloghtml-preview",
     "crons": [
       "*/15 * * * *"
     ],
     "durableObjects": [],
     "serviceBindings": [],
     "supportsRuntimeSettings": true,
+    "configOwner": "bloghtml-preview",
     "inheritsSharedSettings": true,
-    "publicRouteCount": 4,
+    "publicRouteCount": 6,
     "routePrefixes": [
       "/api/admin/runtime-settings",
+      "/api/admin/settings",
       "/api/blog-html",
       "/blog-html"
     ],
@@ -466,6 +485,14 @@ export const SERVICE_CATALOG =
       {
         "method": "PUT",
         "path": "/api/admin/runtime-settings/bloghtml-preview"
+      },
+      {
+        "method": "GET",
+        "path": "/api/admin/settings/bloghtml-preview/{section}"
+      },
+      {
+        "method": "PUT",
+        "path": "/api/admin/settings/bloghtml-preview/{section}"
       },
       {
         "method": "POST",
@@ -489,6 +516,7 @@ export const SERVICE_CATALOG =
     "durableObjects": [],
     "serviceBindings": [],
     "supportsRuntimeSettings": false,
+    "configOwner": "agent",
     "inheritsSharedSettings": false,
     "publicRouteCount": 0,
     "routePrefixes": [
@@ -518,6 +546,7 @@ export const SERVICE_CATALOG =
     "durableObjects": [],
     "serviceBindings": [],
     "supportsRuntimeSettings": false,
+    "configOwner": "agent",
     "inheritsSharedSettings": false,
     "publicRouteCount": 0,
     "routePrefixes": [
@@ -552,6 +581,7 @@ export const SERVICE_CATALOG =
     "durableObjects": [],
     "serviceBindings": [],
     "supportsRuntimeSettings": false,
+    "configOwner": "shared",
     "inheritsSharedSettings": false,
     "publicRouteCount": 0,
     "routePrefixes": [

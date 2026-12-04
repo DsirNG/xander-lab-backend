@@ -775,3 +775,69 @@ and other existing OSS mappers have not been migrated. Directory rule edits affe
 only. Admin APIs are explicitly routed to Agent and require both Gateway and Agent admin
 checks, then a separate private storage admin token. See storage-service/README.md for
 schema initialization, network placement, rollout, privileges and reconciliation boundaries.
+
+
+### Dynamic service directory and health monitoring
+
+Core owns `admin_registered_services` and `admin_service_probe_history` (migration
+0019). Administrator-only `/api/admin/services/registry` CRUD and per-registration
+history routes follow Controller → Service → Repository → D1 Mapper; an HTTP
+probe adapter implements the health port. The existing Core minute scheduler
+claims bounded due batches atomically with expiring leases. Revision and lease
+checks prevent edits, unregister operations and recovered claims from being
+overwritten by late results. Health policy uses exact operator-allowed HTTPS
+hosts, no redirects or credentials, and bounded requests. The frontend service
+console merges registrations into the built-in overview and provides dedicated
+registration and history management. Registrations are monitoring metadata;
+they never create bindings, deploy services, or change Gateway business routes.
+
+## Administrator domain register
+
+Content Automation owns `managed_domain` and `/api/admin/domains` (GET/POST) plus `/api/admin/domains/{id}` (PUT/DELETE). Gateway admin policy and projectedAdmin enforce ADMIN access. The React admin console exposes `/admin/domains`. Controller parses transport, DomainService validates domain and calendar policy, DomainRepository abstracts persistence, and D1DomainMapper owns atomic SQL. Existing Platform Integration mail transport delivers plain-text opening-window reminders.
+
+Renewal dates are manually entered; there is no registrar integration or automatic renewal. The scheduler sends at 09:00 Asia/Shanghai on the configured opening date and catches up after downtime. Conditional claims and ten-minute leases prevent concurrent sends; delivery retries at most three times. Provider acceptance followed by a process crash can still produce duplicate email because this transport has no provider idempotency contract. Revision checks reject stale updates and changes during delivery. Saving rearms the current reminder; after renewal update both dates. Apply Content migration 0019 before deployment and configure existing platform mail credentials.
+
+The domain register also owns `domain_provider` and credential-read audit events.
+`/api/admin/domain-providers` lists/saves registrar login accounts; per-ID PUT/DELETE
+use optimistic revisions. Explicit POST `/api/admin/domain-providers/{id}/password`
+is ADMIN-only, audited and no-store. DomainProviderService coordinates validation and
+the credential cipher port; AesDomainCredentialCipher derives an isolated AES-GCM
+key from MASTER_ENCRYPTION_KEY and binds ciphertext to the provider ID using AAD.
+Passwords are optional, absent from normal API responses, and excluded from reminders.
+Domains reference registrar account records in the same D1 database; the current
+console URL is resolved for listing and reminder delivery. Existing unlinked domains
+remain editable. The browser opens a plain HTTPS console link and never attempts
+cross-origin credential injection or automatic registrar login.
+
+
+## 服务运行参数与业务管理设置
+
+运行参数与业务规则通过不同的管理接口暴露，持久化继续使用各服务自己的加密记录，以保留所有已生效值、AAD、密钥派生、共享继承、审计与并发修订号。没有搬表、清空旧值或切换存储读写模式。
+
+- `/api/admin/runtime-settings/{owner}` 仅返回与接受运行参数（服务连接、技术限制、超时和批次）。
+- `/api/admin/settings/{owner}/{section}` 为业务管理页面提供字段白名单；`section` 包括 billing、payment、wechat、mail、models、search、platform、storage。owner 仍决定服务归属，Gateway 按 owner 转发，Core 校验实时管理员身份，其余服务使用已验证的投影身份。
+- `settingsSection()` 为每个允许字段定义唯一编辑域；服务端对 PUT values 和 reset 使用相同限制。完整历史字段目录仍供解密与运行时覆盖使用，修改一个域不会丢弃其他域的值。
+- billing 管理注册赠送、计费开关、默认费率与最低余额；已保存值继续覆盖部署值，业务执行与管理页共享 `BILLING_DEFAULTS`。单模型价格表仍由原模型定价接口管理。
+- shared 的 mail 和 storage 域仍由 Core 保存、Gateway 同步至原下游服务。Gateway 在返回管理员之前移除内部 `_fanoutValues`，不将同步用明文密钥暴露给浏览器。
+- models、search、mail、wechat 的旧部署回退与已有领域数据库记录保留原优先级；回退编辑页不改变已保存的领域策略。存储中心管理新空间、凭据和目录，storage 域只维护尚未接管的直连配置和旧文件位置。
+- `STORAGE_SERVICE_URL/TOKEN/ENABLED` 为服务连接参数，仍在服务运行参数中。OSS AK、bucket、region、prefix 等移出运行参数；只有全部相关服务完成接管并验证历史读写后，才可清理部署中的旧直连值。
+
+上线顺序：先部署对应 Workers 与 Gateway 的新分类接口，再部署前端。无需新增 D1 migration，也不需要改写已有加密配置。原运行配置接口不再接受业务字段；旧管理页面链接由前端重定向至集中控制台。
+
+### Phone SMS authentication
+Core owns `/api/auth/sms/config`, `/send` and `/login`. Workers signs Alibaba PNVS RPC requests with Web Crypto; no Node SDK or AURAL backend dependency. D1 holds HMAC phone identities, claimed one-use challenges and durable send budgets. Phone accounts receive ordinary USER sessions through the existing issuer and are not implicitly merged with email users. Core platform settings store PNVS credentials encrypted; missing credentials or HTTPS policy URLs disables the public entrance. Keep AUTH_PASSWORD_PEPPER stable: changing it without a migration changes phone identity digests. Paid sends are never automatically retried.
+
+
+### Administration-only business configuration
+Workers remove deployment values for every editable field in SETTINGS_FIELDS before resolving the encrypted local/shared administration profiles. Unconfigured credentials and addresses are empty and feature switches are false, even if runtime management is disabled. Legacy empty switches normalize to false. Clearing local settings may inherit a saved shared administration profile, but never deployment credentials. Gateway CORS and rate-limiter switches also use its persisted Core profile; a cold isolate loads it before processing CORS. Encryption/signing roots and infrastructure bindings remain deployment-owned.
+
+### 统一云凭证中心
+
+云凭证继续由独立 storage-service 的 SQLite `credential_profiles` 加密保管，schema v4 新增修订号及 `credential_bindings` 固定用途引用。Agent 代理管理员元数据和写入操作，Core 的 CloudCredentialService 经 PhoneCredentialRepository / HttpPhoneCredentialMapper 读取号码认证绑定；各 Worker 不直连存储数据库。Gateway 将凭证 CRUD、空间导入交给 Agent，旧号码凭证导入交给 Core，浏览器永远不读取 AccessKey。存储中心只管理空间、目录规则、文件并选择凭证。上线迁移及部署顺序见 `storage-service/README.md` 的“云凭证中心”。
+
+
+## 管理端公共连接与服务选择
+
+全局 shared 配置新增 STORAGE_SERVICE_URL 与 STORAGE_SERVICE_TOKEN，由 Core 加密持久化并通过现有服务认证同步到五个存储使用方。地址和业务令牌成组继承或覆盖，任何本地连接字段都会使整个连接采用本地值，缺失部分不混用全局凭据。清除两个本地字段恢复全局连接。接管开关保持各服务独立，STORAGE_ADMIN_TOKEN 只由 Agent 保存，不在共享目录中分发。OSS 与邮件继续支持共享字段和服务覆盖；所有可编辑业务参数仅来自管理端数据库。
+
+动态服务探测白名单 SERVICE_REGISTRY_ALLOWED_HOSTS 由 Core 管理端 runtime 设置持久化；管理请求与定时探测均读取已解析设置，不使用环境默认。

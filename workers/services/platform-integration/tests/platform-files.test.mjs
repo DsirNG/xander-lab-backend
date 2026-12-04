@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import integrationWorker from "../.test-build/index.js";
+import rawWorker from "../.test-build/index.js";
+import { workerWithAdminSettings } from "../../../scripts/admin-settings-fixture.mjs";
+const integrationWorker = workerWithAdminSettings(rawWorker, "platform-integration");
 import { handlePlatformFileRequest, handlePublicPlatformImageRequest } from "../.test-build/controllers/platform-file-controller.js";
 import { PlatformFileStorageError } from "../.test-build/interfaces/platform-file-storage.js";
 import { AliyunPlatformFileStorageMapper } from "../.test-build/mappers/aliyun-platform-file-storage-mapper.js";

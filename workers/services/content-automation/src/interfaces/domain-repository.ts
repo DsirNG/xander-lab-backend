@@ -2,6 +2,7 @@ export interface ManagedDomain {
   id: string;
   name: string;
   registrar: string;
+  providerId: string | null;
   expiresOn: string;
   renewalOn: string;
   recipient: string;
@@ -15,7 +16,7 @@ export interface ManagedDomain {
   sentAt: string | null;
   lease: string | null;
 }
-export type DomainInput = Pick<ManagedDomain, "name" | "registrar" | "expiresOn" | "renewalOn" | "recipient" | "renewalUrl" | "notes" | "enabled">;
+export type DomainInput = Pick<ManagedDomain, "name" | "registrar" | "providerId" | "expiresOn" | "renewalOn" | "recipient" | "renewalUrl" | "notes" | "enabled">;
 export interface DomainRepository {
   list(): Promise<ManagedDomain[]>;
   save(id: string, revision: number, input: DomainInput, now: string): Promise<boolean>;

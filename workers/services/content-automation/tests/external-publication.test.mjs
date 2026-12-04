@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import contentWorker from "../.test-build/index.js";
+import rawWorker from "../.test-build/index.js";
+import { workerWithAdminSettings } from "../../../scripts/admin-settings-fixture.mjs";
+const contentWorker = workerWithAdminSettings(rawWorker, "content-automation");
 
 const contentToken = "content-publication-test-token";
 const platformToken = "platform-publication-test-token";

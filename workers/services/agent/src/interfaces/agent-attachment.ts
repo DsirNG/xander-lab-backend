@@ -22,12 +22,13 @@ export interface AgentAttachmentReference {
  * What the model can actually see of one attachment.
  *
  * - `image`: sent as a native image block (every supported API style accepts images).
+ * - `audio`: audio attachment inspectable on demand via `read_audio` or `transcribe_music`.
  * - `text`: the worker extracted the text itself; it is inlined into the prompt.
  * - `file`: no server-side text. Responses may still pass the original as `input_file`;
  *   Chat Completions cannot, so the model is told the attachment is unreadable.
  */
 export interface AgentAttachmentModelContext {
-  kind: "image" | "text" | "file";
+  kind: "image" | "audio" | "text" | "file";
   text?: string;
   /** Characters extracted before the prompt budget was applied. */
   chars?: number;
@@ -46,6 +47,8 @@ export interface AgentAttachmentRepository {
 }
 
 export interface AgentAttachmentStorage {
+  /** Managed storage validates extensions against the configured purpose rule. */
+  readonly usesConfiguredFileRules?: boolean;
   write(objectKey: string, bytes: Uint8Array, contentType: string, signal?: AbortSignal, name?: string): Promise<void | string>;
   generateDocument?(userId: number, name: string, format: "docx" | "pdf", content: string, signal?: AbortSignal): Promise<{
     objectKey: string; name: string; contentType: string; size: number;

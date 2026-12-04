@@ -1,5 +1,6 @@
 import type { DomainInput, DomainRepository } from "../interfaces/domain-repository.js";
 import type { EmailReminderMailPort } from "../interfaces/email-reminder-repository.js";
+import type { DomainProviderRepository } from "../interfaces/domain-provider-repository.js";
 export class DomainError extends Error {
   constructor(readonly status: number, message: string) { super(message); }
 }
@@ -24,15 +25,29 @@ export function parseDomain(body: Record<string, unknown>): DomainInput {
     if (parsed.protocol !== "https:" || parsed.username || parsed.password) throw new DomainError(400,"续期地址必须使用 HTTPS 且不含凭据");
   }
   if (typeof body.enabled !== "boolean") throw new DomainError(400,"请选择提醒状态");
-  return { name,registrar:text("registrar",100),expiresOn:body.expiresOn,renewalOn:body.renewalOn,recipient,renewalUrl,notes:text("notes",2000),enabled:body.enabled };
+  const providerId = body.providerId ?? null;
+  if (providerId !== null && (typeof providerId !== "string" || !/^[a-f0-9-]{36}$/.test(providerId))) throw new DomainError(400,"请选择有效域名商");
+  return { name,providerId,registrar:text("registrar",100),expiresOn:body.expiresOn,renewalOn:body.renewalOn,recipient,renewalUrl,notes:text("notes",2000),enabled:body.enabled };
 }
 export class DomainService {
-  constructor(private readonly repository: DomainRepository, private readonly mail: EmailReminderMailPort) {}
+  constructor(private readonly repository: DomainRepository, private readonly mail: EmailReminderMailPort,
+    private readonly providers?: DomainProviderRepository) {}
   async list() {
-    return { records: (await this.repository.list()).map(({ lease: _lease, ...row }) => row) };
+    const [rows,providers] = await Promise.all([this.repository.list(),this.providers?.list() ?? []]);
+    const byId = new Map(providers.map(row => [row.id,row]));
+    return { records: rows.map(({ lease: _lease, ...row }) => {
+      const provider = row.providerId ? byId.get(row.providerId) : null;
+      return provider ? {...row,registrar:provider.name,renewalUrl:provider.consoleUrl} : row;
+    }) };
   }
   async save(id: string | undefined, body: Record<string, unknown>) {
-    const input = parseDomain(body);
+    let value = body;
+    if (body.providerId && this.providers) {
+      const provider = typeof body.providerId === "string" ? await this.providers.find(body.providerId) : null;
+      if (!provider) throw new DomainError(400,"所选域名商不存在，请刷新后重试");
+      value = {...body,registrar:provider.name,renewalUrl:provider.consoleUrl};
+    } else if (!id && this.providers) throw new DomainError(400,"请先新增并选择域名商");
+    const input = parseDomain(value);
     const revision = id ? body.revision : 0;
     if (!Number.isSafeInteger(revision) || (id && Number(revision)<1)) throw new DomainError(400,"版本号无效");
     const key = id ?? crypto.randomUUID();
@@ -49,8 +64,9 @@ export class DomainService {
     await Promise.allSettled(rows.map(async row => {
       let success = false;
       try {
+        const provider = row.providerId ? await this.providers?.find(row.providerId) : null;
         success = await this.mail.send(row.recipient,`域名续期提醒：${row.name}`,
-          `域名：${row.name}\n注册商：${row.registrar}\n续期开放日期：${row.renewalOn}\n到期日期：${row.expiresOn}\n该域名已进入您设置的续期窗口，请登录注册商确认并完成续期。\n续期入口：${row.renewalUrl}\n备注：${row.notes}\n\n完成后请在域名管理中更新日期。`,null);
+          `域名：${row.name}\n注册商：${provider?.name ?? row.registrar}\n续期开放日期：${row.renewalOn}\n到期日期：${row.expiresOn}\n该域名已进入您设置的续期窗口，请登录注册商确认并完成续期。\n续期入口：${provider?.consoleUrl ?? row.renewalUrl}\n备注：${row.notes}\n\n完成后请在域名管理中更新日期。`,null);
       } catch { /* Persist a bounded retry without leaking vendor errors. */ }
       await this.repository.finish(row,success,now.toISOString());
     }));

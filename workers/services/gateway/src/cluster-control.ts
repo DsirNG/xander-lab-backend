@@ -6,6 +6,7 @@ import {
   type WorkerExecutionContextLike,
   type WorkerServiceBinding,
 } from "@dinqor/worker-runtime";
+import { BILLING_DEFAULTS } from "@dinqor/worker-runtime/settings";
 import { SERVICE_CATALOG } from "./service-catalog.generated.js";
 import { ROUTES } from "./routes.generated.js";
 
@@ -54,6 +55,9 @@ export interface GatewayClusterEnv {
   CLUSTER_INTERNAL_SECRET?: string;
   CORS_ALLOWED_ORIGINS?: string;
   GATEWAY_RATE_LIMIT_ENABLED?: string;
+  GATEWAY_RATE_LIMITER?: {
+    limit(input: { key: string }): Promise<{ success: boolean }>;
+  };
   CORE_SERVICE_URL?: string;
   CORE_SERVICE_TOKEN?: string;
   CORE_SERVICE?: WorkerServiceBinding;
@@ -96,9 +100,27 @@ interface PendingErrorSample {
   reason: string;
 }
 
+interface PendingSystemLog {
+  occurredAt: string;
+  level: "ERROR" | "WARN" | "INFO";
+  service: string;
+  method: string;
+  path: string;
+  routePattern: string;
+  status: number;
+  latencyMs: number;
+  traceId: string;
+  requestId: string;
+  userId: number | null;
+  clientIp: string;
+  userAgent: string;
+  message: string;
+}
+
 const CONFIG_CACHE_TTL_MS = 15_000;
 const FLUSH_INTERVAL_MS = 15_000;
 const FLUSH_BATCH_THRESHOLD = 40;
+const SLOW_REQUEST_THRESHOLD_MS = 1500;
 
 const dynamicConfigCache = new Map<
   string,
@@ -108,6 +130,7 @@ const dynamicConfigCache = new Map<
 const softRateBuckets = new Map<string, { windowMinute: number; count: number }>();
 const pendingBuckets = new Map<string, PendingBucket>();
 const pendingErrors: PendingErrorSample[] = [];
+const pendingLogs: PendingSystemLog[] = [];
 let pendingRequestTotal = 0;
 let lastTrafficFlushMs = 0;
 let flushInFlight = false;
@@ -356,6 +379,12 @@ export async function refreshGatewayDynamicConfig(
   return fallback;
 }
 
+/** Load managed policy before the first request so CORS never needs an env fallback. */
+export async function resolveGatewayDynamicConfig(env: GatewayClusterEnv): Promise<GatewayDynamicConfig> {
+  const entry = dynamicConfigCache.get(cacheNamespace(env));
+  return entry && entry.expiresAt > Date.now() ? entry.config : refreshGatewayDynamicConfig(env);
+}
+
 /** Reads cached dynamic Gateway config synchronously and refreshes asynchronously when ctx is provided. */
 export function currentGatewayDynamicConfig(
   env: GatewayClusterEnv,
@@ -410,7 +439,13 @@ export function recordGatewayTraffic(
     status: number;
     latencyMs: number;
     traceId: string;
+    requestId?: string;
+    path?: string;
+    userId?: number | null;
+    clientIp?: string;
+    userAgent?: string;
     errorReason?: string;
+    message?: string;
   },
   env: GatewayClusterEnv,
   context?: WorkerExecutionContextLike,
@@ -456,25 +491,51 @@ export function recordGatewayTraffic(
     });
   }
 
+  const isLoggable =
+    (sample.status >= 400 || sample.latencyMs >= SLOW_REQUEST_THRESHOLD_MS) &&
+    pendingLogs.length < 60;
+  if (isLoggable) {
+    pendingLogs.push({
+      occurredAt: now.toISOString(),
+      level: sample.status >= 500 ? "ERROR" : "WARN",
+      service: sample.service,
+      method: sample.method,
+      path: sample.path || sample.routePattern,
+      routePattern: sample.routePattern,
+      status: sample.status,
+      latencyMs: Math.round(sample.latencyMs * 10) / 10,
+      traceId: sample.traceId,
+      requestId: sample.requestId ?? "",
+      userId: sample.userId ?? null,
+      clientIp: sample.clientIp ?? "",
+      userAgent: sample.userAgent ?? "",
+      message: sample.message || sample.errorReason || `HTTP ${sample.status}`,
+    });
+  }
+
   const elapsed = now.getTime() - lastTrafficFlushMs;
   if (
     context?.waitUntil &&
     !flushInFlight &&
     (pendingRequestTotal >= FLUSH_BATCH_THRESHOLD ||
       elapsed >= FLUSH_INTERVAL_MS ||
-      (sample.status >= 500 && elapsed >= 3_000))
+      (sample.status >= 400 && elapsed >= 2_000))
   ) {
     context.waitUntil(flushGatewayTraffic(env).catch(() => {}));
   }
 }
 
 export async function flushGatewayTraffic(env: GatewayClusterEnv): Promise<void> {
-  if (flushInFlight || (pendingBuckets.size === 0 && pendingErrors.length === 0)) {
+  if (
+    flushInFlight ||
+    (pendingBuckets.size === 0 && pendingErrors.length === 0 && pendingLogs.length === 0)
+  ) {
     return;
   }
   flushInFlight = true;
   const buckets = [...pendingBuckets.values()];
   const errors = pendingErrors.splice(0, pendingErrors.length);
+  const logs = pendingLogs.splice(0, pendingLogs.length);
   pendingBuckets.clear();
   pendingRequestTotal = 0;
   lastTrafficFlushMs = Date.now();
@@ -482,7 +543,7 @@ export async function flushGatewayTraffic(env: GatewayClusterEnv): Promise<void>
   try {
     await fetchCoreInternalJson("/internal/admin/gateway-traffic/ingest", env, {
       method: "POST",
-      body: JSON.stringify({ buckets, errors }),
+      body: JSON.stringify({ buckets, errors, logs }),
     });
   } finally {
     flushInFlight = false;
@@ -593,13 +654,26 @@ async function probeWorkerService(
   }
 }
 
+async function probeExternalServices(env: GatewayClusterEnv): Promise<Record<string, Record<string, unknown>>> {
+  const dest = await resolveDownstreamTarget("agent", env);
+  if ((!dest.baseUrl && !dest.binding) || !dest.token) return {};
+  try {
+    const response = await fetchWithServiceBinding(dest.binding, new URL("/internal/admin/external-diagnostics", dest.baseUrl ?? "https://agent.internal"), {
+      headers: { "x-dinqor-service-token": dest.token }, redirect: "manual", signal: AbortSignal.timeout(7_000),
+    });
+    const body: unknown = await response.json();
+    if (!response.ok || !isRecord(body) || !isRecord(body.services)) return {};
+    return Object.fromEntries(Object.entries(body.services).filter((entry): entry is [string, Record<string, unknown>] => isRecord(entry[1])));
+  } catch { return {}; }
+}
+
 export async function handleGatewayTopologyRequest(
   env: GatewayClusterEnv,
 ): Promise<Response> {
   await flushGatewayTraffic(env).catch(() => {});
   const dynamicConfig = await refreshGatewayDynamicConfig(env);
 
-  const [probes, trafficRes, sharedRes] = await Promise.all([
+  const [probes, trafficRes, sharedRes, externalProbes] = await Promise.all([
     Promise.all(
       DOWNSTREAM_SERVICES.map(async (svc) => [
         svc,
@@ -612,6 +686,7 @@ export async function handleGatewayTopologyRequest(
     ),
     fetchCoreInternalJson("/internal/admin/gateway-traffic/report?hours=24", env),
     fetchCoreInternalJson("/internal/admin/cluster-settings/shared", env),
+    probeExternalServices(env),
   ]);
 
   const probeMap = Object.fromEntries(probes);
@@ -666,12 +741,13 @@ export async function handleGatewayTopologyRequest(
       return {
         ...item,
         health: {
-          status: item.name !== "storage" && probeMap.agent?.status === "ready" ? "external_managed" : "unknown",
+          status: "unknown",
           latencyMs: null,
-          database: "none",
+          database: item.hasDatabase ? "unknown" : "none",
           appliedMigrations: null,
           runtimeSettings: null,
           bootstrap: null,
+          ...externalProbes[item.name],
         },
         governance: {
           maintenance: false,
@@ -709,7 +785,7 @@ export async function handleGatewayTopologyRequest(
   });
 
   const readyCount = services.filter(
-    (s) => s.health.status === "ready" || s.health.status === "external_managed",
+    (s) => s.health.status === "ready",
   ).length;
   const maintenanceCount = services.filter((s) => s.governance.maintenance).length;
 
@@ -906,6 +982,319 @@ export async function handleSharedSyncCommand(
   const values = isRecord(sharedRes.data.values) ? sharedRes.data.values : {};
   const syncResults = await fanoutSharedSettings(revision, values, env);
   return adminSuccess({ revision, syncResults });
+}
+
+const CANONICAL_GATEWAY_ORIGINS = [
+  "https://dinqor.cn",
+  "https://xiaodongding.dpdns.org",
+  "https://xiaod.dpdns.org",
+  "http://localhost:3000",
+  "http://127.0.0.1:3000",
+  "http://localhost:5173",
+  "http://127.0.0.1:5173",
+] as const;
+
+const CANONICAL_SHARED_DEFAULTS: Record<string, string> = {
+  ALIYUN_OSS_ENDPOINT: "oss-cn-beijing.aliyuncs.com",
+  ALIYUN_OSS_REGION: "cn-beijing",
+  ALIYUN_OSS_BUCKET: "dinqor",
+  MAIL_FROM: "noreply@mail.dinqor.cn",
+};
+
+const CANONICAL_SERVICE_DEFAULTS: Record<DownstreamServiceName, Record<string, string>> = {
+  core: {
+    ...BILLING_DEFAULTS,
+    ADMIN_MODEL_GATEWAY_ENABLED: "true",
+    BLOG_AGENT_WEB_SEARCH_ENABLED: "false",
+    RECITATION_ENABLED: "false",
+    RECITATION_MAX_AUDIO_BYTES: "20971520",
+    RECITATION_WORKER_BATCH_SIZE: "10",
+    RECITATION_STALE_CLAIM_SECONDS: "120",
+    RECITATION_OSS_OBJECT_PREFIX: "recitations",
+    ALIYUN_PNVS_ENABLED: "false",
+  },
+  agent: {
+    AGENT_OSS_OBJECT_PREFIX: "agent-attachments",
+    AGENT_GENERATED_MEDIA_OSS_PREFIX: "photos/blog",
+    AGENT_MEDIA_PUBLIC_BASE_URL: "https://api.xiaodongding.dpdns.org/api/public/blog/media",
+    AGENT_MCP_CLIENT_ENABLED: "false",
+    PPT_RENDERER_URL: "https://api-ppt.dsircity.top",
+    STORAGE_SERVICE_ENABLED: "true",
+  },
+  payment: {
+    ALIPAY_ENABLED: "false",
+    ALIPAY_REFUNDS_ENABLED: "false",
+  },
+  "platform-integration": {
+    MAIL_FROM: "noreply@mail.dinqor.cn",
+    PLATFORM_OSS_PREFIX: "platform-files",
+    PLATFORM_FILE_ACCESS_URL: "/api/download",
+    PLATFORM_CSDN_AUTHORIZATION_TIMEOUT_SECONDS: "35",
+    PLATFORM_JUEJIN_AUTHORIZATION_TIMEOUT_SECONDS: "60",
+    JUEJIN_API_BASE_URL: "https://api.juejin.cn",
+    JUEJIN_DEFAULT_AID: "2608",
+    JUEJIN_CATALOG_FRESHNESS_HOURS: "24",
+    MCP_BLOG_ENABLED: "false",
+    MCP_CSDN_ENABLED: "false",
+    MCP_DUAL_ENABLED: "false",
+    MCP_JUEJIN_ENABLED: "false",
+    MCP_OAUTH_ENABLED: "false",
+  },
+  "content-automation": {
+    CONTENT_MEDIA_PUBLIC_BASE_URL: "https://api.xiaodongding.dpdns.org/api/public/blog/media",
+    CONTENT_OSS_OBJECT_PREFIX: "article-content",
+    CONTENT_MEDIA_OSS_OBJECT_PREFIX: "photos/blog",
+    EMAIL_REMINDER_MINIMUM_LEAD_SECONDS: "30",
+    EMAIL_REMINDER_DISPLAY_ZONE: "Asia/Shanghai",
+  },
+  "bloghtml-preview": {
+    BLOG_HTML_PREVIEW_STORAGE_MODE: "oss",
+    BLOG_HTML_PREVIEW_PAGE_URL_PATTERN: "https://%s.blogHTML.dinqor.cn/raw",
+    BLOG_HTML_PREVIEW_FRAME_ANCESTORS:
+      "https://dinqor.cn https://xiaod.dpdns.org https://xiaodongding.dpdns.org",
+    BLOG_HTML_PREVIEW_TTL_SECONDS: "1800",
+    BLOG_HTML_PREVIEW_MAX_CODE_BYTES: "262144",
+    BLOG_HTML_PREVIEW_RATE_LIMIT_MAX_REQUESTS: "10",
+    BLOG_HTML_PREVIEW_RATE_LIMIT_WINDOW_SECONDS: "60",
+    BLOG_HTML_PREVIEW_OSS_PREFIX: "blog-html-preview",
+  },
+};
+
+const CANONICAL_REGISTRY_ALLOWED_HOSTS = [
+  "api.xiaodongding.dpdns.org",
+  "dinqor-gateway.dinqor.workers.dev",
+  "dinqor-core.dinqor.workers.dev",
+  "dinqor-agent.dinqor.workers.dev",
+  "dinqor-payment.dinqor.workers.dev",
+  "dinqor-platform-integration.dinqor.workers.dev",
+  "dinqor-content-automation.dinqor.workers.dev",
+  "dinqor-bloghtml-preview.dinqor.workers.dev",
+  "api-ppt.dsircity.top",
+] as const;
+
+const CANONICAL_REGISTRY_SERVICES = [
+  {
+    name: "dinqor-gateway",
+    environment: "production",
+    owner: "dinqor-cluster",
+    description: "API Gateway Edge Worker (auto-registered)",
+    healthUrl: "https://api.xiaodongding.dpdns.org/healthz",
+    intervalSeconds: 60,
+    failureThreshold: 3,
+  },
+  {
+    name: "dinqor-core",
+    environment: "production",
+    owner: "dinqor-cluster",
+    description: "Core Identity, Billing & Config Center Worker (auto-registered)",
+    healthUrl: "https://dinqor-core.dinqor.workers.dev/healthz",
+    intervalSeconds: 60,
+    failureThreshold: 3,
+  },
+  {
+    name: "dinqor-agent",
+    environment: "production",
+    owner: "dinqor-cluster",
+    description: "AI Agent & Presentation Worker (auto-registered)",
+    healthUrl: "https://dinqor-agent.dinqor.workers.dev/healthz",
+    intervalSeconds: 60,
+    failureThreshold: 3,
+  },
+  {
+    name: "dinqor-payment",
+    environment: "production",
+    owner: "dinqor-cluster",
+    description: "Payment & Reconciliation Worker (auto-registered)",
+    healthUrl: "https://dinqor-payment.dinqor.workers.dev/healthz",
+    intervalSeconds: 60,
+    failureThreshold: 3,
+  },
+  {
+    name: "dinqor-platform-integration",
+    environment: "production",
+    owner: "dinqor-cluster",
+    description: "Platform & Mail Integration Worker (auto-registered)",
+    healthUrl: "https://dinqor-platform-integration.dinqor.workers.dev/healthz",
+    intervalSeconds: 60,
+    failureThreshold: 3,
+  },
+  {
+    name: "dinqor-content-automation",
+    environment: "production",
+    owner: "dinqor-cluster",
+    description: "Content & Scheduled Automation Worker (auto-registered)",
+    healthUrl: "https://dinqor-content-automation.dinqor.workers.dev/healthz",
+    intervalSeconds: 60,
+    failureThreshold: 3,
+  },
+  {
+    name: "dinqor-bloghtml-preview",
+    environment: "production",
+    owner: "dinqor-cluster",
+    description: "BlogHTML Sandbox Preview Worker (auto-registered)",
+    healthUrl: "https://dinqor-bloghtml-preview.dinqor.workers.dev/healthz",
+    intervalSeconds: 60,
+    failureThreshold: 3,
+  },
+  {
+    name: "dinqor-storage",
+    environment: "production",
+    owner: "dinqor-cluster",
+    description: "OSS Storage Center Container via Agent Authenticated Probe (auto-registered)",
+    healthUrl: "https://dinqor-agent.dinqor.workers.dev/internal/admin/external-diagnostics/storage",
+    intervalSeconds: 60,
+    failureThreshold: 3,
+  },
+  {
+    name: "dinqor-ppt-renderer",
+    environment: "production",
+    owner: "dinqor-cluster",
+    description: "PPT Container Renderer via Agent Authenticated Probe (auto-registered)",
+    healthUrl: "https://dinqor-agent.dinqor.workers.dev/internal/admin/external-diagnostics/ppt-renderer",
+    intervalSeconds: 60,
+    failureThreshold: 3,
+  },
+  {
+    name: "dinqor-document-converter",
+    environment: "production",
+    owner: "dinqor-cluster",
+    description: "Document Converter Container via Agent Authenticated Probe (auto-registered)",
+    healthUrl: "https://dinqor-agent.dinqor.workers.dev/internal/admin/external-diagnostics/document-converter",
+    intervalSeconds: 60,
+    failureThreshold: 3,
+  },
+] as const;
+
+async function bootstrapDownstreamService(
+  serviceName: DownstreamServiceName,
+  operatorId: number,
+  env: GatewayClusterEnv,
+): Promise<{ status: string; revision?: number; appliedKeys?: string[] }> {
+  const dest = await resolveDownstreamTarget(serviceName, env);
+  if ((!dest.baseUrl && !dest.binding) || !dest.token) {
+    return { status: "unconfigured" };
+  }
+  try {
+    const endpoint = new URL(
+      "/internal/admin/bootstrap-runtime-settings",
+      dest.baseUrl ?? `https://${serviceName}.internal`,
+    );
+    const response = await fetchWithServiceBinding(dest.binding, endpoint, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-dinqor-service-token": dest.token,
+      },
+      body: JSON.stringify({
+        operator: operatorId,
+        defaults: CANONICAL_SERVICE_DEFAULTS[serviceName],
+        ...(serviceName === "core"
+          ? { mergeCsv: { SERVICE_REGISTRY_ALLOWED_HOSTS: [...CANONICAL_REGISTRY_ALLOWED_HOSTS] } }
+          : {}),
+      }),
+      redirect: "manual",
+      signal: AbortSignal.timeout(7_000),
+    });
+    const payload: unknown = await response.json().catch(() => null);
+    const data =
+      isRecord(payload) && isRecord(payload.data) ? payload.data : null;
+    if (!response.ok || !data) {
+      return { status: `http_${response.status}` };
+    }
+    return {
+      status: "ok",
+      revision: Number(data.revision ?? 0),
+      appliedKeys: Array.isArray(data.appliedKeys)
+        ? data.appliedKeys.filter((k): k is string => typeof k === "string")
+        : [],
+    };
+  } catch {
+    return { status: "network_error" };
+  }
+}
+
+/** Bootstraps managed cluster and service configurations from canonical baselines and Worker secrets without overwriting existing admin edits. */
+export async function handleClusterBootstrapRequest(
+  operatorId: number,
+  env: GatewayClusterEnv,
+): Promise<Response> {
+  const extraOrigins = env.CORS_ALLOWED_ORIGINS
+    ? env.CORS_ALLOWED_ORIGINS.split(",").map((s) => s.trim()).filter(Boolean)
+    : [];
+  const gatewayRes = await fetchCoreInternalJson(
+    "/internal/admin/cluster-settings/gateway/bootstrap",
+    env,
+    {
+      method: "POST",
+      body: JSON.stringify({
+        operator: operatorId,
+        defaults: {
+          GATEWAY_RATE_LIMIT_ENABLED:
+            env.GATEWAY_RATE_LIMIT_ENABLED || (env.GATEWAY_RATE_LIMITER ? "true" : "false"),
+          GATEWAY_SOFT_RATE_LIMIT_PER_MINUTE: "300",
+        },
+        mergeCsv: {
+          CORS_ALLOWED_ORIGINS: [...CANONICAL_GATEWAY_ORIGINS, ...extraOrigins],
+        },
+      }),
+    },
+  );
+  if (!gatewayRes.ok || !gatewayRes.data) {
+    return apiError(503, "集群配置中心暂不可用");
+  }
+
+  const sharedRes = await fetchCoreInternalJson(
+    "/internal/admin/cluster-settings/shared/bootstrap",
+    env,
+    {
+      method: "POST",
+      body: JSON.stringify({
+        operator: operatorId,
+        defaults: CANONICAL_SHARED_DEFAULTS,
+      }),
+    },
+  );
+  if (!sharedRes.ok || !sharedRes.data) {
+    return apiError(503, "集群配置中心暂不可用");
+  }
+
+  const sharedRevision = Number(sharedRes.data.revision ?? 0);
+  const sharedValues = isRecord(sharedRes.data.values) ? sharedRes.data.values : {};
+  const syncResults = await fanoutSharedSettings(sharedRevision, sharedValues, env);
+
+  const serviceEntries = await Promise.all(
+    DOWNSTREAM_SERVICES.map(
+      async (svc) => [svc, await bootstrapDownstreamService(svc, operatorId, env)] as const,
+    ),
+  );
+
+  const registryRes = await fetchCoreInternalJson(
+    "/internal/admin/services/auto-register",
+    env,
+    {
+      method: "POST",
+      body: JSON.stringify({
+        operator: operatorId,
+        entries: CANONICAL_REGISTRY_SERVICES,
+      }),
+    },
+  );
+
+  await refreshGatewayDynamicConfig(env);
+
+  return adminSuccess({
+    gateway: {
+      revision: Number(gatewayRes.data.revision ?? 0),
+      appliedKeys: Array.isArray(gatewayRes.data.appliedKeys) ? gatewayRes.data.appliedKeys : [],
+    },
+    shared: {
+      revision: sharedRevision,
+      appliedKeys: Array.isArray(sharedRes.data.appliedKeys) ? sharedRes.data.appliedKeys : [],
+    },
+    syncResults,
+    services: Object.fromEntries(serviceEntries),
+    registry: registryRes.ok && registryRes.data ? registryRes.data : null,
+  });
 }
 
 export function updateCachedGatewayConfigFromView(

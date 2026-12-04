@@ -127,7 +127,21 @@ export class BlogMediaService {
     safeUserId(userId);
     const trimmed = keyword?.trim().slice(0, 255) || null;
     return this.repository.listImages(userId, scope === "gif" ? "image/gif" : null, trimmed,
-      scope === "recent" ? 24 : 60);
+      scope === "recent" ? 24 : 60, 0);
+  }
+
+  async imagesPage(userId: number, scope: string, keyword: string | null, page: number, size: number) {
+    safeUserId(userId);
+    const contentType = scope === "gif" ? "image/gif" : null;
+    const trimmed = keyword?.trim().slice(0, 255) || null;
+    const current = Number.isSafeInteger(page) ? Math.max(page, 1) : 1;
+    const safeSize = Number.isSafeInteger(size) ? Math.min(Math.max(size, 1), 60) : 24;
+    const [total, records] = await Promise.all([
+      this.repository.countImages(userId, contentType, trimmed),
+      this.repository.listImages(userId, contentType, trimmed, safeSize, (current - 1) * safeSize),
+    ]);
+    const pages = total === 0 ? 0 : Math.ceil(total / safeSize);
+    return { records, total, current, pages, size: safeSize, hasMore: current * safeSize < total };
   }
 
   async agentImages(userId: number, page: number, size: number) {

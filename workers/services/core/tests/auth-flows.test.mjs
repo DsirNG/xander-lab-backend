@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import test, { afterEach, mock } from "node:test";
-import coreWorker from "../.test-build/index.js";
+import rawCoreWorker from "../.test-build/index.js";
+import { workerWithAdminSettings } from "../../../scripts/admin-settings-fixture.mjs";
+const coreWorker = workerWithAdminSettings(rawCoreWorker, "core");
 import { signJwtToken } from "../.test-build/auth.js";
-import { verifyPassword } from "../.test-build/password.js";
+import { hashPassword, verifyPassword } from "../.test-build/password.js";
 
 const jwtSecret = "local-test-jwt-secret-at-least-32-bytes";
 const serviceToken = "core-flow-test-token";
@@ -19,10 +21,14 @@ function createDb() {
     pointAccounts,
     ledger,
     seedUser(input) {
+      const id = nextId++;
       const user = {
-        id: nextId++, username: input.username, password: input.password,
+        id, username: input.username, password: input.password,
         nickname: input.nickname ?? null, email: input.email ?? null, avatar: null,
-        openid: input.openid ?? null, registrationGrantPending: 0,
+        openid: input.openid ?? null,
+        phoneHash: "phoneHash" in input ? input.phoneHash : `ph_seed_${id}`,
+        phoneMasked: "phoneMasked" in input ? input.phoneMasked : "138****0000",
+        registrationGrantPending: "registrationGrantPending" in input ? input.registrationGrantPending : 0,
         role: input.role ?? "USER", tier: "FREE", tierExpiresAt: null, status: 1,
         createdAt: "2026-10-10T00:00:00.000Z", authVersion: 0,
       };
@@ -295,16 +301,47 @@ function environment() {
 
 afterEach(() => mock.restoreAll());
 
-test("register, login, email reset, and auth-version fencing work end to end", async () => {
-  const { env, mail } = environment();
-  const registered = await coreWorker.fetch(request("/api/auth/register", {
+test("verified email login requires phone binding for new email, while bound email reset and auth-version fencing work end to end", async () => {
+  const { env, mail, redisState } = environment();
+  const removed = await coreWorker.fetch(request("/api/auth/register", {
+    method: "POST", body: { email: "alice@example.com", password: "initial-pass", name: "Alice" },
+  }), env);
+  assert.equal(removed.status, 410);
+  assert.equal(env.DB.users.length, 0);
+  await coreWorker.fetch(request("/api/auth/code?email=alice%40example.com"), env);
+  const pendingEmail = await coreWorker.fetch(request("/api/auth/login", {
     method: "POST",
-    body: { email: "alice@example.com", password: "initial-pass", name: "Alice" },
+    body: { type: "code", account: "alice@example.com", code: mail.getDeliveredCode() },
+  }), env);
+  assert.equal(pendingEmail.status, 200);
+  const pendingPayload = await pendingEmail.json();
+  assert.equal(pendingPayload.code, 200);
+  assert.equal(pendingPayload.data.accessToken, null);
+  assert.equal(pendingPayload.data.pendingPhoneBind, true);
+  assert.ok(pendingPayload.data.pendingBindToken);
+  assert.equal(env.DB.users.length, 0);
+
+  // Once bound to a verified phone, email code login grants registration points and issues a session.
+  env.DB.seedUser({
+    username: "alice@example.com",
+    email: "alice@example.com",
+    password: await hashPassword("initial-pass", env.AUTH_PASSWORD_PEPPER),
+    nickname: "alice",
+    phoneHash: "ph_alice_verified",
+    phoneMasked: "138****1234",
+    registrationGrantPending: 1,
+  });
+  redisState.counters.clear();
+  await coreWorker.fetch(request("/api/auth/code?email=alice%40example.com"), env);
+  const registered = await coreWorker.fetch(request("/api/auth/login", {
+    method: "POST",
+    body: { type: "code", account: "alice@example.com", code: mail.getDeliveredCode() },
   }), env);
   assert.equal(registered.status, 200);
   const registration = await registered.json();
   assert.equal(registration.code, 200);
   assert.equal(registration.data.userInfo.email, "alice@example.com");
+  assert.equal(registration.data.userInfo.phoneBound, true);
   assert.equal(env.DB.pointAccounts.get(env.DB.users[0].id), 2_000_000);
   assert.equal(env.DB.ledger.length, 1);
   assert.equal(env.DB.ledger[0].bizKey, `grant:user:${env.DB.users[0].id}`);
@@ -316,6 +353,7 @@ test("register, login, email reset, and auth-version fencing work end to end", a
   }), env);
   assert.equal((await wrongPassword.json()).code, 1001);
 
+  redisState.counters.clear();
   const sent = await coreWorker.fetch(
     request("/api/auth/code?email=alice%40example.com"),
     env,
@@ -400,9 +438,10 @@ test("legacy BCrypt users can reset their password and sign in with the new hash
 
 test("password changes require the current password and invalidate existing sessions", async () => {
   const { env } = environment();
-  const registered = await coreWorker.fetch(request("/api/auth/register", {
-    method: "POST",
-    body: { email: "change@example.com", password: "initial-pass", name: "Change" },
+  env.DB.seedUser({ username: "change@example.com", email: "change@example.com",
+    password: await hashPassword("initial-pass", env.AUTH_PASSWORD_PEPPER), nickname: "Change" });
+  const registered = await coreWorker.fetch(request("/api/auth/login", {
+    method: "POST", body: { type: "password", account: "change@example.com", password: "initial-pass" },
   }), env);
   const registration = await registered.json();
   assert.equal(registration.code, 200);
@@ -428,7 +467,7 @@ test("password changes require the current password and invalidate existing sess
   assert.equal((await newLogin.json()).code, 200);
 });
 
-test("WeChat first login can skip binding and receives the registration grant", async () => {
+test("WeChat first login requires phone binding and rejects skipping without creating an empty account", async () => {
   const { env } = environment();
   const firstLogin = await coreWorker.fetch(request("/api/auth/wechat-login", {
     method: "POST",
@@ -437,18 +476,17 @@ test("WeChat first login can skip binding and receives the registration grant", 
   assert.equal(firstLogin.status, 200);
   const pending = await firstLogin.json();
   assert.equal(pending.data.pendingBind, true);
+  assert.equal(pending.data.pendingPhoneBind, true);
+  assert.equal(pending.data.accessToken, null);
   assert.equal(pending.data.userInfo, null);
+  assert.equal(env.DB.users.length, 0);
 
   const skipped = await coreWorker.fetch(request("/api/auth/wechat-skip", {
     method: "POST",
     body: { pendingBindToken: pending.data.pendingBindToken },
   }), env);
-  assert.equal(skipped.status, 200, await skipped.clone().text());
-  const signedIn = await skipped.json();
-  assert.equal(signedIn.code, 200);
-  assert.equal(signedIn.data.needsEmailBinding, true);
-  assert.equal(env.DB.users[0].openid, "openid-test-user");
-  assert.equal(env.DB.pointAccounts.get(env.DB.users[0].id), 2_000_000);
+  assert.equal(skipped.status, 410);
+  assert.equal(env.DB.users.length, 0);
 });
 
 test("QR login confirms an active mini-program session and exchanges once", async () => {

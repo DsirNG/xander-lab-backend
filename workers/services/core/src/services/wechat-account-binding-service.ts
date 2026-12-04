@@ -66,12 +66,12 @@ export class WechatAccountBindingService {
     email: string,
     user: IdentityUser,
   ): Promise<WechatAccountBindingResult> {
-    const openid = user.openid;
-    if (!openid) return { kind: "binding_failed" };
     const existing = await this.accounts.findByEmailOrUsername(email);
     if (existing && existing.id !== user.id) {
       if (existing.status !== 1) return { kind: "account_disabled" };
-      if (existing.openid && existing.openid !== openid) return { kind: "wechat_email_conflict" };
+      if (existing.openid && user.openid && existing.openid !== user.openid) {
+        return { kind: "wechat_email_conflict" };
+      }
       return { kind: "migration_required" };
     }
     const updated = await this.accounts.attachEmailToActiveUnboundUser(email, user.id);

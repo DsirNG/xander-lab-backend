@@ -5,6 +5,8 @@ export interface IdentityUser {
   email: string | null;
   avatar: string | null;
   openid?: string | null;
+  phoneHash?: string | null;
+  phoneMasked?: string | null;
   role: string;
   tier: string;
   tierExpiresAt: string | null;

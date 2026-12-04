@@ -15,6 +15,7 @@ from store import Store, StorageError, legacy_entries, size_limit
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 slots = asyncio.Semaphore(4)
+url_slots = asyncio.Semaphore(16)
 large_slots = asyncio.Semaphore(1)
 
 
@@ -77,7 +78,7 @@ async def errors(request, call_next):
 @app.get('/health')
 def health():
     with store().db() as db:
-        if db.execute('PRAGMA user_version').fetchone()[0] != 3:
+        if db.execute('PRAGMA user_version').fetchone()[0] != 4:
             raise StorageError(503, 'Database initialization required')
     return {'status': 'ok'}
 
@@ -97,7 +98,20 @@ async def admin(request: Request, path: str):
     actor = authorize(request, True)
     parts = path.split('/')
     storage = store()
-    if path == 'credentials' and request.method == 'GET':
+    if path == 'cloud-credentials' and request.method == 'GET':
+        return result(await asyncio.to_thread(storage.cloud_credentials))
+    if path == 'cloud-credentials/import-spaces' and request.method == 'POST':
+        return result(await asyncio.to_thread(storage.import_inline_credentials, actor))
+    if path == 'cloud-credentials/phone-binding' and request.method == 'PUT':
+        await asyncio.to_thread(storage.bind_cloud_credential, await payload(request), actor)
+        return result()
+    if len(parts) == 2 and parts[0] == 'cloud-credentials' and request.method == 'PUT':
+        await asyncio.to_thread(storage.save_cloud_credential, parts[1], await payload(request), actor)
+        return result()
+    if len(parts) == 2 and parts[0] == 'cloud-credentials' and request.method == 'DELETE':
+        await asyncio.to_thread(storage.remove_cloud_credential, parts[1], int(request.query_params.get('revision', '0')), actor)
+        return result()
+    if path == 'credentials'  and request.method == 'GET':
         return result(await asyncio.to_thread(storage.credential_profiles))
     if len(parts) == 2 and parts[0] == 'credentials' and request.method == 'PUT':
         await asyncio.to_thread(storage.save_credential_profile, parts[1], await payload(request), actor)
@@ -132,6 +146,15 @@ async def admin(request: Request, path: str):
         await asyncio.to_thread(storage.delete, parts[1], actor)
         return result()
     raise StorageError(404, 'Not found')
+
+
+@app.api_route('/v1/service-credentials/phone-login', methods=['GET', 'POST'])
+async def phone_credentials(request: Request):
+    actor = authorize(request, request.method == 'POST')
+    if request.method == 'GET':
+        return result(await asyncio.to_thread(store().resolve_phone_credential))
+    # Imports use the trusted Core identity; browser traffic never receives this credential.
+    return result(await asyncio.to_thread(store().import_phone_credentials, await payload(request), actor))
 
 
 BUSINESS_PURPOSES = frozenset(('blog.media', 'blog.article', 'preview.html', 'recitation.audio',
@@ -213,9 +236,10 @@ async def business_object(request: Request, purpose: str):
             return result()
         raise StorageError(404, 'Object not found')
 
-    if gate.locked():
+    access_gate = url_slots if operation == 'url' else gate
+    if access_gate.locked():
         raise StorageError(429, 'Storage busy')
-    async with gate:
+    async with access_gate:
         return await asyncio.to_thread(access)
 
 

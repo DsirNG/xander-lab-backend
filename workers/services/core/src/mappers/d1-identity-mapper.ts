@@ -8,13 +8,19 @@ import type {
   RefreshTokenHistoryRecord,
 } from "../interfaces/identity-session-repository.js";
 import type { IdentitySocialRepository } from "../interfaces/identity-social-repository.js";
+import type { PhoneAccountBindingRepository } from "../interfaces/phone-binding.js";
 import type { WechatCredentialRepository, StoredWechatCredential, WechatMiniappEnvironment } from "../interfaces/wechat-credential-repository.js";
 import type { IdentityRepository, IdentityUser } from "../interfaces/identity-repository.js";
 
+const USER_COLUMNS = [
+  "id, username, nickname, email, avatar, openid,",
+  "phone_hash AS phoneHash, phone_masked AS phoneMasked,",
+  "role, tier, tier_expires_at AS tierExpiresAt,",
+  "status, created_at AS createdAt, auth_version AS authVersion",
+].join(" ");
+
 const ACTIVE_USER_FOR_TOKEN = [
-  "SELECT id, username, nickname, email, avatar, openid, role, tier,",
-  "tier_expires_at AS tierExpiresAt, status, created_at AS createdAt,",
-  "auth_version AS authVersion",
+  `SELECT ${USER_COLUMNS}`,
   "FROM sys_user WHERE id = ? AND NOT EXISTS (",
   "SELECT 1 FROM auth_token_revocation r",
   "WHERE r.token_hash = ? AND r.expires_at > ?)",
@@ -26,6 +32,7 @@ export class D1IdentityMapper implements
   IdentityProfileRepository,
   IdentitySessionRepository,
   IdentitySocialRepository,
+  PhoneAccountBindingRepository,
   WechatCredentialRepository {
   constructor(private readonly db: D1Binding) {}
 
@@ -41,9 +48,7 @@ export class D1IdentityMapper implements
 
   findByEmailOrUsername(email: string): Promise<IdentityUser | null> {
     return this.db.prepare(`
-      SELECT id, username, nickname, email, avatar, openid, role, tier,
-             tier_expires_at AS tierExpiresAt, status, created_at AS createdAt,
-             auth_version AS authVersion
+      SELECT ${USER_COLUMNS}
       FROM sys_user WHERE email = ? COLLATE NOCASE OR username = ? COLLATE NOCASE
       LIMIT 1
     `).bind(email, email).first<IdentityUser>();
@@ -51,9 +56,7 @@ export class D1IdentityMapper implements
 
   findForPasswordLogin(account: string): Promise<IdentityUser | null> {
     return this.db.prepare(`
-      SELECT id, username, nickname, email, avatar, role, tier,
-             tier_expires_at AS tierExpiresAt, status, created_at AS createdAt,
-             auth_version AS authVersion, password
+      SELECT ${USER_COLUMNS}, password
       FROM sys_user
       WHERE username = ? COLLATE NOCASE OR email = ? COLLATE NOCASE
       LIMIT 1
@@ -72,9 +75,7 @@ export class D1IdentityMapper implements
       )
       VALUES (?, ?, ?, ?, ?, 'USER', 1, 1)
       ON CONFLICT DO NOTHING
-      RETURNING id, username, nickname, email, avatar, role, tier,
-                tier_expires_at AS tierExpiresAt, status, created_at AS createdAt,
-                auth_version AS authVersion
+      RETURNING ${USER_COLUMNS}
     `).bind(email, passwordHash, nickname, email, avatar).first<IdentityUser>();
   }
 
@@ -126,9 +127,7 @@ export class D1IdentityMapper implements
 
   findActiveUserById(userId: number): Promise<IdentityUser | null> {
     return this.db.prepare(`
-      SELECT id, username, nickname, email, avatar, openid, role, tier,
-             tier_expires_at AS tierExpiresAt, status, created_at AS createdAt,
-             auth_version AS authVersion
+      SELECT ${USER_COLUMNS}
       FROM sys_user WHERE id = ? AND status = 1
     `).bind(userId).first<IdentityUser>();
   }
@@ -296,11 +295,23 @@ export class D1IdentityMapper implements
 
   findByOpenId(openid: string): Promise<IdentityUser | null> {
     return this.db.prepare(`
-      SELECT id, username, nickname, email, avatar, openid, role, tier,
-             tier_expires_at AS tierExpiresAt, status, created_at AS createdAt,
-             auth_version AS authVersion
+      SELECT ${USER_COLUMNS}
       FROM sys_user WHERE openid = ? LIMIT 1
     `).bind(openid).first<IdentityUser>();
+  }
+
+  findByPhoneHash(phoneHash: string): Promise<IdentityUser | null> {
+    return this.db.prepare(`
+      SELECT ${USER_COLUMNS}
+      FROM sys_user WHERE phone_hash = ? LIMIT 1
+    `).bind(phoneHash).first<IdentityUser>();
+  }
+
+  findByEmail(email: string): Promise<IdentityUser | null> {
+    return this.db.prepare(`
+      SELECT ${USER_COLUMNS}
+      FROM sys_user WHERE email = ? COLLATE NOCASE LIMIT 1
+    `).bind(email).first<IdentityUser>();
   }
 
   createWechatUser(
@@ -316,10 +327,90 @@ export class D1IdentityMapper implements
         username, password, nickname, email, avatar, openid, role, status, registration_grant_pending
       ) VALUES (?, ?, ?, ?, ?, ?, 'USER', 1, 1)
       ON CONFLICT DO NOTHING
-      RETURNING id, username, nickname, email, avatar, role, tier,
-                tier_expires_at AS tierExpiresAt, status, created_at AS createdAt,
-                auth_version AS authVersion
+      RETURNING ${USER_COLUMNS}
     `).bind(username, passwordHash, nickname, email, avatar, openid).first<IdentityUser>();
+  }
+
+  async bindPhoneToExistingUser(
+    userId: number,
+    phoneHash: string,
+    phoneMasked: string,
+  ): Promise<IdentityUser | null> {
+    const result = await this.db.prepare(`
+      UPDATE sys_user
+      SET phone_hash = ?, phone_masked = ?,
+          updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+      WHERE id = ? AND status = 1 AND phone_hash IS NULL
+        AND NOT EXISTS (SELECT 1 FROM sys_user other WHERE other.phone_hash = ?)
+    `).bind(phoneHash, phoneMasked, userId, phoneHash).run();
+    return result.meta.changes === 1 ? this.findActiveUserById(userId) : null;
+  }
+
+  createEmailPhoneUser(
+    email: string,
+    passwordHash: string,
+    nickname: string,
+    avatar: string,
+    phoneHash: string,
+    phoneMasked: string,
+  ): Promise<IdentityUser | null> {
+    return this.db.prepare(`
+      INSERT INTO sys_user (
+        username, password, nickname, email, avatar, phone_hash, phone_masked, role, status, registration_grant_pending
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, 'USER', 1, 1)
+      ON CONFLICT DO NOTHING
+      RETURNING ${USER_COLUMNS}
+    `).bind(email, passwordHash, nickname, email, avatar, phoneHash, phoneMasked).first<IdentityUser>();
+  }
+
+  createWechatPhoneUser(
+    username: string,
+    passwordHash: string,
+    nickname: string,
+    avatar: string,
+    openid: string,
+    phoneHash: string,
+    phoneMasked: string,
+  ): Promise<IdentityUser | null> {
+    return this.db.prepare(`
+      INSERT INTO sys_user (
+        username, password, nickname, email, avatar, openid, phone_hash, phone_masked, role, status, registration_grant_pending
+      ) VALUES (?, ?, ?, NULL, ?, ?, ?, ?, 'USER', 1, 1)
+      ON CONFLICT DO NOTHING
+      RETURNING ${USER_COLUMNS}
+    `).bind(username, passwordHash, nickname, avatar, openid, phoneHash, phoneMasked).first<IdentityUser>();
+  }
+
+  async linkEmailToPhoneUser(
+    userId: number,
+    email: string,
+    phoneMasked: string,
+  ): Promise<IdentityUser | null> {
+    const result = await this.db.prepare(`
+      UPDATE sys_user
+      SET email = ?,
+          phone_masked = COALESCE(phone_masked, ?),
+          updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+      WHERE id = ? AND status = 1 AND email IS NULL
+        AND NOT EXISTS (SELECT 1 FROM sys_user other WHERE other.email = ? COLLATE NOCASE)
+    `).bind(email, phoneMasked, userId, email).run();
+    return result.meta.changes === 1 ? this.findActiveUserById(userId) : null;
+  }
+
+  async linkOpenIdToPhoneUser(
+    userId: number,
+    openid: string,
+    phoneMasked: string,
+  ): Promise<IdentityUser | null> {
+    const result = await this.db.prepare(`
+      UPDATE sys_user
+      SET openid = ?,
+          phone_masked = COALESCE(phone_masked, ?),
+          updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+      WHERE id = ? AND status = 1 AND openid IS NULL
+        AND NOT EXISTS (SELECT 1 FROM sys_user other WHERE other.openid = ?)
+    `).bind(openid, phoneMasked, userId, openid).run();
+    return result.meta.changes === 1 ? this.findActiveUserById(userId) : null;
   }
 
   async attachOpenIdIfEmpty(openid: string, userId: number): Promise<void> {
@@ -345,9 +436,7 @@ export class D1IdentityMapper implements
 
   findById(userId: number): Promise<IdentityUser | null> {
     return this.db.prepare(`
-      SELECT id, username, nickname, email, avatar, openid, role, tier,
-             tier_expires_at AS tierExpiresAt, status, created_at AS createdAt,
-             auth_version AS authVersion
+      SELECT ${USER_COLUMNS}
       FROM sys_user WHERE id = ? LIMIT 1
     `).bind(userId).first<IdentityUser>();
   }
