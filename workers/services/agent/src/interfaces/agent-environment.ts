@@ -34,6 +34,7 @@ export interface AgentEnvironment extends ServiceEnvironment, AgentModelEnvironm
   AGENT_WEB_CREDENTIAL_ENCRYPTION_KEY?: string;
   AGENT_MCP_CLIENT_ENABLED?: string;
   AGENT_CHAT_ENABLED?: string;
+  AGENT_MINIAPP_CHAT_ENABLED?: string;
   WEATHER_USER_AGENT?: string;
   WEATHER_GEOCODING_URL?: string;
   WEATHER_FORECAST_URL?: string;

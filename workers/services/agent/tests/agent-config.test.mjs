@@ -22,15 +22,6 @@ function signToken(sub = "42") {
   return `${content}.${createHmac("sha256", jwtSecret).update(content).digest("base64url")}`;
 }
 
-function mockCoreResolution(userId = 42) {
-  mock.method(globalThis, "fetch", async (input, init) => {
-    const request = input instanceof Request ? input : new Request(input, init);
-    assert.equal(request.url, "https://core.test/internal/agent/auth/resolve");
-    assert.equal(request.headers.get("x-dinqor-service-token"), coreServiceToken);
-    return Response.json({ userId });
-  });
-}
-
 function createEnv(db) {
   return {
     DB: db.binding,
@@ -69,7 +60,11 @@ test("GET /api/agent/config is publicly readable without authentication", async 
     assert.equal(response.status, 200);
     assert.equal(response.headers.get("cache-control"), "no-store");
     const body = await response.json();
-    assert.deepEqual(body.data, { chatEnabled: false });
+    assert.deepEqual(body.data, {
+      chatEnabled: false,
+      webChatEnabled: false,
+      miniappChatEnabled: false,
+    });
   } finally {
     db.close();
   }
@@ -86,39 +81,40 @@ test("POST /api/agent/config returns 405", async () => {
   }
 });
 
-test("AGENT_CHAT_ENABLED defaults to false and updates live via admin runtime settings", async () => {
+test("AGENT_CHAT_ENABLED (web) and AGENT_MINIAPP_CHAT_ENABLED (miniapp) toggle independently", async () => {
   const db = testD1(new URL("../migrations/", import.meta.url));
   try {
-    mockCoreResolution(42);
     const env = createEnv(db);
 
-    const initialRes = await agentWorker.fetch(configRequest(), env);
-    assert.equal(initialRes.status, 200);
-    assert.equal(initialRes.headers.get("cache-control"), "no-store");
-    const initialBody = await initialRes.json();
-    assert.deepEqual(initialBody.data, { chatEnabled: false });
-
-    const enableRes = await agentWorker.fetch(
+    const enableWebRes = await agentWorker.fetch(
       adminRuntimePut({ revision: 0, values: { AGENT_CHAT_ENABLED: "true" }, reset: [] }),
       env,
     );
-    assert.equal(enableRes.status, 200);
+    assert.equal(enableWebRes.status, 200);
 
-    const enabledRes = await agentWorker.fetch(configRequest(), env);
-    assert.equal(enabledRes.status, 200);
-    const enabledBody = await enabledRes.json();
-    assert.deepEqual(enabledBody.data, { chatEnabled: true });
+    let body = await (await agentWorker.fetch(configRequest(), env)).json();
+    assert.deepEqual(body.data, {
+      chatEnabled: true,
+      webChatEnabled: true,
+      miniappChatEnabled: false,
+    });
 
-    const disableRes = await agentWorker.fetch(
-      adminRuntimePut({ revision: 1, values: { AGENT_CHAT_ENABLED: "false" }, reset: [] }),
+    const enableMiniappRes = await agentWorker.fetch(
+      adminRuntimePut({
+        revision: 1,
+        values: { AGENT_CHAT_ENABLED: "false", AGENT_MINIAPP_CHAT_ENABLED: "true" },
+        reset: [],
+      }),
       env,
     );
-    assert.equal(disableRes.status, 200);
+    assert.equal(enableMiniappRes.status, 200);
 
-    const disabledRes = await agentWorker.fetch(configRequest(), env);
-    assert.equal(disabledRes.status, 200);
-    const disabledBody = await disabledRes.json();
-    assert.deepEqual(disabledBody.data, { chatEnabled: false });
+    body = await (await agentWorker.fetch(configRequest(), env)).json();
+    assert.deepEqual(body.data, {
+      chatEnabled: false,
+      webChatEnabled: false,
+      miniappChatEnabled: true,
+    });
   } finally {
     db.close();
   }
