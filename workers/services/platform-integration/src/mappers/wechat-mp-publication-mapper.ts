@@ -62,30 +62,42 @@ function sanitizeCssStyle(rawStyle: string): string {
   return safeDeclarations.join(";");
 }
 
-function extractStyleAttribute(attrString: string): string {
-  const doubleQuoted = attrString.match(/\bstyle\s*=\s*"([^"]*)"/i);
+function extractAttr(attrString: string, name: string): string {
+  const doubleQuoted = attrString.match(new RegExp(`\\b${name}\\s*=\\s*"([^"]*)"`, "i"));
   if (doubleQuoted) return doubleQuoted[1];
-  const singleQuoted = attrString.match(/\bstyle\s*=\s*'([^']*)'/i);
+  const singleQuoted = attrString.match(new RegExp(`\\b${name}\\s*=\\s*'([^']*)'`, "i"));
   if (singleQuoted) return singleQuoted[1];
   return "";
 }
 
 /**
  * Allows safe WeChat-compatible inline styling tags & CSS properties while escaping
- * disallowed tags (e.g. script/iframe/img) and stripping event handlers or unsafe CSS.
+ * disallowed tags (e.g. script/iframe) and stripping event handlers or unsafe CSS.
+ * Safe remote `<img>` tags are resolved through `imageMap` when provided.
  */
-export function sanitizeWechatInlineHtml(raw: string): string {
+export function sanitizeWechatInlineHtml(raw: string, imageMap?: ReadonlyMap<string, string>): string {
   if (!raw) return "";
   return raw.replace(/<(\/?)([a-zA-Z][a-zA-Z0-9-]*)([^>]*)>/g, (full, slash: string, rawTag: string, rawAttrs: string) => {
     const tag = rawTag.toLowerCase();
+    const isClosing = slash === "/";
+    if (tag === "img") {
+      if (isClosing) return "";
+      const safeSrc = safeRemoteUrl(extractAttr(rawAttrs || "", "src").trim());
+      if (!safeSrc) return "";
+      const resolvedSrc = imageMap ? (imageMap.get(safeSrc) ?? null) : safeSrc;
+      if (!resolvedSrc) return "";
+      const alt = extractAttr(rawAttrs || "", "alt").trim();
+      const cleanStyle = sanitizeCssStyle(extractAttr(rawAttrs || "", "style"));
+      const finalStyle = cleanStyle || "display:block;margin:16px auto;max-width:100%;height:auto;border-radius:10px;";
+      return `<img src="${escapeHtml(resolvedSrc)}" alt="${escapeHtml(alt)}" style="${escapeHtml(finalStyle)}" />`;
+    }
     if (!ALLOWED_WECHAT_HTML_TAGS.has(tag)) {
       return escapeHtml(full);
     }
-    const isClosing = slash === "/";
     if (isClosing) {
       return VOID_WECHAT_HTML_TAGS.has(tag) ? "" : `</${tag}>`;
     }
-    const rawStyle = extractStyleAttribute(rawAttrs || "");
+    const rawStyle = extractAttr(rawAttrs || "", "style");
     const cleanStyle = rawStyle ? sanitizeCssStyle(rawStyle) : "";
     const styleAttr = cleanStyle ? ` style="${escapeHtml(cleanStyle)}"` : "";
     if (VOID_WECHAT_HTML_TAGS.has(tag)) {
@@ -213,7 +225,7 @@ export function renderWechatMpHtml(markdown: string, imageMap: ReadonlyMap<strin
   const referenceIndex = new Map<string, number>();
   let sectionIndex = 0;
 
-  renderer.html = ({ text }: Tokens.HTML | Tokens.Tag) => sanitizeWechatInlineHtml(text);
+  renderer.html = ({ text }: Tokens.HTML | Tokens.Tag) => sanitizeWechatInlineHtml(text, imageMap);
   renderer.heading = function ({ tokens, depth }: Tokens.Heading) {
     const inner = this.parser.parseInline(tokens);
     if (depth === 1) {
@@ -322,12 +334,20 @@ function collectMarkdownImages(markdown: string): string[] {
     if (!tokens || found.length >= MAX_INLINE_IMAGES) return;
     for (const item of tokens) {
       if (!item || typeof item !== "object") continue;
-      const token = item as { type?: string; href?: string; tokens?: unknown[]; items?: Array<{ tokens?: unknown[] }> };
+      const token = item as { type?: string; href?: string; text?: string; tokens?: unknown[]; items?: Array<{ tokens?: unknown[] }> };
       if (token.type === "image" && typeof token.href === "string") {
         const safe = safeRemoteUrl(token.href);
         if (safe && !seen.has(safe) && found.length < MAX_INLINE_IMAGES) {
           seen.add(safe);
           found.push(safe);
+        }
+      } else if (token.type === "html" && typeof token.text === "string") {
+        for (const match of token.text.matchAll(/<img\b([^>]*)>/gi)) {
+          const safe = safeRemoteUrl(extractAttr(match[1] || "", "src").trim());
+          if (safe && !seen.has(safe) && found.length < MAX_INLINE_IMAGES) {
+            seen.add(safe);
+            found.push(safe);
+          }
         }
       }
       visit(token.tokens);

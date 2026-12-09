@@ -68,12 +68,35 @@ export function stripWechatOnlyBlocks(input: string): string {
 
 const SAFE_MARKDOWN_UNWRAP_TAGS = new Set(["section", "span", "u", "mark", "small"]);
 
+function extractHtmlAttr(attrString: string, name: string): string {
+  const doubleQuoted = attrString.match(new RegExp(`\\b${name}\\s*=\\s*"([^"]*)"`, "i"));
+  if (doubleQuoted) return doubleQuoted[1];
+  const singleQuoted = attrString.match(new RegExp(`\\b${name}\\s*=\\s*'([^']*)'`, "i"));
+  if (singleQuoted) return singleQuoted[1];
+  return "";
+}
+
+/**
+ * Converts inline `<img src="https://..." alt="..." />` tags outside code fences
+ * into standard Markdown image syntax so CSDN/Juejin pipelines upload and render them.
+ */
+export function normalizeHtmlImagesToMarkdown(input: string): string {
+  return transformOutsideCodeFences(input, (chunk) =>
+    chunk.replace(/<img\b([^>]*)>/gi, (_full, rawAttrs: string) => {
+      const src = extractHtmlAttr(rawAttrs || "", "src").trim();
+      if (!/^https?:\/\//i.test(src)) return "";
+      const alt = extractHtmlAttr(rawAttrs || "", "alt").trim().replace(/[\r\n\[\]]+/g, " ");
+      return `\n\n![${alt}](${src})\n\n`;
+    }),
+  );
+}
+
 /**
  * Converts WeChat-authored safe inline HTML back into clean standard Markdown for
  * Markdown-native platforms such as Juejin, while stripping `data-wechat-only` blocks.
  */
 export function stripWechatHtmlToMarkdown(input: string): string {
-  const withoutWechatOnly = stripWechatOnlyBlocks(input);
+  const withoutWechatOnly = normalizeHtmlImagesToMarkdown(stripWechatOnlyBlocks(input));
   return transformOutsideCodeFences(withoutWechatOnly, (chunk) => {
     const converted = chunk.replace(
       /<(\/?)([a-zA-Z][a-zA-Z0-9-]*)(\s[^<>]*)?(\/?)>/g,

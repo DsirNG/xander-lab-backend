@@ -581,10 +581,15 @@ test("renderWechatMpHtml preserves safe Agent inline styles while stripping even
   const md = [
     `<p style="color:#ea580c;font-style:italic;background-image:url(https://evil.test/x.png)" onclick="alert(1)">每周二、周五更新「<strong>有下文</strong>」</p>`,
     "",
+    `<img src="https://cdn.example.com/inline-html.png" alt="配图" style="display:block;width:100%;height:auto;" />`,
+    "",
     `最后一句<span style="color:#dc2626;font-weight:700" onmouseover="xss()">重点标红</span>，以及<iframe src="https://evil.test"></iframe>。`,
   ].join("\n");
-  const html = renderWechatMpHtml(md, new Map());
+  const html = renderWechatMpHtml(md, new Map([
+    ["https://cdn.example.com/inline-html.png", "https://mmbiz.qpic.cn/inline-html.png"],
+  ]));
   assert.match(html, /<p style="color:#ea580c;font-style:italic">/);
+  assert.match(html, /<img src="https:\/\/mmbiz\.qpic\.cn\/inline-html\.png" alt="配图" style="display:block;width:100%;height:auto" \/>/);
   assert.match(html, /<span style="color:#dc2626;font-weight:700">重点标红<\/span>/);
   assert.ok(!html.includes("onclick"));
   assert.ok(!html.includes("onmouseover"));
