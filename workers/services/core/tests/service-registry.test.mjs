@@ -75,13 +75,17 @@ test("expired leases are reclaimed, stale probe completion cannot overwrite an e
   } finally { db.close(); }
 });
 
-test("probe history is bounded and aged records and removed registrations are cleaned", async () => {
+test("probe history skips redundant steady-state healthy checks, bounds abnormal records, and cleans aged registrations", async () => {
   const db = testD1(new URL("../migrations/", import.meta.url));
   try {
     let now = Date.parse("2026-12-02T00:00:00Z");
+    let healthy = true;
     const repository = new D1ServiceRegistryMapper(db.binding);
-    const service = new ServiceRegistryService(repository, { check: async () => probeResult(true) }, "health.example.com", () => now);
+    const service = new ServiceRegistryService(repository, { check: async () => probeResult(healthy) }, "health.example.com", () => now);
     const created = await service.save(input, 1);
+    for (let i = 0; i < 10; i++) { await service.run(); now += 60000; }
+    assert.equal((await service.history(created.id)).length, 1, "unchanged healthy probes only record initial baseline");
+    healthy = false;
     for (let i = 0; i < 105; i++) { await service.run(); now += 60000; }
     assert.equal((await service.history(created.id)).length, 100);
     assert.equal(db.sqlite.prepare("SELECT COUNT(*) n FROM admin_service_probe_history").get().n, 100);
@@ -161,5 +165,23 @@ test("autoRegister idempotently registers allowed cluster services and probes th
     assert.deepEqual(second.registered, []);
     assert.deepEqual(second.skipped, ["dinqor-core"]);
     assert.equal(probed, 1);
+    assert.equal((await service.list()).services[0].intervalSeconds, 1800);
+
+    const legacy = await service.save({
+      name: "dinqor-legacy",
+      environment: "production",
+      owner: "dinqor-cluster",
+      description: "legacy 60s service",
+      healthUrl: "https://health.example.com/healthz",
+      intervalSeconds: 60,
+      failureThreshold: 3,
+      lifecycle: "active",
+    }, 1);
+    assert.equal(legacy.intervalSeconds, 60);
+    await service.autoRegister([
+      { name: "dinqor-legacy", environment: "production", healthUrl: "https://health.example.com/healthz", intervalSeconds: 1800 },
+    ], 1);
+    const upgraded = (await service.list()).services.find((row) => row.name === "dinqor-legacy");
+    assert.equal(upgraded.intervalSeconds, 1800);
   } finally { db.close(); }
 });

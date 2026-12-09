@@ -169,3 +169,84 @@ test("cancellation propagates to extraction and cannot publish a successful sour
   assert.equal(events.some(item => item.event === "tool_result"), false);
   assert.ok(events.some(item => item.event === "tool_error" && item.data.errorCode === "WEB_CANCELLED"));
 });
+
+test("Tavily fetchUsage parses account and key credits and classifies errors without leaking secrets", async () => {
+  const okProvider = new TavilyWebResearchMapper("tvly-secret-usage", async (url, init) => {
+    assert.equal(url, "https://api.tavily.com/usage");
+    assert.equal(new Headers(init.headers).get("authorization"), "Bearer tvly-secret-usage");
+    return json({
+      key: { usage: 12, limit: null, search_usage: 10, extract_usage: 2 },
+      account: {
+        current_plan: "Researcher",
+        plan_usage: 12,
+        plan_limit: 1000,
+        paygo_usage: 0,
+        paygo_limit: null,
+        search_usage: 10,
+        extract_usage: 2,
+      },
+    });
+  });
+  const okRes = await okProvider.fetchUsage(signal());
+  assert.equal(okRes.ok, true);
+  assert.equal(okRes.usage.currentPlan, "Researcher");
+  assert.equal(okRes.usage.planUsage, 12);
+  assert.equal(okRes.usage.planLimit, 1000);
+  assert.equal(okRes.usage.keyUsage, 12);
+  assert.equal(okRes.usage.searchUsage, 10);
+  assert.equal(okRes.usage.extractUsage, 2);
+
+  for (const [status, expectedCode] of [[401, "UNAUTHORIZED"], [403, "FORBIDDEN"], [429, "RATE_LIMITED"], [502, "UPSTREAM_ERROR"]]) {
+    const errProvider = new TavilyWebResearchMapper("tvly-secret-usage", async () =>
+      new Response("tvly-secret-usage raw upstream detail", { status, headers: { "content-type": "application/json" } }));
+    const res = await errProvider.fetchUsage(signal());
+    assert.equal(res.ok, false);
+    assert.equal(res.usage, null);
+    assert.equal(res.errorCode, expectedCode);
+    assert.equal(res.statusCode, status);
+    assert.ok(!res.errorMessage.includes("tvly-secret-usage"));
+  }
+
+  const nonJson = await new TavilyWebResearchMapper("tvly-secret-usage", async () =>
+    new Response("<html>bad</html>", { status: 200, headers: { "content-type": "text/html" } })).fetchUsage(signal());
+  assert.equal(nonJson.ok, false);
+  assert.equal(nonJson.errorCode, "INVALID_RESPONSE");
+
+  const timedOut = await new TavilyWebResearchMapper("tvly-secret-usage", async (_url, init) => new Promise((_r, reject) => {
+    init.signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+  }), 10).fetchUsage(signal());
+  assert.equal(timedOut.ok, false);
+  assert.equal(timedOut.errorCode, "TIMEOUT");
+});
+
+test("Tavily fetchConsoleAccount parses /api/account billing usage and classifies expired sessions safely", async () => {
+  const okProvider = new TavilyWebResearchMapper("tvly-key", async (url, init) => {
+    assert.equal(url, "https://app.tavily.com/api/account");
+    assert.equal(new Headers(init.headers).get("cookie"), "appSession=eyJ.secret.session");
+    return json({
+      email: "user@example.com",
+      name: "Annie",
+      usage: 12,
+      limit: 1000,
+      addon_limit: 200,
+      current_plan: "researcher",
+      plan_display_name: "Researcher",
+      last_reset: "2026-12-01T05:28:59.062000",
+      reset_cycle: "monthly",
+    });
+  });
+  const okRes = await okProvider.fetchConsoleAccount("eyJ.secret.session", signal());
+  assert.equal(okRes.ok, true);
+  assert.equal(okRes.account.email, "user@example.com");
+  assert.equal(okRes.account.usage, 12);
+  assert.equal(okRes.account.limit, 1000);
+  assert.equal(okRes.account.addonLimit, 200);
+  assert.equal(okRes.account.currentPlan, "Researcher");
+
+  const expiredRes = await new TavilyWebResearchMapper("tvly-key", async () =>
+    new Response("eyJ.secret.session expired", { status: 401, headers: { "content-type": "application/json" } }))
+    .fetchConsoleAccount("eyJ.secret.session", signal());
+  assert.equal(expiredRes.ok, false);
+  assert.equal(expiredRes.errorCode, "SESSION_EXPIRED");
+  assert.ok(!expiredRes.errorMessage.includes("eyJ.secret.session"));
+});

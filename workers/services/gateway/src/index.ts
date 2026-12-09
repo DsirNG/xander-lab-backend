@@ -19,6 +19,7 @@ import {
   handleClusterBootstrapRequest,
   handleGatewayTopologyRequest,
   handleGatewayTrafficReportRequest,
+  handleRuntimeSettingReveal,
   handleServiceGovernanceUpdateRequest,
   handleSharedSyncCommand,
   recordGatewayTraffic,
@@ -703,11 +704,15 @@ export default {
     if (!route) return finish(apiError(404, "Route not found"));
 
     const governanceMatch = url.pathname.match(/^\/api\/admin\/services\/([a-z0-9-]+)\/governance$/);
+    const revealMatch = url.pathname.match(
+      /^\/api\/admin\/runtime-settings\/(shared|gateway|core|agent|payment|content-automation|platform-integration|bloghtml-preview)\/reveal$/,
+    );
     const isGatewayOrchestrated =
       (request.method === "GET" && url.pathname === "/api/admin/services/topology")
       || (request.method === "GET" && url.pathname === "/api/admin/services/traffic")
       || (request.method === "POST" && url.pathname === "/api/admin/runtime-settings/shared/sync")
       || (request.method === "POST" && url.pathname === "/api/admin/services/bootstrap-config")
+      || Boolean(request.method === "POST" && revealMatch)
       || Boolean(request.method === "PUT" && governanceMatch);
 
     const authStarted = performance.now();
@@ -761,6 +766,11 @@ export default {
       }
       if (url.pathname === "/api/admin/services/bootstrap-config") {
         return finish(await handleClusterBootstrapRequest(Number(identity?.userId ?? 0), env));
+      }
+      if (revealMatch) {
+        return finish(
+          await handleRuntimeSettingReveal(revealMatch[1], Number(identity?.userId ?? 0), request, env),
+        );
       }
       if (governanceMatch && identity) {
         return finish(await handleServiceGovernanceUpdateRequest(

@@ -204,3 +204,77 @@ export async function deleteEphemeralJson(
 ): Promise<void> {
   await client(env).del(await ephemeralKey(namespace, identifier));
 }
+
+export interface RedisHealthProbe {
+  status: "ready" | "unavailable" | "unconfigured";
+  provider: "upstash" | "custom" | "none";
+  endpointHost: string | null;
+  latencyMs: number | null;
+  checkedAt: string;
+  usage: string[];
+}
+
+const CORE_REDIS_USAGE = [
+  "rate_limit",
+  "verification_code",
+  "qr_login",
+  "wechat_pending_login",
+  "phone_binding",
+  "payment_handoff",
+];
+
+function extractRedisHost(url: string | undefined): string | null {
+  if (!url) return null;
+  try {
+    return new URL(url).host || null;
+  } catch {
+    return null;
+  }
+}
+
+/** Secret-free live PING probe for the configured REST Redis backend. */
+export async function probeRedisHealth(
+  env: RedisEnvironment,
+): Promise<RedisHealthProbe> {
+  const checkedAt = new Date().toISOString();
+  if (!hasRedisCredentials(env)) {
+    return {
+      status: "unconfigured",
+      provider: "none",
+      endpointHost: null,
+      latencyMs: null,
+      checkedAt,
+      usage: [...CORE_REDIS_USAGE],
+    };
+  }
+  const endpointHost = extractRedisHost(env.UPSTASH_REDIS_REST_URL);
+  const provider: RedisHealthProbe["provider"] =
+    endpointHost?.endsWith(".upstash.io") ? "upstash" : "custom";
+  const started = performance.now();
+  try {
+    const pingResult = await Promise.race([
+      client(env).ping(),
+      new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error("Redis ping timeout")), 2_500),
+      ),
+    ]);
+    const latencyMs = Math.round((performance.now() - started) * 10) / 10;
+    return {
+      status: pingResult ? "ready" : "unavailable",
+      provider,
+      endpointHost,
+      latencyMs,
+      checkedAt,
+      usage: [...CORE_REDIS_USAGE],
+    };
+  } catch {
+    return {
+      status: "unavailable",
+      provider,
+      endpointHost,
+      latencyMs: Math.round((performance.now() - started) * 10) / 10,
+      checkedAt,
+      usage: [...CORE_REDIS_USAGE],
+    };
+  }
+}

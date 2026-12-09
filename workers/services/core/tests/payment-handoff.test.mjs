@@ -16,8 +16,11 @@ function fixture() {
   };
   const service = new PaymentHandoffService(repository);
   const deps = {
-    service, createQr: async () => "data:image/png;base64,test",
-    resolveUser: async () => ({ id: 7 }), rateLimit: async () => null,
+    service,
+    createQr: async () => "data:image/png;base64,test",
+    createScheme: async (ticket) => `weixin://dl/business/?t=${ticket.slice(0, 8)}`,
+    resolveUser: async () => ({ id: 7 }),
+    rateLimit: async () => null,
   };
   return { service, deps, states };
 }
@@ -63,5 +66,20 @@ test("controller authenticates all reads and writes, bounds input and removes fa
   assert.equal((await handlePaymentHandoffRequest(post({ productId: "pro" }), unauthorized)).status, 401);
   const limited = await handlePaymentHandoffRequest(post({ productId: "pro" }), { ...deps, rateLimit: async () => new Response(null, { status: 429 }) });
   assert.equal(limited.status, 429);
+  assert.equal(states.size, 1);
+});
+
+test("controller supports scheme mode for App-to-WeChat handoff and cleans up on failure", async () => {
+  const { deps, states } = fixture();
+  const post = (body) => new Request("https://core.test/api/payment-handoffs", { method: "POST", body: JSON.stringify(body) });
+  assert.equal((await handlePaymentHandoffRequest(post({ productId: "pro", mode: "other" }), deps)).status, 400);
+  const failed = await handlePaymentHandoffRequest(post({ productId: "pro", mode: "scheme" }), { ...deps, createScheme: async () => null });
+  assert.equal(failed.status, 503);
+  assert.equal(states.size, 0);
+  const ok = await handlePaymentHandoffRequest(post({ productId: "pro", mode: "scheme" }), deps);
+  assert.equal(ok.status, 200);
+  const { data } = await ok.json();
+  assert.match(data.urlScheme, /^weixin:\/\/dl\/business\/\?t=/);
+  assert.equal(data.qrCode, undefined);
   assert.equal(states.size, 1);
 });

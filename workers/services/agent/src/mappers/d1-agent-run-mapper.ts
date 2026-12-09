@@ -6,6 +6,8 @@ import type {
   AgentRunEvent,
   AgentRunMessage,
   AgentSpecialMessageKind,
+  AgentToolInvocationFinishInput,
+  AgentToolInvocationStartInput,
   AgentTurnRepository,
 } from "../interfaces/agent-run-repository.js";
 
@@ -125,6 +127,78 @@ export class D1AgentRunMapper implements AgentTurnRepository {
     return row.id;
   }
 
+  async startToolInvocation(input: AgentToolInvocationStartInput): Promise<void> {
+    await this.db.prepare(`
+      INSERT INTO agent_tool_invocation (
+        conversation_id, run_version, invocation_id, tool_name, arguments_json, status, started_at
+      )
+      SELECT ?, ?, ?, ?, ?, 'RUNNING', COALESCE(?, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+      WHERE EXISTS (
+        SELECT 1 FROM agent_conversation
+        WHERE id = ? AND run_version = ? AND status = 'running' AND cancel_requested = 0
+      )
+      ON CONFLICT(invocation_id) DO NOTHING
+    `).bind(
+      input.conversationId,
+      input.runVersion,
+      input.invocationId,
+      input.toolName.slice(0, 128),
+      input.argumentsJson.slice(0, 100_000),
+      input.startedAt ?? null,
+      input.conversationId,
+      input.runVersion,
+    ).run();
+  }
+
+  async finishToolInvocation(input: AgentToolInvocationFinishInput): Promise<void> {
+    const resultJson = typeof input.resultJson === "string" ? input.resultJson.slice(0, 100_000) : null;
+    const errorMessage = typeof input.errorMessage === "string" ? input.errorMessage.slice(0, 4_000) : null;
+    if (input.toolName) {
+      await this.db.prepare(`
+        INSERT INTO agent_tool_invocation (
+          conversation_id, run_version, invocation_id, tool_name, arguments_json, status,
+          result_json, error_message, started_at, completed_at
+        )
+        SELECT ?, ?, ?, ?, ?, ?, ?, ?,
+          strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
+          strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+        WHERE EXISTS (SELECT 1 FROM agent_conversation WHERE id = ?)
+        ON CONFLICT(invocation_id) DO UPDATE SET
+          status = excluded.status,
+          result_json = COALESCE(excluded.result_json, agent_tool_invocation.result_json),
+          error_message = excluded.error_message,
+          completed_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
+          updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+        WHERE agent_tool_invocation.status = 'RUNNING'
+      `).bind(
+        input.conversationId,
+        input.runVersion,
+        input.invocationId,
+        input.toolName.slice(0, 128),
+        (input.argumentsJson ?? "{}").slice(0, 100_000),
+        input.status,
+        resultJson,
+        errorMessage,
+        input.conversationId,
+      ).run();
+      return;
+    }
+    await this.db.prepare(`
+      UPDATE agent_tool_invocation
+      SET status = ?, result_json = COALESCE(?, result_json), error_message = ?,
+          completed_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
+          updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+      WHERE invocation_id = ? AND conversation_id = ? AND run_version = ? AND status = 'RUNNING'
+    `).bind(
+      input.status,
+      resultJson,
+      errorMessage,
+      input.invocationId,
+      input.conversationId,
+      input.runVersion,
+    ).run();
+  }
+
   async saveSpecialMessage(
     userId: number,
     conversationId: number,
@@ -207,6 +281,14 @@ export class D1AgentRunMapper implements AgentTurnRepository {
     return result.meta.changes === 1;
   }
 
+  async touchTurnLease(userId: number, conversationId: number, runVersion: number): Promise<void> {
+    await this.db.prepare(`
+      UPDATE agent_conversation
+      SET updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+      WHERE id = ? AND user_id = ? AND run_version = ? AND status = 'running' AND cancel_requested = 0
+    `).bind(conversationId, userId, runVersion).run();
+  }
+
   async cancelTurn(userId: number, conversationId: number, expectedRunVersion?: number): Promise<AgentConversationRecord | null> {
     const current = await this.db.prepare(`SELECT ${CONVERSATION_COLUMNS} FROM agent_conversation
       WHERE id = ? AND user_id = ?`).bind(conversationId, userId).first<AgentConversationRecord>();
@@ -215,13 +297,13 @@ export class D1AgentRunMapper implements AgentTurnRepository {
     // Revoke this version atomically with its terminal event (and pending approval if waiting).
     // A delayed stop must never cancel a newly claimed turn.
     const statements = [];
-    if (current.status === "awaiting_approval") {
-      try {
-        const tables = await this.db.prepare(`
-          SELECT COUNT(*) AS count FROM sqlite_master
-          WHERE type = 'table' AND name IN ('agent_approval', 'agent_tool_invocation')
-        `).first<{ count: number }>();
-        if ((tables?.count ?? 0) === 2) {
+    try {
+      const tables = await this.db.prepare(`
+        SELECT COUNT(*) AS count FROM sqlite_master
+        WHERE type = 'table' AND name IN ('agent_approval', 'agent_tool_invocation')
+      `).first<{ count: number }>();
+      if ((tables?.count ?? 0) === 2) {
+        if (current.status === "awaiting_approval") {
           statements.push(
             this.db.prepare(`UPDATE agent_approval
               SET status = 'REJECTED', decision_reason = '用户取消待审批操作',
@@ -237,9 +319,17 @@ export class D1AgentRunMapper implements AgentTurnRepository {
               .bind(conversationId, current.runVersion),
           );
         }
-      } catch {
-        // Lightweight test databases without approval tables still transition conversation state cleanly.
+        statements.push(
+          this.db.prepare(`UPDATE agent_tool_invocation
+            SET status = 'CANCELLED', error_message = '用户停止了当前任务',
+                completed_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
+                updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+            WHERE conversation_id = ? AND run_version = ? AND status = 'RUNNING'`)
+            .bind(conversationId, current.runVersion),
+        );
       }
+    } catch {
+      // Lightweight test databases without approval tables still transition conversation state cleanly.
     }
     statements.push(
       this.db.prepare(`INSERT INTO agent_event (conversation_id, run_version, event_type, data_content)

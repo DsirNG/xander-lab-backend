@@ -31,6 +31,15 @@ export const businessNotices: Record<string, string> = Object.fromEntries(`
 请先新增并选择域名商|Add and select a registrar account first
 域名管理暂不可用，请检查服务及数据库迁移|Domain management is unavailable. Check the service and database migrations
 域名参数格式不正确|Invalid domain parameters
+请提供域名列表|Provide a list of domains
+请至少输入一个有效域名|Enter at least one valid domain
+单次最多批量添加 100 个域名|You can add up to 100 domains at once
+请输入登录密码|Enter your login password
+管理员密码验证失败|Admin password verification failed
+请选择要查看的密钥字段|Select a secret field to view
+消息 ID 无效|Invalid message ID
+对话正在执行中，请先停止后再编辑|Conversation is running; stop it before editing
+消息不存在|Message not found
 请输入有效域名（国际化域名请使用 Punycode）|Enter a valid domain name; use Punycode for internationalized domains
 续期开放日期不能晚于到期日期|The renewal opening date must not be later than the expiry date
 续期地址无效|Invalid renewal URL
@@ -211,6 +220,23 @@ PPT 内容过大，请精简页面|The presentation is too large. Shorten the sl
 API Key 格式不正确|Invalid API key format
 不能同时更新和清除 API Key|The API key cannot be updated and cleared in the same request
 启用联网搜索前请先配置 API Key|Configure an API key before enabling web search
+启用联网搜索前请先添加并启用至少一个 API Key|Add and enable at least one API key before enabling web search
+自动切换阈值需为 10 至 100 之间的整数百分比|Failover threshold must be an integer percentage between 10 and 100
+密钥池存储尚未就绪|The search key pool storage is not ready
+密钥池控制台授权存储尚未就绪|The console authorization storage for the search key pool is not ready
+无法识别有效的 Tavily appSession 凭据，请重新一键授权或粘贴完整 cURL|Could not recognize a valid Tavily appSession credential. Re-authorize in one click or paste the full cURL command
+授权参数格式不正确|The authorization payload format is invalid
+授权参数不合法|The authorization parameters are invalid
+请先在浏览器登录 Tavily 后一键授权，或粘贴包含 appSession 的 cURL|Sign in to Tavily in your browser first, or paste a cURL command containing appSession
+当前搜索服务适配器不支持控制台用量同步|The current search provider adapter does not support console usage syncing
+数据库尚未执行 0019 控制台会话迁移，请先执行 D1 迁移后重试|Database migration 0019 for console sessions has not been applied yet. Run the D1 migration and retry
+密钥参数格式不正确|Invalid search key payload format
+密钥参数不合法|Invalid search key parameters
+密钥名称需为 1 至 60 个字符|Key name must be between 1 and 60 characters
+最多可配置 20 个搜索密钥|Up to 20 search API keys can be configured
+密钥标识不合法|Invalid search key identifier
+指定的搜索密钥不存在|The specified search API key was not found
+密钥优先级需为 0 至 999 的整数|Key priority must be an integer between 0 and 999
 请先保存并启用联网搜索配置|Save and enable web search settings first
 搜索服务连接失败，请检查 API Key、账户额度或稍后重试|Unable to connect to the search service. Check the API key and account balance, or try again later
 搜索凭据加密密钥未正确配置|The search credential encryption key is not configured correctly
@@ -791,6 +817,91 @@ GitHub Actions 触发地址发生重定向，已拒绝转发凭据|The GitHub Ac
 该邮箱已关联其他账号，请重新登录|This email is already linked to another account. Please sign in again
 账号创建冲突，请重试|Account creation conflicted. Please try again
 该微信已关联其他账号，请重新登录|This WeChat account is already linked to another account. Please sign in again
+该微信公众号 AppID 已被其他账号绑定|This WeChat Official Account AppID is already bound to another account
+微信 API IP 白名单未放行当前服务器出口 IP，请先配置白名单|The WeChat API IP whitelist has not allowed the current server egress IP. Configure the whitelist first
+微信公众号 AppID 无效，请核对后重试|Invalid WeChat Official Account AppID. Check and try again
+微信公众号 AppSecret 无效或已重置，请重新填写|Invalid or reset WeChat Official Account AppSecret. Enter it again
+当前公众号无此微信接口权限，个人订阅号仅支持同步至草稿箱|This Official Account lacks permission for this WeChat API. Personal accounts only support syncing to drafts
+微信接口调用频次超限，请稍后再试|WeChat API rate limit exceeded. Please try again later
+文章内容超出微信公众号草稿长度限制|The article content exceeds the WeChat Official Account draft length limit
+微信公众号接口调用失败，请检查配置或稍后重试|WeChat Official Account API call failed. Check your configuration or retry later
+微信代理服务地址配置无效|Invalid WeChat proxy service URL configuration
+微信代理服务地址必须使用 HTTPS|The WeChat proxy service URL must use HTTPS
+无法连接微信公众号接口或代理服务器|Unable to reach the WeChat Official Account API or proxy server
+阿里云微信代理密钥校验失败，请检查代理配置|WeChat proxy token verification failed. Check the proxy configuration
+微信公众号未返回有效访问令牌|WeChat Official Account did not return a valid access token
+上传微信公众号封面素材失败|Failed to upload the WeChat Official Account cover image
+微信公众号未返回有效封面素材 ID|WeChat Official Account did not return a valid cover media ID
+创建微信公众号草稿请求超时或网络异常|Creating the WeChat Official Account draft timed out or encountered a network error
+更新微信公众号草稿请求超时或网络异常|Updating the WeChat Official Account draft timed out or encountered a network error
+仅微信公众号支持更新已同步的草稿；CSDN 与掘金重复同步会产生重复文章|Only WeChat Official Account drafts can be updated after syncing; re-syncing to CSDN or Juejin would create duplicate articles
+目前仅微信公众号支持更新已同步的草稿；CSDN 与掘金重复同步会产生重复文章|Currently only WeChat Official Account drafts can be updated after syncing; re-syncing to CSDN or Juejin would create duplicate articles
+微信公众号未返回草稿 ID|WeChat Official Account did not return a draft ID
+提交微信公众号正式发表请求失败|Failed to submit the WeChat Official Account publication request
+微信公众号接口响应过大|The WeChat Official Account API response is too large
+微信公众号接口响应为空|The WeChat Official Account API response is empty
+微信公众号接口响应格式无效|Invalid WeChat Official Account API response format
+微信公众号 AppID 格式不正确（应为 wx 开头 18 位字符）|Invalid WeChat Official Account AppID format (must start with wx and contain 18 characters)
+请填写微信公众号 AppSecret|Enter the WeChat Official Account AppSecret
+微信公众号 AppSecret 格式不正确|Invalid WeChat Official Account AppSecret format
+公众号主体类型参数无效|Invalid Official Account type parameter
+公众号工作模式参数无效|Invalid Official Account integration mode parameter
+公众号默认发布动作参数无效|Invalid Official Account publish action parameter
+公众号名称长度不能超过 100 个字符|The Official Account name must not exceed 100 characters
+开启消息自动回复模式时必须填写微信回调 Token|A WeChat callback Token is required when message auto-reply mode is enabled
+微信回调 Token 须为 3 到 32 位英文或数字|The WeChat callback Token must contain 3 to 32 alphanumeric characters
+EncodingAESKey 须为 43 位英文或数字|EncodingAESKey must contain 43 alphanumeric characters
+自动回复文案长度不能超过 600 个字符|The auto-reply text must not exceed 600 characters
+请先在发布平台连接中配置微信公众号 AppID 与 AppSecret|Configure your WeChat Official Account AppID and AppSecret in Platform Connections first
+微信回调验证参数无效|Invalid WeChat webhook verification parameters
+微信回调签名校验失败|WeChat webhook signature verification failed
+微信回调消息格式无效|Invalid WeChat webhook message format
+未找到对应的微信公众号回调配置|No matching WeChat Official Account webhook configuration was found
+当前公众号未启用消息自动回复模式|Message auto-reply mode is not enabled for this Official Account
+微信公众号配置参数格式不正确|Invalid WeChat Official Account configuration parameters
+微信公众号配置服务暂不可用|The WeChat Official Account configuration service is temporarily unavailable
+微信回调消息过大|The WeChat webhook payload is too large
+微信公众号消息回调暂不可用|The WeChat Official Account webhook is temporarily unavailable
+微信跳转服务暂不可用，请稍后重试|WeChat redirect service is temporarily unavailable. Please try again later
+微信公众号发布服务暂不可用|The WeChat Official Account publishing service is temporarily unavailable
+文章同步仅支持有效文章 ID 和 CSDN/掘金/微信公众号平台|Article synchronization only supports valid post IDs and CSDN, Juejin, or WeChat Official Account platforms
+AI 回复提示词长度不能超过 1000 个字符|The AI reply prompt must not exceed 1000 characters
+发布平台状态服务尚未配置|The publishing platform status service is not configured
+发布平台状态服务暂时无法连接|Unable to reach the publishing platform status service
+查询发布平台连接状态失败|Failed to query publishing platform connection status
+平台连接状态查询服务尚未配置|The platform connection status query service is not configured
+站外同步服务地址配置无效|Invalid external publishing service URL configuration
+站外同步服务地址必须使用 HTTPS|The external publishing service URL must use HTTPS
+本地直发结果格式不正确|Invalid local browser-extension publish result format
+文章同步仅支持有效文章 ID 和受支持的发布平台|Article synchronization only supports valid post IDs and supported publishing platforms
+不支持的余额查询协议类型|Unsupported balance query protocol type
+面板访问令牌过长|Panel access token is too long
+面板用户 ID 过长|Panel user ID is too long
+请选择支持的余额查询协议类型|Please select a supported balance query protocol type
+余额查询参数格式不正确|Invalid balance query parameters
+请先填写基础地址|Please enter the base URL first
+该供应商未开启余额查询|Balance query is not enabled for this provider
+代码沙箱服务尚未配置|The Python code sandbox service is not configured
+代码沙箱暂不可用，请稍后重试|The Python code sandbox is temporarily unavailable. Please try again later
+代码沙箱服务繁忙，请稍后重试|The Python code sandbox is busy. Please try again later
+代码沙箱返回结果无效|The Python code sandbox returned an invalid result
+代码沙箱输入或输出超出限制|The Python code sandbox input or output exceeded size limits
+请提供非空且长度合法的 Python 代码|Provide non-empty Python code within the allowed length
+单次最多挂载 5 个附件|A maximum of 5 attachments can be mounted per execution
+请传入会话上下文中真实有效的 attachmentId|Provide a valid attachmentId from the current conversation
+更新博客草稿时至少提供一个修改字段|Provide at least one field to update when editing a blog draft
+文章正文查询服务尚未配置|The article content query service is not configured
+媒体素材查询服务尚未配置|The media asset query service is not configured
+文章更新服务尚未配置|The article update service is not configured
+更新草稿需要有效的文章 ID（postId）|Updating a draft requires a valid article ID (postId)
+更新草稿时至少需要提供一个修改字段|Provide at least one field to update the draft
+文章标题不能为空且不超过 300 个字符|The article title is required and must not exceed 300 characters
+更新后的文章正文不能为空|The updated article content must not be empty
+图片或封面文件大小超出微信公众号接口限制|The image or cover file size exceeds the WeChat Official Account API limit
+图片格式或尺寸不符合微信公众号接口要求|The image format or dimensions do not meet WeChat Official Account API requirements
+文章标题超出微信公众号长度限制|The article title exceeds the WeChat Official Account length limit
+文章摘要超出微信公众号长度限制|The article summary exceeds the WeChat Official Account length limit
+提交微信公众号正式发表请求失败，但草稿已创建|Failed to submit the WeChat Official Account publish request, but the draft was created
 `.trim().split("\n").map(line => {
   const separator = line.indexOf("|");
   return [line.slice(0, separator), line.slice(separator + 1)];

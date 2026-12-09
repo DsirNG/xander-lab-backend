@@ -96,7 +96,9 @@ export async function handleCsdnPublicationRequest(
     };
     return jsonResponse(await service.publish(input));
   } catch (error) {
-    if (error instanceof PlatformCredentialError) return apiError(error.status, error.message);
-    return apiError(503, "CSDN 发布服务暂不可用");
+    if (error instanceof PlatformCredentialError) {
+      return apiError(error.status, error.message, { outcomeUnknown: error.outcomeUnknown });
+    }
+    return apiError(503, "CSDN 发布服务暂不可用", { outcomeUnknown: true });
   }
 }

@@ -61,9 +61,36 @@ export const SESSION_COOKIE_NAMES = {
   aliyun_dev: ["login_aliyunid_ticket"],
 };
 
+export const PLATFORM_EDITOR_URLS = {
+  csdn: "https://mp.csdn.net/mp_blog/creation/editor",
+  juejin: "https://juejin.cn/editor/drafts/new?v=2",
+  wechat_mp: "https://mp.weixin.qq.com/",
+  weibo: "https://card.weibo.com/article/v5/editor",
+  zhihu: "https://zhuanlan.zhihu.com/write",
+  baijiahao: "https://baijiahao.baidu.com/builder/rc/edit?type=news",
+  cnblogs: "https://i.cnblogs.com/posts/edit",
+  douyin: "https://creator.douyin.com/creator-micro/content/publish-article",
+  xiaohongshu: "https://creator.xiaohongshu.com/publish/publish?target=article",
+  toutiao: "https://mp.toutiao.com/profile_v4/graphic/publish",
+  "51cto": "https://blog.51cto.com/blogger/publish",
+  jianshu: "https://www.jianshu.com/writer",
+  segmentfault: "https://segmentfault.com/write",
+  oschina: "https://my.oschina.net/blog/write",
+  bilibili: "https://member.bilibili.com/platform/upload/text/edit",
+  tencent_dev: "https://cloud.tencent.com/developer/article/write-new",
+  aliyun_dev: "https://developer.aliyun.com/article/new#/",
+};
+
 export const CONNECTOR_ORIGINS = new Set([
   "https://dinqor.cn",
+  "https://www.dinqor.cn",
   "https://xiaod.dpdns.org",
   "http://localhost:5173",
   "http://localhost:3000",
 ]);
+
+export function isAllowedConnectorOrigin(origin) {
+  if (typeof origin !== "string" || !origin) return false;
+  if (CONNECTOR_ORIGINS.has(origin)) return true;
+  return /^https:\/\/[a-z0-9-]+\.xiaod-5yx\.pages\.dev$/i.test(origin);
+}

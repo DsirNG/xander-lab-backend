@@ -82,3 +82,74 @@ test("stale extension contexts fail closed without uncaught sendMessage errors",
     },
   }));
 });
+
+test("forwards local auth checks and local article sync without leaking raw cookie fields", async () => {
+  const source = await readFile(new URL("../content-bridge.js", import.meta.url), "utf8");
+  const windowListeners = new Map();
+  const postedMessages = [];
+  const origin = "https://937fdd35.xiaod-5yx.pages.dev";
+  const window = {
+    location: { origin },
+    addEventListener(type, listener) { windowListeners.set(type, listener); },
+    postMessage(message) { postedMessages.push(message); },
+  };
+  const chrome = {
+    runtime: {
+      id: "connector-extension",
+      onMessage: { addListener() {} },
+      sendMessage(message, callback) {
+        if (message.type === "CHECK_LOCAL_AUTH") {
+          callback({
+            ok: true,
+            platforms: {
+              zhihu: {
+                authenticated: true,
+                nickname: "知乎作者",
+                avatarUrl: "https://pic.zhimg.com/avatar.jpg",
+                cookie: "z_c0=secret",
+                checkedAt: 1700000000000,
+              },
+            },
+          });
+          return;
+        }
+        if (message.type === "LOCAL_SYNC_ARTICLE") {
+          callback({
+            ok: true,
+            deliveryMode: "api_draft",
+            url: "https://zhuanlan.zhihu.com/p/123/edit",
+          });
+        }
+      },
+    },
+  };
+
+  runInNewContext(source, { chrome, window });
+  const receiveMessage = windowListeners.get("message");
+  receiveMessage({
+    source: window,
+    origin,
+    data: { channel: "dinqorai-platform-connector", type: "CHECK_LOCAL_AUTH", requestId: "auth-1", platforms: ["zhihu"] },
+  });
+  assert.equal(postedMessages.at(-1).type, "LOCAL_AUTH_RESULT");
+  assert.equal(postedMessages.at(-1).ok, true);
+  assert.equal(postedMessages.at(-1).platforms.zhihu.authenticated, true);
+  assert.equal(postedMessages.at(-1).platforms.zhihu.nickname, "知乎作者");
+  assert.equal("cookie" in postedMessages.at(-1).platforms.zhihu, false);
+
+  receiveMessage({
+    source: window,
+    origin,
+    data: {
+      channel: "dinqorai-platform-connector",
+      type: "LOCAL_SYNC_ARTICLE",
+      requestId: "sync-1",
+      platform: "zhihu",
+      article: { title: "测试标题", markdown: "# Hello", html: "<h1>Hello</h1>" },
+    },
+  });
+  assert.equal(postedMessages.at(-1).type, "LOCAL_SYNC_RESULT");
+  assert.equal(postedMessages.at(-1).ok, true);
+  assert.equal(postedMessages.at(-1).deliveryMode, "api_draft");
+  assert.equal(postedMessages.at(-1).url, "https://zhuanlan.zhihu.com/p/123/edit");
+});

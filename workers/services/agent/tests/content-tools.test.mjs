@@ -160,3 +160,164 @@ test("send_email maps queued, sending and failed delivery honestly", async () =>
     assert.doesNotMatch(result.answer, /本次邮件已由邮件服务接受/);
   }
 });
+
+test("Agent query_unsynced_posts and schedule_plan support wechat_mp sync flags", async () => {
+  const received = [];
+  const { mapper } = mapperWith(async (url, request) => {
+    if (request.method === "POST") {
+      received.push(await request.clone().json());
+      return { code: 200, data: { id: 29, topic: "公众号专题", status: "ACTIVE", syncWechatMp: true } };
+    }
+    const status = Number(url.searchParams.get("status"));
+    const row = {
+      id: status + 20,
+      title: `Wechat ${status}`,
+      status,
+      juejinSynced: true,
+      csdnSynced: true,
+      wechatMpSynced: status === 1,
+      tags: [],
+    };
+    return { code: 200, data: { records: [row], hasMore: false } };
+  });
+  const unsynced = await mapper.queryUnsyncedPosts(42, { platform: "wechat_mp" });
+  assert.equal(unsynced.data.platform, "wechat_mp");
+  assert.equal(unsynced.data.total, 2);
+  assert.match(unsynced.answer, /微信公众号草稿箱未同步文章共 2 篇/);
+
+  const service = new AgentContentToolsService(mapper);
+  assert.equal(AgentContentToolsService.needsApproval("update_plan", { planId: 8, action: "EDIT", syncWechatMp: true }), true);
+  await service.executeApprovedMutation(42, "schedule_plan", { topic: "公众号专题", syncWechatMp: true }, "plan-wechat-1");
+  assert.equal(received[0].syncWechatMp, true);
+});
+
+test("Agent query_platform_connections reports WeChat MP binding mode and account type cleanly", async () => {
+  const { mapper, calls } = mapperWith((url) => {
+    assert.equal(url.pathname, "/internal/agent/platform-connections");
+    return {
+      code: 200,
+      data: {
+        csdn: { status: "NOT_AUTHORIZED", nickname: null },
+        juejin: { status: "AUTHORIZED", nickname: "掘金作者" },
+        wechat_mp: {
+          status: "AUTHORIZED",
+          configured: true,
+          accountNickname: "因可-DinQor",
+          accountType: "personal",
+          publishAction: "draft",
+          integrationMode: "publish_only",
+          aiReplyEnabled: false,
+        },
+      },
+    };
+  });
+  const service = new AgentContentToolsService(mapper);
+  const result = await service.execute(42, "query_platform_connections", {});
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].headers.get("x-user-id"), "42");
+  assert.match(result.answer, /微信公众号：已连接（有效）（因可-DinQor）｜个人订阅号｜默认动作：同步至草稿箱/);
+  assert.match(result.answer, /掘金：已连接（有效）（掘金作者）/);
+  assert.match(result.answer, /CSDN：未连接/);
+});
+
+test("Agent get_blog_post, update_blog_draft, and query_media_assets operate owner-scoped without creating duplicate drafts", async () => {
+  const received = [];
+  const { mapper } = mapperWith(async (url, request) => {
+    received.push({
+      path: url.pathname,
+      search: url.search,
+      method: request.method,
+      owner: request.headers.get("x-user-id"),
+      body: request.method === "PUT" ? await request.clone().json() : null,
+    });
+    if (url.pathname === "/api/blog/posts/mine/140" && request.method === "GET") {
+      return {
+        code: 200,
+        data: {
+          id: 140,
+          title: "原草稿标题",
+          summary: "原摘要",
+          content: "## 01 | 第一节\n\n![配图](https://api.dinqor.cn/api/public/blog/media/42/2026/12/a.png)",
+          category: "ai",
+          coverImage: "https://api.dinqor.cn/api/public/blog/media/42/2026/12/cover.png",
+          tags: ["AI", "职场"],
+          status: 0,
+        },
+      };
+    }
+    if (url.pathname === "/api/blog/posts/140" && request.method === "PUT") {
+      return {
+        code: 200,
+        data: {
+          id: 140,
+          title: "更新后标题",
+          summary: "更新摘要",
+          category: "ai",
+          coverImage: "https://api.dinqor.cn/api/public/blog/media/42/2026/12/cover.png",
+          tags: ["AI", "专栏"],
+          status: 0,
+        },
+      };
+    }
+    if (url.pathname === "/api/blog/media/images/agent") {
+      return {
+        code: 200,
+        data: {
+          total: 2,
+          records: [
+            {
+              id: 247,
+              title: "场景反差图",
+              prompt: "深夜工位与云端智能体",
+              url: "https://dinqor.oss-cn-beijing.aliyuncs.com/photos/agent/42/2026/12/b.png?x-oss-signature=temp",
+              publicUrl: "https://api.dinqor.cn/api/public/blog/media/42/2026/12/a.png",
+              contentType: "image/png",
+              width: 1536,
+              height: 864,
+              createdAt: "2026-12-08T10:00:00Z",
+            },
+            {
+              id: 246,
+              title: "其他流程图",
+              prompt: "架构对比",
+              url: "https://dinqor.oss-cn-beijing.aliyuncs.com/photos/agent/42/2026/12/c.png?x-oss-signature=temp",
+              publicUrl: "https://api.dinqor.cn/api/public/blog/media/42/2026/12/c.png",
+              contentType: "image/png",
+              width: 1536,
+              height: 864,
+              createdAt: "2026-12-08T09:50:00Z",
+            },
+          ],
+        },
+      };
+    }
+    assert.fail(`Unexpected endpoint: ${request.method} ${url.pathname}`);
+  });
+
+  const service = new AgentContentToolsService(mapper);
+  assert.equal(AgentContentToolsService.needsApproval("update_blog_draft", { postId: 140, title: "更新后标题" }), false);
+  assert.throws(() => AgentContentToolsService.validateMutationArguments("update_blog_draft", { postId: 140 }));
+
+  const loaded = await service.execute(42, "get_blog_post", { postId: 140 });
+  assert.equal(loaded.data.draft.id, 140);
+  assert.match(loaded.data.draft.content, /第一节/);
+
+  const updated = await service.execute(42, "update_blog_draft", {
+    postId: 140,
+    title: "更新后标题",
+    content: "## 01 | 更新后正文",
+    tags: ["AI", "专栏"],
+  });
+  assert.equal(updated.data.draft.id, 140);
+  assert.match(updated.answer, /博客草稿已原地更新：更新后标题（文章 #140）/);
+
+  const media = await service.execute(42, "query_media_assets", { scope: "agent_generated", keyword: "反差", limit: 5 });
+  assert.equal(media.data.total, 1);
+  assert.equal(media.data.assets[0].assetId, 247);
+  assert.equal(media.data.assets[0].url, "https://api.dinqor.cn/api/public/blog/media/42/2026/12/a.png");
+  assert.deepEqual(received.map((r) => [r.method, r.path, r.owner]), [
+    ["GET", "/api/blog/posts/mine/140", "42"],
+    ["PUT", "/api/blog/posts/140", "42"],
+    ["GET", "/api/blog/media/images/agent", "42"],
+  ]);
+});

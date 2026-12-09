@@ -51,6 +51,8 @@ export class BlogPublicService {
     private readonly repository: BlogPublicRepository,
     private readonly contentReader: ArticleContentReader,
     private readonly now: () => Date = () => new Date(),
+    private readonly signCoverUrl?: (url: string) => Promise<string>,
+    private readonly signContentUrls?: (content: string) => Promise<string>,
   ) {}
 
   async listPublished(input: {
@@ -63,12 +65,13 @@ export class BlogPublicService {
     const page = Math.max(input.page, 1);
     const size = Math.min(Math.max(input.size, 1), 50);
     const result = await this.repository.listPublished({ ...input, page, size });
-    return { ...result, records: result.records.map((row) => toResponse(row)) };
+    return { ...result, records: await Promise.all(result.records.map((row) => this.presentRow(row))) };
   }
 
   async recentPublished(limit: number): Promise<BlogPostResponse[]> {
     const safeLimit = Math.min(Math.max(limit, 1), 50);
-    return (await this.repository.recentPublished(safeLimit)).map((row) => toResponse(row));
+    const rows = await this.repository.recentPublished(safeLimit);
+    return Promise.all(rows.map((row) => this.presentRow(row)));
   }
 
   async findPublishedPost(postId: number): Promise<BlogPostResponse | null> {
@@ -77,7 +80,27 @@ export class BlogPublicService {
     const content = row.contentInline ?? (row.contentObjectKey
       ? await this.contentReader.read(row.contentObjectKey)
       : null);
-    return toResponse(row, content);
+    return this.presentRow(row, content);
+  }
+
+  private async presentRow(row: BlogPostRecord, rawContent: string | null = null): Promise<BlogPostResponse> {
+    let coverImage = row.coverImage;
+    if (coverImage && this.signCoverUrl) {
+      try {
+        coverImage = await this.signCoverUrl(coverImage);
+      } catch {
+        // Keep stored cover URL if signing is unavailable.
+      }
+    }
+    let content = rawContent;
+    if (content && this.signContentUrls) {
+      try {
+        content = await this.signContentUrls(content);
+      } catch {
+        // Keep stored content if signing is unavailable.
+      }
+    }
+    return toResponse({ ...row, coverImage }, content);
   }
 
   async recordPublicView(input: {

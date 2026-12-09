@@ -48,6 +48,7 @@ export async function handlePlatformCredentialRequest(
   service: PlatformCredentialService,
   authorization: PlatformAuthorizationService,
   extensionAuthorization: PlatformExtensionAuthorizationService,
+  wechatWebhooks?: { deleteByUser(userId: number): Promise<void> },
 ): Promise<Response | null> {
   const path = new URL(request.url).pathname;
   if (path === "/api/platform-connections" && request.method === "GET") {
@@ -144,6 +145,7 @@ export async function handlePlatformCredentialRequest(
     try {
       const platform = publicDisconnect[1] as ConnectablePlatform;
       await extensionAuthorization.cancelForPlatform(owner, platform);
+      if (platform === "wechat_mp") await wechatWebhooks?.deleteByUser(owner);
       if (platform === "csdn" || platform === "juejin") await authorization.disconnect(owner, platform);
       else await service.delete(owner, platform);
       return success(null);

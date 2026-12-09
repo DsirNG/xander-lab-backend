@@ -4,8 +4,28 @@ export const ROUTES =
 [
   {
     "method": "POST",
+    "path": "/api/admin/runtime-settings/platform-integration/reveal",
+    "service": "platform-integration"
+  },
+  {
+    "method": "POST",
+    "path": "/api/admin/runtime-settings/content-automation/reveal",
+    "service": "content-automation"
+  },
+  {
+    "method": "POST",
+    "path": "/api/admin/runtime-settings/bloghtml-preview/reveal",
+    "service": "bloghtml-preview"
+  },
+  {
+    "method": "POST",
     "path": "/api/publishing/{platform:csdn|juejin|wechat_mp|weibo|zhihu|baijiahao|cnblogs|douyin|xiaohongshu|toutiao|51cto|jianshu|segmentfault|oschina|bilibili|tencent_dev|aliyun_dev}/authorization/extension/*/complete",
     "service": "platform-integration"
+  },
+  {
+    "method": "POST",
+    "path": "/api/admin/agent-web-search/keys/{id}/console-session",
+    "service": "agent"
   },
   {
     "method": "GET",
@@ -31,6 +51,11 @@ export const ROUTES =
     "method": "PUT",
     "path": "/api/admin/runtime-settings/content-automation",
     "service": "content-automation"
+  },
+  {
+    "method": "POST",
+    "path": "/api/admin/services/cloudflare-accounts/{id}/sync",
+    "service": "core"
   },
   {
     "method": "POST",
@@ -74,6 +99,16 @@ export const ROUTES =
   },
   {
     "method": "POST",
+    "path": "/api/admin/runtime-settings/gateway/reveal",
+    "service": "core"
+  },
+  {
+    "method": "POST",
+    "path": "/api/admin/runtime-settings/payment/reveal",
+    "service": "payment"
+  },
+  {
+    "method": "POST",
     "path": "/api/mcp/oauth/authorize/requests/{requestId}/approve",
     "service": "platform-integration"
   },
@@ -85,6 +120,11 @@ export const ROUTES =
   {
     "method": "POST",
     "path": "/api/admin/cloud-credentials/import-phone",
+    "service": "core"
+  },
+  {
+    "method": "POST",
+    "path": "/api/admin/runtime-settings/shared/reveal",
     "service": "core"
   },
   {
@@ -119,6 +159,21 @@ export const ROUTES =
   },
   {
     "method": "POST",
+    "path": "/api/admin/runtime-settings/agent/reveal",
+    "service": "agent"
+  },
+  {
+    "method": "PUT",
+    "path": "/api/admin/services/cloudflare-accounts/{id}",
+    "service": "core"
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/admin/services/cloudflare-accounts/{id}",
+    "service": "core"
+  },
+  {
+    "method": "POST",
     "path": "/api/publishing/csdn/authorization/start",
     "service": "platform-integration"
   },
@@ -149,7 +204,22 @@ export const ROUTES =
   },
   {
     "method": "POST",
+    "path": "/api/admin/runtime-settings/core/reveal",
+    "service": "core"
+  },
+  {
+    "method": "POST",
     "path": "/api/admin/runtime-settings/shared/sync",
+    "service": "core"
+  },
+  {
+    "method": "GET",
+    "path": "/api/admin/services/cloudflare-accounts",
+    "service": "core"
+  },
+  {
+    "method": "POST",
+    "path": "/api/admin/services/cloudflare-accounts",
     "service": "core"
   },
   {
@@ -171,6 +241,11 @@ export const ROUTES =
     "method": "POST",
     "path": "/api/miniprogram-release/jobs/*/complete",
     "service": "platform-integration"
+  },
+  {
+    "method": "POST",
+    "path": "/api/admin/agent-web-search/keys/{id}/test",
+    "service": "agent"
   },
   {
     "method": "POST",
@@ -309,6 +384,11 @@ export const ROUTES =
   },
   {
     "method": "GET",
+    "path": "/api/admin/model-providers/*/balance",
+    "service": "core"
+  },
+  {
+    "method": "GET",
     "path": "/api/admin/runtime-settings/gateway",
     "service": "core"
   },
@@ -363,6 +443,11 @@ export const ROUTES =
     "service": "core"
   },
   {
+    "method": "POST",
+    "path": "/api/admin/model-providers/balance",
+    "service": "core"
+  },
+  {
     "method": "GET",
     "path": "/api/admin/runtime-settings/shared",
     "service": "core"
@@ -414,6 +499,16 @@ export const ROUTES =
   },
   {
     "method": "PUT",
+    "path": "/api/admin/agent-web-search/keys/{id}",
+    "service": "agent"
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/admin/agent-web-search/keys/{id}",
+    "service": "agent"
+  },
+  {
+    "method": "PUT",
     "path": "/api/admin/feature-model-configs/{featureKey}",
     "service": "core"
   },
@@ -431,6 +526,11 @@ export const ROUTES =
     "method": "POST",
     "path": "/api/blog-agent/tasks/{id}/run/stream",
     "service": "content-automation"
+  },
+  {
+    "method": "POST",
+    "path": "/api/admin/agent-web-search/keys",
+    "service": "agent"
   },
   {
     "method": "POST",
@@ -483,6 +583,11 @@ export const ROUTES =
     "service": "agent"
   },
   {
+    "method": "POST",
+    "path": "/api/agent/conversations/{id}/rewind",
+    "service": "agent"
+  },
+  {
     "method": "GET",
     "path": "/api/agent/conversations/shared/{shareToken}",
     "service": "agent"
@@ -496,6 +601,16 @@ export const ROUTES =
     "method": "POST",
     "path": "/api/agent/presentations/*/revise",
     "service": "agent"
+  },
+  {
+    "method": "GET",
+    "path": "/api/publishing/wechat_mp/config",
+    "service": "platform-integration"
+  },
+  {
+    "method": "PUT",
+    "path": "/api/publishing/wechat_mp/config",
+    "service": "platform-integration"
   },
   {
     "method": "GET",
@@ -658,6 +773,11 @@ export const ROUTES =
     "service": "core"
   },
   {
+    "method": "PUT",
+    "path": "/api/agent/config/preferences",
+    "service": "agent"
+  },
+  {
     "method": "DELETE",
     "path": "/api/agent/conversations/{id}/pin",
     "service": "agent"
@@ -685,6 +805,16 @@ export const ROUTES =
   {
     "method": "GET",
     "path": "/api/admin/cloud-credentials",
+    "service": "agent"
+  },
+  {
+    "method": "GET",
+    "path": "/api/admin/code-sandbox/info",
+    "service": "agent"
+  },
+  {
+    "method": "POST",
+    "path": "/api/admin/code-sandbox/test",
     "service": "agent"
   },
   {
@@ -1003,6 +1133,11 @@ export const ROUTES =
     "service": "payment"
   },
   {
+    "method": "POST",
+    "path": "/api/admin/domains/batch",
+    "service": "content-automation"
+  },
+  {
     "method": "GET",
     "path": "/api/admin/storage/audit",
     "service": "agent"
@@ -1126,6 +1261,16 @@ export const ROUTES =
     "method": "GET",
     "path": "/api/virtual-pay/orders",
     "service": "payment"
+  },
+  {
+    "method": "GET",
+    "path": "/api/wechat-mp/webhook/*",
+    "service": "platform-integration"
+  },
+  {
+    "method": "POST",
+    "path": "/api/wechat-mp/webhook/*",
+    "service": "platform-integration"
   },
   {
     "method": "ANY",

@@ -214,7 +214,7 @@ export const PLAN_TASKS_TOOLS: AgentFunctionTool[] = [{
 
 export const IMAGE_GENERATION_TOOLS: AgentFunctionTool[] = [{
   name: "image_generate",
-  description: "根据当前对话描述生成普通图片或原生 GIF 动图，包括人物形象照、虚构角色自拍、插画、封面和循环动画，保存到用户素材库。用户明确要求多张时将数量填入 count（默认 1，最多 10），每张需是独立方案而不是拼图；明确指定画幅时将其填入 aspect_ratio。用户要求动图时设置 output_format=gif；未指定模型时由后端按能力选择已配置主备模型。只有用户明确要求生成、画或重新制作新图时调用。‘发一张你的形象照’和讨论你的外貌后‘给我看看’是查看已保存形象照，必须使用 image_resend 的 assistant_portrait，不能自动生成。生成新图不要求用户先上传图片。不得将生成的角色形象宣称为真实拍摄的照片。",
+  description: "根据当前对话描述生成普通图片或原生 GIF 动图，包括人物形象照、虚构角色自拍、插画、封面和循环动画，保存到用户素材库。用户明确要求多张时将数量填入 count（默认 1，最多 10），每张需是独立方案而不是拼图；明确指定画幅时将其填入 aspect_ratio。用户要求动图时设置 output_format=gif；未指定模型时由后端按能力选择已配置主备模型。只有用户明确要求生成、画或重新制作新图时调用。‘发一张你的形象照’和讨论你的外貌后‘给我看看’是查看已保存形象照，必须使用 image_resend 的 assistant_portrait，不能自动生成。生成新图不要求用户先上传图片。不得将生成的角色形象宣称为真实拍摄的照片。生成微信公众号封面时使用 aspect_ratio=16:9，并在 prompt 中要求标题文字和主体集中在画面中央安全区（左右各留约 20%、上下各留约 12% 的空白背景），因为微信会把封面裁成 2.35:1 的列表图和 1:1 的分享图。",
   parameters: {
     type: "object",
     properties: {
@@ -248,15 +248,44 @@ export const IMAGE_RESEND_TOOLS: AgentFunctionTool[] = [{
 export const CONTENT_QUERY_TOOLS: AgentFunctionTool[] = [
   {
     name: "query_posts",
-    description: "查询当前用户自己的博客文章，按草稿、已发布、回收站、标题关键词和平台同步状态筛选。用户询问已有文章、草稿或同步情况时使用。",
+    description: "查询当前用户自己的博客文章列表（不含完整正文），按草稿、已发布、回收站、标题关键词和平台同步状态筛选。用户询问已有文章、草稿或同步情况时使用；若需查看或基于某篇已有草稿继续修改正文，先拿到 postId 再调用 get_blog_post。",
     parameters: {
       type: "object", properties: {
         status: { type: "string", enum: ["draft", "published", "trashed"] },
         search: { type: "string", maxLength: 300 },
-        juejinSynced: { type: "boolean" }, csdnSynced: { type: "boolean" },
+        juejinSynced: { type: "boolean" }, csdnSynced: { type: "boolean" }, wechatMpSynced: { type: "boolean" },
         limit: { type: "integer", minimum: 1, maximum: 50 },
         page: { type: "integer", minimum: 1 }, size: { type: "integer", minimum: 1, maximum: 50 },
       }, additionalProperties: false,
+    },
+  },
+  {
+    name: "get_blog_post",
+    description: "按 postId 读取当前用户单篇博客文章或草稿的完整信息（包括完整 Markdown/HTML 正文 content、封面地址 coverImage、摘要、分类和标签）。在修改已有草稿、检查草稿正文配图链接或历史压缩后恢复原稿内容时调用。",
+    parameters: {
+      type: "object",
+      properties: {
+        postId: { type: "integer", minimum: 1, description: "文章或草稿 ID（不确定时先用 query_posts 查询）" },
+      },
+      required: ["postId"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "query_media_assets",
+    description: "查询和检索当前用户素材库中的历史图片与 GIF 动图（默认优先查 AI 生成配图，返回真实 assetId、标题、生成提示词摘要与可直接嵌入文章的永久图片 URL）。当用户提到“把之前生成的那几张图加进去”、或发来聊天记录圈选截图指明要用前面某几张图时，必须先调用本工具找回原始高清图 URL，严禁用 run_python 从用户截图中裁切抠图。",
+    parameters: {
+      type: "object",
+      properties: {
+        scope: {
+          type: "string",
+          enum: ["agent_generated", "all", "gif", "recent"],
+          description: "默认 agent_generated（查 AI 生成图片，含生成提示词）；查全部上传与生成素材用 all，仅查动图用 gif",
+        },
+        keyword: { type: "string", maxLength: 120, description: "可选，按标题、文件名或生成提示词关键词筛选（如“旋钮”“方块”“纸笔”）" },
+        limit: { type: "integer", minimum: 1, maximum: 30, description: "返回条数上限，默认 12" },
+      },
+      additionalProperties: false,
     },
   },
   {
@@ -282,14 +311,44 @@ export const CONTENT_QUERY_TOOLS: AgentFunctionTool[] = [
   },
   {
     name: "query_unsynced_posts",
-    description: "查询当前用户尚未成功同步到掘金或 CSDN 的文章。",
+    description: "查询当前用户尚未成功同步到掘金、CSDN 或微信公众号草稿箱的文章。",
     parameters: { type: "object", properties: {
-      platform: { type: "string", enum: ["juejin", "csdn"] },
+      platform: { type: "string", enum: ["juejin", "csdn", "wechat_mp"] },
       status: { type: "string", enum: ["draft", "published", "trashed"] },
       search: { type: "string", maxLength: 300 },
     }, additionalProperties: false },
   },
+  {
+    name: "query_platform_connections",
+    description: "查询当前用户已绑定的站外发布平台连接状态（CSDN、掘金、微信公众号），包含公众号是否已配置、主体类型（个人订阅号草稿箱 / 认证号）、默认同步动作与消息回复模式。当用户询问公众号或平台是否配置好、能否直接同步发文时，优先调用此工具核实。",
+    parameters: { type: "object", properties: {}, additionalProperties: false },
+  },
 ];
+
+export const CLOUD_PUBLISH_PLATFORMS = ["csdn", "juejin", "wechat_mp"] as const;
+export const LOCAL_PUBLISH_PLATFORMS = [
+  "zhihu", "xiaohongshu", "douyin", "toutiao", "baijiahao", "weibo", "bilibili",
+  "cnblogs", "51cto", "jianshu", "segmentfault", "oschina", "tencent_dev", "aliyun_dev",
+] as const;
+export const ALL_PUBLISH_PLATFORMS = [
+  ...CLOUD_PUBLISH_PLATFORMS,
+  ...LOCAL_PUBLISH_PLATFORMS,
+] as const;
+
+export const PUBLISH_POST_TOOL: AgentFunctionTool = {
+  name: "publish_post",
+  description: "经用户审批后，将用户已有文章同步到站外平台：支持云端平台（csdn、juejin、wechat_mp）及 14 个浏览器扩展本地直发平台（zhihu、xiaohongshu、douyin、toutiao、baijiahao、weibo、bilibili、cnblogs、51cto、jianshu、segmentfault、oschina、tencent_dev、aliyun_dev）。仅当用户明确要求发布或同步文章时调用；若用户只是询问封面、内容或同步状态，请调用 query_posts 核实并直接回答，不要擅自发起 publish_post。只接受站内文章 ID（若文章正文在对话中尚未保存，先调用 create_blog_draft 保存站内草稿拿到 postId，再调用本工具发起审批；本地直发平台由用户浏览器内扩展投递草稿，凭据不出浏览器）。",
+  parameters: {
+    type: "object",
+    properties: {
+      postId: { type: "integer", minimum: 1, description: "已存在且归当前用户所有的文章 ID" },
+      platform: { type: "string", enum: [...ALL_PUBLISH_PLATFORMS], description: "站外目标平台（微信公众号传 wechat_mp；抖音传 douyin；知乎传 zhihu；小红书传 xiaohongshu 等）" },
+      force: { type: "boolean", description: "仅 wechat_mp 支持。文章此前已同步过、用户明确要求更新/重新同步（如换封面、改内容后重推）时设为 true：会原地更新已有的公众号草稿（旧草稿已删除则新建）。首次同步或其他平台不要传。" },
+    },
+    required: ["postId", "platform"],
+    additionalProperties: false,
+  },
+};
 
 export const DELEGATE_SUBTASK_TOOLS: AgentFunctionTool[] = [{
   name: "delegate_subtask",
@@ -311,8 +370,8 @@ export const SUBTASK_MAX_CALLS_PER_STEP = 3;
 export const SUBTASK_MAX_FINDINGS_CHARS = 4000;
 export const SUBTASK_MAX_OBSERVATION_CHARS = 1200;
 export const SUBTASK_READ_ONLY_TOOLS = new Set([
-  "query_knowledge", "query_posts", "query_plans", "query_plan_series", "query_email_reminders",
-  "query_unsynced_posts", "recall_memory", "search_web", "read_webpage", "read_skill",
+  "query_knowledge", "query_posts", "get_blog_post", "query_media_assets", "query_plans", "query_plan_series", "query_email_reminders",
+  "query_unsynced_posts", "query_platform_connections", "recall_memory", "search_web", "read_webpage", "read_skill",
   "read_audio", "transcribe_music",
 ]);
 
@@ -332,12 +391,31 @@ export const READ_SKILL_TOOL: AgentFunctionTool = {
 export const CONTENT_MUTATION_TOOLS: AgentFunctionTool[] = [
   {
     name: "create_blog_draft",
-    description: "把用户已经提供的完整博客内容保存为当前用户的本地博客草稿。用户说发布到当前博客、保存成博客或提交博客时使用；此工具只创建草稿，不直接公开发布，也不调用外部平台。必须有真实的 title 和 content；如果只有文件名而没有文件正文，先请用户提供正文，不得生成占位文章或把错误提示保存成草稿。",
+    description: "把全新撰写的完整博客内容首次保存为当前用户的本地博客草稿。注意：如果当前对话已经创建过这篇草稿、或用户要求修改/补充配图/调整已有草稿，必须调用 update_blog_draft 原地更新，严禁反复调用 create_blog_draft 产生多篇同名重复草稿。此工具只创建草稿，不直接公开发布，也不调用外部平台。必须有真实的 title 和 content；如果只有文件名而没有文件正文，先请用户提供正文，不得生成占位文章或把错误提示保存成草稿。面向微信公众号排版或用户要求调整颜色、斜体导语、标题装饰时，可在 content 中自主搭配安全的内联 HTML 样式（支持 section/div/p/span/strong/em/blockquote 等标签及 color/background/font-size/font-weight/font-style/border/border-radius/padding/margin 等内联 style，站内公众号样式预览与同步微信草稿箱均会保留；不要手写 script、事件属性或伪造微信原生的「喜欢作者」赞赏按钮和可点击公众号名片）。用户未提特殊风格时直接写标准 Markdown 即可。",
     parameters: { type: "object", properties: {
       title: { type: "string", minLength: 1, maxLength: 300 }, summary: { type: "string", maxLength: 2000 },
-      content: { type: "string", minLength: 1, maxLength: 2000000 }, categoryId: { type: "string", maxLength: 200 },
+      content: { type: "string", minLength: 1, maxLength: 2000000 },
+      categoryId: { type: "string", enum: ["frontend", "backend", "devops", "architecture", "career"], description: "文章分类，不确定时选 career" },
       tags: { type: "array", maxItems: 8, items: { type: "string", maxLength: 100 } }, coverImage: { type: "string", maxLength: 2000 },
     }, required: ["title", "content"], additionalProperties: false },
+  },
+  {
+    name: "update_blog_draft",
+    description: "按 postId 原地修改当前用户已有的博客草稿或文章（可更新标题、摘要、完整正文、封面图、分类或标签），不会新建重复草稿。当用户要求修改刚保存的草稿、增删正文配图、修复图片链接、调整文风或更换封面时必须使用本工具；若不确定原稿当前完整正文，先调用 get_blog_post 读取后再整体写回更新后的 content，保留原稿中未被要求删除的有效图片 URL 及其完整参数。",
+    parameters: {
+      type: "object",
+      properties: {
+        postId: { type: "integer", minimum: 1, description: "要原地修改的已有草稿或文章 ID" },
+        title: { type: "string", minLength: 1, maxLength: 300 },
+        summary: { type: "string", maxLength: 2000 },
+        content: { type: "string", minLength: 1, maxLength: 2000000 },
+        categoryId: { type: "string", enum: ["frontend", "backend", "devops", "architecture", "career"] },
+        tags: { type: "array", maxItems: 8, items: { type: "string", maxLength: 100 } },
+        coverImage: { type: "string", maxLength: 2000 },
+      },
+      required: ["postId"],
+      additionalProperties: false,
+    },
   },
   {
     name: "create_plan_series",
@@ -348,7 +426,7 @@ export const CONTENT_MUTATION_TOOLS: AgentFunctionTool[] = [
       startDate: { type: "string", pattern: "^\\d{4}-\\d{2}-\\d{2}$" },
       triggerTime: { type: "string", pattern: "^([01]\\d|2[0-3]):[0-5]\\d$" }, timezone: { type: "string", maxLength: 64 },
       audience: { type: "string", maxLength: 120 }, tone: { type: "string", maxLength: 60 },
-      platforms: { type: "array", items: { type: "string", enum: ["local", "csdn", "juejin"] } },
+      platforms: { type: "array", items: { type: "string", enum: ["local", "csdn", "juejin", "wechat_mp"] } },
       publishMode: { type: "string", enum: ["DRAFT", "REVIEW", "AUTO"] },
       aiOption: { type: "string", enum: ["DEEP", "PRACTICAL", "NEWS", "OPINION"] },
     }, required: ["topic", "days"], additionalProperties: false },
@@ -363,7 +441,7 @@ export const CONTENT_MUTATION_TOOLS: AgentFunctionTool[] = [
       startDate: { type: "string", pattern: "^\\d{4}-\\d{2}-\\d{2}$" },
       triggerTime: { type: "string", pattern: "^([01]\\d|2[0-3]):[0-5]\\d$" }, timezone: { type: "string", maxLength: 64 },
       audience: { type: "string", maxLength: 120 }, tone: { type: "string", maxLength: 60 },
-      platforms: { type: "array", items: { type: "string", enum: ["local", "csdn", "juejin"] } },
+      platforms: { type: "array", items: { type: "string", enum: ["local", "csdn", "juejin", "wechat_mp"] } },
       publishMode: { type: "string", enum: ["DRAFT", "REVIEW", "AUTO"] },
       aiOption: { type: "string", enum: ["DEEP", "PRACTICAL", "NEWS", "OPINION"] },
     }, required: ["seriesId"], additionalProperties: false },
@@ -387,7 +465,7 @@ export const CONTENT_MUTATION_TOOLS: AgentFunctionTool[] = [
       triggerTimes: { type: "array", maxItems: 5, items: { type: "string", pattern: "^([01]\\d|2[0-3]):[0-5]\\d$" } },
       triggerTime: { type: "string", pattern: "^([01]\\d|2[0-3]):[0-5]\\d$" },
       timezone: { type: "string", maxLength: 64 }, audience: { type: "string", maxLength: 120 },
-      tone: { type: "string", maxLength: 60 }, syncCsdn: { type: "boolean" }, syncJuejin: { type: "boolean" },
+      tone: { type: "string", maxLength: 60 }, syncCsdn: { type: "boolean" }, syncJuejin: { type: "boolean" }, syncWechatMp: { type: "boolean" },
     }, required: ["topic"], additionalProperties: false },
   },
   {
@@ -400,7 +478,7 @@ export const CONTENT_MUTATION_TOOLS: AgentFunctionTool[] = [
       triggerTime: { type: "string", pattern: "^([01]\\d|2[0-3]):[0-5]\\d$" },
       triggerTimes: { type: "array", maxItems: 5, items: { type: "string", pattern: "^([01]\\d|2[0-3]):[0-5]\\d$" } },
       timezone: { type: "string", maxLength: 64 }, audience: { type: "string", maxLength: 120 },
-      tone: { type: "string", maxLength: 60 }, syncCsdn: { type: "boolean" }, syncJuejin: { type: "boolean" },
+      tone: { type: "string", maxLength: 60 }, syncCsdn: { type: "boolean" }, syncJuejin: { type: "boolean" }, syncWechatMp: { type: "boolean" },
     }, required: ["planId", "action"], additionalProperties: false },
   },
   {

@@ -24,6 +24,42 @@ export class D1AgentConversationMapper implements AgentConversationRepository {
       .bind(title, conversationId, userId).first<AgentConversationRecord>();
   }
 
+  async rewind(userId: number, conversationId: number, messageId: number): Promise<"ok" | "not_found" | "running"> {
+    const target = await this.db
+      .prepare(
+        `SELECT c.status AS status, m.id AS message_id, m.run_version AS run_version
+         FROM agent_conversation c
+         JOIN agent_message m ON m.conversation_id = c.id
+         WHERE c.id = ? AND c.user_id = ? AND m.id = ? AND m.role = 'user' AND m.kind = 'message'`,
+      )
+      .bind(conversationId, userId, messageId)
+      .first<{ status: string; message_id: number; run_version: number | null }>();
+    if (!target) return "not_found";
+    if (target.status === "running") return "running";
+    const now = new Date().toISOString();
+    const statements = [
+      this.db.prepare("DELETE FROM agent_message WHERE conversation_id = ? AND id >= ?").bind(conversationId, messageId),
+    ];
+    if (typeof target.run_version === "number" && target.run_version > 0) {
+      statements.push(
+        this.db.prepare("DELETE FROM agent_event WHERE conversation_id = ? AND run_version >= ?").bind(conversationId, target.run_version),
+        this.db.prepare("DELETE FROM agent_approval WHERE conversation_id = ? AND run_version >= ?").bind(conversationId, target.run_version),
+        this.db.prepare("DELETE FROM agent_tool_invocation WHERE conversation_id = ? AND run_version >= ?").bind(conversationId, target.run_version),
+      );
+    }
+    statements.push(
+      this.db
+        .prepare(
+          `UPDATE agent_conversation
+           SET status = 'ready', error_message = NULL, plan_json = NULL, cancel_requested = 0, updated_at = ?
+           WHERE id = ? AND user_id = ? AND status <> 'running'`,
+        )
+        .bind(now, conversationId, userId),
+    );
+    await this.db.batch(statements);
+    return "ok";
+  }
+
   async fork(userId: number, conversationId: number, messageId: number, key: string, title: string): Promise<AgentConversationRecord | null> {
     // D1 batch is atomic. The per-user key makes a lost HTTP response safe to retry.
     await this.db.batch([

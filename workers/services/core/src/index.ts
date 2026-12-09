@@ -2,6 +2,7 @@ import { handleCloudCredentialImport } from "./controllers/cloud-credential-cont
 import { HttpPhoneCredentialMapper } from "./mappers/http-phone-credential-mapper.js";
 import { CloudCredentialService } from "./services/cloud-credential-service.js";
 import { handleServiceRegistryRequest } from "./controllers/service-registry-controller.js";
+import { handleCloudflareAccountRequest } from "./controllers/cloudflare-account-controller.js";
 import { ServiceRegistryService } from "./services/service-registry-service.js";
 import { D1ServiceRegistryMapper } from "./mappers/d1-service-registry-mapper.js";
 import { HttpServiceHealthMapper } from "./mappers/http-service-health-mapper.js";
@@ -21,6 +22,8 @@ import {
   apiError,
   createBusinessService,
   jsonResponse,
+  serviceDiagnosticsResponse,
+  verifyServiceRequestToken,
   type D1Binding,
   type ServiceEnvironment,
   type WorkerServiceBinding,
@@ -106,6 +109,7 @@ import { hashPassword } from "./password.js";
 import {
   consumeFixedWindow,
   hasRedisCredentials,
+  probeRedisHealth,
 } from "./redis.js";
 
 import { handleSmsLoginRequest } from "./controllers/sms-login-controller.js";
@@ -280,6 +284,9 @@ async function handleCoreRequest(
       new ServiceRegistryService(new D1ServiceRegistryMapper(env.DB), new HttpServiceHealthMapper(env.SERVICE_REGISTRY_ALLOWED_HOSTS || "", undefined, env.CLUSTER_INTERNAL_SECRET), env.SERVICE_REGISTRY_ALLOWED_HOSTS || ""), authorizeCoreAdmin);
     if (registryResponse) return registryResponse;
 
+    const cloudflareAccountsResponse = await handleCloudflareAccountRequest(request, env, authorizeCoreAdmin);
+    if (cloudflareAccountsResponse) return cloudflareAccountsResponse;
+
     const cloudCredentials = new CloudCredentialService(new HttpPhoneCredentialMapper(env));
     const cloudImport = await handleCloudCredentialImport(request, env, authorizeCoreAdmin, cloudCredentials);
     if (cloudImport) return cloudImport;
@@ -401,6 +408,7 @@ async function handleCoreRequest(
     const paymentHandoff = await handlePaymentHandoffRequest(request, {
       service: new PaymentHandoffService(new RedisPaymentHandoffMapper(env)),
       createQr: (ticket) => wechatLoginQr.createPaymentQr(ticket),
+      createScheme: (ticket) => wechatLoginQr.createPaymentScheme(ticket),
       resolveUser: (authRequest) => resolveCurrentUser(authRequest, env, identityAuth),
       rateLimit: (limitedRequest) => enforceAuthLimits(limitedRequest, env, [
         { namespace: "payment-qr-ip", identifier: requestIp(limitedRequest), limit: 30 },
@@ -546,6 +554,44 @@ export default {
     env: CoreEnvironment,
     context: { waitUntil(task: Promise<unknown>): void },
   ): Promise<Response> {
+    const url = new URL(request.url);
+    if (request.method === "POST" && url.pathname === "/internal/auth/verify-password") {
+      const received = request.headers.get("x-dinqor-service-token");
+      if (!(await verifyServiceRequestToken(received, "core", env))) {
+        return apiError(401, "Service authentication required");
+      }
+      const body = await request.json().catch(() => null) as Record<string, unknown> | null;
+      const userId = Number(body?.userId);
+      const password = typeof body?.password === "string" ? body.password : "";
+      if (!Number.isSafeInteger(userId) || userId <= 0 || !password) {
+        return apiError(400, "请输入登录密码");
+      }
+      const resolvedEnv = await resolveRuntimeSettings(env, "core");
+      const identityMapper = new D1IdentityMapper(resolvedEnv.DB);
+      const identityAccounts = new IdentityAccountService(identityMapper, identityMapper);
+      const valid = await identityAccounts.verifyActivePassword(
+        userId,
+        password,
+        resolvedEnv.AUTH_PASSWORD_PEPPER ?? "",
+      );
+      return jsonResponse({ code: 200, message: "success", data: { valid } });
+    }
+    if (request.method === "GET" && url.pathname === "/internal/admin/diagnostics") {
+      const received = request.headers.get("x-dinqor-service-token");
+      if (!(await verifyServiceRequestToken(received, "core", env))) {
+        return apiError(401, "Service authentication required");
+      }
+      const resolvedEnv = await resolveRuntimeSettings(env, "core");
+      const [baseRes, redis] = await Promise.all([
+        serviceDiagnosticsResponse("core", resolvedEnv),
+        probeRedisHealth(resolvedEnv),
+      ]);
+      const payload = await baseRes.json().catch(() => null);
+      if (payload && typeof payload === "object" && !Array.isArray(payload)) {
+        return jsonResponse({ ...(payload as Record<string, unknown>), redis }, baseRes.status);
+      }
+      return baseRes;
+    }
     const ossSmokeTest = await handleOssSmokeTestRequest(request, env);
     if (ossSmokeTest) return ossSmokeTest;
     return coreService.fetch(request, env, context);

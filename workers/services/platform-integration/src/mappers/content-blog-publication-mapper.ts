@@ -38,7 +38,7 @@ export class ContentBlogPublicationMapper implements PlatformBlogSyncPort {
           } : {}),
         }),
         redirect: "manual",
-        signal: AbortSignal.timeout(30_000),
+        signal: AbortSignal.timeout(90_000),
       }, this.fetcher);
     } catch {
       throw new PlatformBlogSyncError(503, "站外同步结果暂不可确认");

@@ -14,6 +14,8 @@ export interface AgentEnvironment extends ServiceEnvironment, AgentModelEnvironm
   PPT_RENDERER_TOKEN?: string;
   DOCUMENT_CONVERTER_URL?: string;
   DOCUMENT_CONVERTER_TOKEN?: string;
+  CODE_SANDBOX_URL?: string;
+  CODE_SANDBOX_TOKEN?: string;
   STORAGE_SERVICE_URL?: string;
   STORAGE_SERVICE_TOKEN?: string;
   STORAGE_ADMIN_TOKEN?: string;

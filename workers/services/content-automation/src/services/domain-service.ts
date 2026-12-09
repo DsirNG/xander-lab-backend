@@ -54,6 +54,46 @@ export class DomainService {
     if (!await this.repository.save(key,Number(revision),input,new Date().toISOString())) throw new DomainError(409,"域名重复、记录已变更、正在发送或已达 1000 条上限，请刷新后重试");
     return { id:key };
   }
+  async saveBatch(body: Record<string, unknown>) {
+    if (!Array.isArray(body.names)) throw new DomainError(400,"请提供域名列表");
+    const uniqueNames: string[] = [];
+    const seen = new Set<string>();
+    for (const raw of body.names) {
+      if (typeof raw !== "string") throw new DomainError(400,"域名参数格式不正确");
+      const normalized = raw.trim().toLowerCase();
+      if (!normalized || seen.has(normalized)) continue;
+      seen.add(normalized);
+      uniqueNames.push(normalized);
+    }
+    if (uniqueNames.length === 0) throw new DomainError(400,"请至少输入一个有效域名");
+    if (uniqueNames.length > 100) throw new DomainError(400,"单次最多批量添加 100 个域名");
+    let base = body;
+    if (body.providerId && this.providers) {
+      const provider = typeof body.providerId === "string" ? await this.providers.find(body.providerId) : null;
+      if (!provider) throw new DomainError(400,"所选域名商不存在，请刷新后重试");
+      base = { ...body, registrar: provider.name, renewalUrl: provider.consoleUrl };
+    } else if (this.providers) {
+      throw new DomainError(400,"请先新增并选择域名商");
+    }
+    const inputs = uniqueNames.map(name => {
+      try { return parseDomain({ ...base, name }); }
+      catch (error) {
+        if (error instanceof DomainError && error.message.includes("请输入有效域名")) {
+          throw new DomainError(400, `域名格式无效：${name}`);
+        }
+        throw error;
+      }
+    });
+    const now = new Date().toISOString();
+    const created: string[] = [];
+    const skipped: string[] = [];
+    for (const input of inputs) {
+      const ok = await this.repository.save(crypto.randomUUID(), 0, input, now);
+      if (ok) created.push(input.name);
+      else skipped.push(input.name);
+    }
+    return { created, skipped, createdCount: created.length, skippedCount: skipped.length };
+  }
   async remove(id: string, revision: unknown) {
     if (!Number.isSafeInteger(revision) || Number(revision)<1) throw new DomainError(400,"版本号无效");
     if (!await this.repository.remove(id,Number(revision))) throw new DomainError(409,"记录已变更或正在发送，请刷新后重试");

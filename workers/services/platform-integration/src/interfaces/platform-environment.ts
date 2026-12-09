@@ -32,6 +32,10 @@ export interface PlatformEnvironment extends ServiceEnvironment, McpOAuthEnviron
   JUEJIN_API_BASE_URL?: string;
   JUEJIN_DEFAULT_AID?: string;
   JUEJIN_CATALOG_FRESHNESS_HOURS?: string;
+  WECHAT_MP_API_BASE_URL?: string;
+  WECHAT_MP_PROXY_TOKEN?: string;
+  WECHAT_MP_EGRESS_IP?: string;
+  WECHAT_MP_PUBLIC_WEBHOOK_BASE_URL?: string;
   MAIL_CREDENTIAL_ENCRYPTION_KEY?: string;
   RESEND_API_KEY?: string;
   MAIL_FROM?: string;

@@ -23,6 +23,7 @@ export interface BlogPlan {
   nextTopicIndex: number;
   syncCsdn: boolean;
   syncJuejin: boolean;
+  syncWechatMp?: boolean;
   runOnce: boolean;
   nextRunAt: string | null;
   lastRunAt: string | null;
@@ -57,6 +58,11 @@ export interface BlogPlanRun {
   juejinErrorMessage: string | null;
   juejinExternalId: string | null;
   juejinUrl: string | null;
+  wechatMpStatus?: string | null;
+  wechatMpErrorCode?: string | null;
+  wechatMpErrorMessage?: string | null;
+  wechatMpExternalId?: string | null;
+  wechatMpUrl?: string | null;
   startedAt: string | null;
   finishedAt: string | null;
   createdAt: string;

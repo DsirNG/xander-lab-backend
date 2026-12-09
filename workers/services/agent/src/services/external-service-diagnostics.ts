@@ -1,7 +1,7 @@
 import type { AgentEnvironment } from "../interfaces/agent-environment.js";
 
 interface ProbeSpec {
-  name: "storage" | "ppt-renderer" | "document-converter";
+  name: "storage" | "ppt-renderer" | "document-converter" | "code-sandbox";
   url?: string;
   token?: string;
   database: "SQLite" | "none";
@@ -64,6 +64,18 @@ async function fallbackAuthenticatedProbe(
     return { status: "unavailable", dbOk: false };
   }
 
+  if (spec.name === "code-sandbox") {
+    const infoRes = await request(new URL("/v1/sandbox/info", base), {
+      method: "GET",
+      headers: auth,
+      redirect: "manual",
+      signal: AbortSignal.timeout(5_000),
+    });
+    if (infoRes.ok && isJsonContentType(infoRes)) return { status: "ready", dbOk: false };
+    if (infoRes.status === 401 || infoRes.status === 403) return { status: "degraded", dbOk: false };
+    return { status: "unavailable", dbOk: false };
+  }
+
   const renderRes = await request(new URL("/v1/render", base), {
     method: "POST",
     headers: { ...auth, "content-type": "application/json" },
@@ -88,6 +100,7 @@ export async function probeExternalServices(
     { name: "storage", url: env.STORAGE_SERVICE_URL, token: env.STORAGE_SERVICE_TOKEN, database: "SQLite" },
     { name: "ppt-renderer", url: env.PPT_RENDERER_URL, token: env.PPT_RENDERER_TOKEN, database: "none" },
     { name: "document-converter", url: env.DOCUMENT_CONVERTER_URL, token: env.DOCUMENT_CONVERTER_TOKEN, database: "none" },
+    { name: "code-sandbox", url: env.CODE_SANDBOX_URL, token: env.CODE_SANDBOX_TOKEN, database: "none" },
   ];
   const definitions = only ? allDefinitions.filter((spec) => spec.name === only) : allDefinitions;
   return Object.fromEntries(await Promise.all(definitions.map(async (spec) => {
@@ -105,6 +118,7 @@ export async function probeExternalServices(
       }
       endpointHost = base.host;
       const healthRes = await request(new URL("/health", base), {
+        headers: { authorization: `Bearer ${token}` },
         redirect: "manual",
         signal: AbortSignal.timeout(4_000),
       });
@@ -115,16 +129,35 @@ export async function probeExternalServices(
           latencyMs: Math.round(performance.now() - started),
           database: database === "none" ? "none" : fb.dbOk ? "ok" : "unavailable",
           endpointHost,
+          hostMetrics: null,
           checkedAt,
         }];
       }
       const body: unknown = await healthRes.json().catch(() => null);
-      const ready = healthRes.ok && typeof body === "object" && body !== null && "status" in body && body.status === "ok";
+      const bodyRecord = typeof body === "object" && body !== null ? (body as Record<string, unknown>) : null;
+      const ready = healthRes.ok && bodyRecord?.status === "ok";
+      const rawMetrics = bodyRecord && typeof bodyRecord.hostMetrics === "object" && bodyRecord.hostMetrics !== null
+        ? (bodyRecord.hostMetrics as Record<string, unknown>)
+        : null;
+      const hostMetrics = rawMetrics
+        ? {
+            cpuPercent: typeof rawMetrics.cpuPercent === "number" ? rawMetrics.cpuPercent : null,
+            cpuCores: typeof rawMetrics.cpuCores === "number" ? rawMetrics.cpuCores : null,
+            load1m: typeof rawMetrics.load1m === "number" ? rawMetrics.load1m : null,
+            memoryUsedMb: typeof rawMetrics.memoryUsedMb === "number" ? rawMetrics.memoryUsedMb : null,
+            memoryTotalMb: typeof rawMetrics.memoryTotalMb === "number" ? rawMetrics.memoryTotalMb : null,
+            memoryPercent: typeof rawMetrics.memoryPercent === "number" ? rawMetrics.memoryPercent : null,
+            diskUsedGb: typeof rawMetrics.diskUsedGb === "number" ? rawMetrics.diskUsedGb : null,
+            diskTotalGb: typeof rawMetrics.diskTotalGb === "number" ? rawMetrics.diskTotalGb : null,
+            diskPercent: typeof rawMetrics.diskPercent === "number" ? rawMetrics.diskPercent : null,
+          }
+        : null;
       return [name, {
         status: ready ? "ready" : "degraded",
         latencyMs: Math.round(performance.now() - started),
         database: database === "none" ? "none" : ready ? "ok" : "unavailable",
         endpointHost,
+        hostMetrics,
         checkedAt,
       }];
     } catch {

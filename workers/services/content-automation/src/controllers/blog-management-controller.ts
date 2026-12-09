@@ -66,6 +66,10 @@ async function readJson(request: Request): Promise<unknown> {
 
 function errorResponse(error: unknown): Response {
   if (error instanceof BlogManagementError) return apiError(error.status, error.message);
+  console.error("blog.management.unexpected_error", {
+    errorName: error instanceof Error ? error.name : "UnknownError",
+    message: error instanceof Error ? error.message.slice(0, 200) : String(error).slice(0, 200),
+  });
   return apiError(503, "文章管理暂时不可用");
 }
 

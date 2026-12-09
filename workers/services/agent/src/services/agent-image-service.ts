@@ -45,7 +45,11 @@ export function imageBatchItemArgs(input: unknown, index: number, count: number)
 }
 
 export class AgentImageError extends Error {
-  constructor(readonly status: number, message: string) { super(message); }
+  constructor(
+    readonly status: number,
+    message: string,
+    readonly details?: Record<string, unknown>,
+  ) { super(message); }
 }
 
 export class AgentImageService {
@@ -128,8 +132,10 @@ export class AgentImageService {
     }
 
     let generated: Awaited<ReturnType<AgentImageGenerationPort["generate"]>> | null = null;
+    const attempts: Array<Record<string, unknown>> = [];
     for (const endpoint of endpoints) {
       await ensureActive();
+      const attemptStarted = Date.now();
       try {
         const ratioPrompt = `请严格使用 ${aspectRatio} 画幅（${ASPECT_RATIO_SIZES[aspectRatio]} 像素），不要在方形画布中留白模拟。`;
         const candidate = await this.generator.generate(endpoint, gif
@@ -144,17 +150,43 @@ export class AgentImageService {
         generated = candidate;
         break;
       } catch (error) {
+        const stage = error instanceof AgentImageProviderError ? error.stage : "unknown";
+        const providerStatus = error instanceof AgentImageProviderError ? error.providerStatus : undefined;
+        const networkReason = error instanceof AgentImageProviderError ? error.networkReason : undefined;
+        const durationMs = Math.max(0, Date.now() - attemptStarted);
+        attempts.push({
+          providerId: endpoint.providerId,
+          model: endpoint.model,
+          apiStyle: endpoint.apiStyle,
+          stage,
+          ...(providerStatus !== undefined ? { providerStatus } : {}),
+          ...(networkReason !== undefined ? { networkReason } : {}),
+          durationMs,
+        });
         console.warn("Agent image provider failed", {
           conversationId, runVersion, providerId: endpoint.providerId,
           apiStyle: endpoint.apiStyle,
-          stage: error instanceof AgentImageProviderError ? error.stage : "unknown",
-          providerStatus: error instanceof AgentImageProviderError ? error.providerStatus : undefined,
-          networkReason: error instanceof AgentImageProviderError ? error.networkReason : undefined,
+          stage,
+          providerStatus,
+          networkReason,
         });
         // A failed provider may be replaced by the next explicitly configured fallback.
       }
     }
-    if (!generated) throw new AgentImageError(502, "图片生成模型调用失败，请检查图片模型接口配置或供应商状态");
+    if (!generated) {
+      throw new AgentImageError(502, "图片生成模型调用失败，请检查图片模型接口配置或供应商状态", {
+        upstreamRequest: {
+          models: endpoints.map(endpoint => endpoint.model),
+          size: options.size,
+          outputFormat,
+          ...(gif ? { frameCount, frameDurationMs } : {}),
+        },
+        upstreamResponse: {
+          status: "failed",
+          attempts,
+        },
+      });
+    }
     await ensureActive();
 
     const resolvedTitle = title || (gif ? "AI 生成 GIF" : "AI 生成图片");
@@ -196,7 +228,9 @@ export class AgentImageService {
       throw new AgentImageError(503, "图片已经保存到素材库，但积分扣费记录失败");
     }
     return {
-      ok: true, assetId: asset.id, url: asset.url, title: resolvedTitle,
+      ok: true, assetId: asset.id, url: asset.url,
+      ...(asset.publicUrl ? { publicUrl: asset.publicUrl } : {}),
+      title: resolvedTitle,
       width: asset.width ?? -1, height: asset.height ?? -1, contentType: asset.contentType,
       model: generated.model, ...(gif ? { animation: generated.animation } : {}),
       upstreamRequest: {
@@ -219,6 +253,12 @@ export class AgentImageService {
     if (!Number.isSafeInteger(userId) || userId < 1 || id < 1) throw new AgentImageError(400, "图片素材 ID 无效");
     const asset = await this.media.findOwned(userId, id);
     if (!asset) throw new AgentImageError(404, "找不到属于当前用户的图片素材");
-    return { assetId: asset.id, url: asset.url, title: asset.originalName || "图片素材", contentType: asset.contentType };
+    return {
+      assetId: asset.id,
+      url: asset.url,
+      ...(asset.publicUrl ? { publicUrl: asset.publicUrl } : {}),
+      title: asset.originalName || "图片素材",
+      contentType: asset.contentType,
+    };
   }
 }

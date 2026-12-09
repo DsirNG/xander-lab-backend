@@ -24,12 +24,12 @@ const ACTIVE_STATUSES: BlogPlanStatus[] = ["ACTIVE", "RUNNING", "PAUSED"];
 const PLAN_FIELDS = [
   "id", "topic", "triggerTimes", "topics", "nextTopicIndex", "audience", "tone",
   "scheduleType", "scheduledDate", "aiOption", "knowledgeMaterialId", "autoPublish",
-  "timezone", "triggerTime", "syncCsdn", "syncJuejin", "runOnce", "nextRunAt",
+  "timezone", "triggerTime", "syncCsdn", "syncJuejin", "syncWechatMp", "runOnce", "nextRunAt",
   "lastRunAt", "planSeriesId", "seriesDay", "status", "errorMessage", "createdAt", "updatedAt",
 ] as const;
 
 function view(plan: BlogPlan) {
-  return Object.fromEntries(PLAN_FIELDS.map((key) => [key, plan[key]]));
+  return Object.fromEntries(PLAN_FIELDS.map((key) => [key, key === "syncWechatMp" ? Boolean(plan.syncWechatMp) : plan[key]]));
 }
 
 function jsonArray(value: unknown, field: string, max: number, maxLength: number): string[] {
@@ -207,6 +207,7 @@ function planInput(userId: number, body: PlanInput, now: number): Omit<BlogPlan,
     nextTopicIndex: 0,
     syncCsdn: boolean(body.syncCsdn, false),
     syncJuejin: boolean(body.syncJuejin, false),
+    syncWechatMp: boolean(body.syncWechatMp, false),
     runOnce: scheduleType === "ONCE",
     planSeriesId: typeof body.planSeriesId === "number" ? body.planSeriesId : null,
     seriesDay: typeof body.seriesDay === "number" ? body.seriesDay : null,
@@ -288,6 +289,7 @@ export class BlogPlanService {
     const tone = normalizedText(body.tone, "文风语气", 60);
     const syncCsdn = boolean(body.syncCsdn, false);
     const syncJuejin = boolean(body.syncJuejin, false);
+    const syncWechatMp = boolean(body.syncWechatMp, false);
     const now = this.now();
     // Confirmed drafts must keep their exact daily topics; never ask the model again.
     let topics: string[];
@@ -327,6 +329,7 @@ export class BlogPlanService {
         autoPublish: true,
         syncCsdn,
         syncJuejin,
+        syncWechatMp,
       }, now);
     });
     const ids = await this.repository.createMany(scheduledPlans);
@@ -348,7 +351,9 @@ export class BlogPlanService {
         topic, audience: series.audience, tone: series.tone, aiOption: series.aiOption,
         scheduleType: "ONCE", scheduledDate, timezone: series.timezone,
         triggerTime: series.triggerTime, autoPublish: series.publishMode === "AUTO",
-        syncCsdn: series.platforms.includes("csdn"), syncJuejin: series.platforms.includes("juejin"),
+        syncCsdn: series.platforms.includes("csdn"),
+        syncJuejin: series.platforms.includes("juejin"),
+        syncWechatMp: series.platforms.includes("wechat_mp"),
         planSeriesId: seriesId, seriesDay: index + 1,
         clientRequestId: `series-${seriesId}-${index + 1}`,
       }, this.now());
@@ -405,6 +410,9 @@ export class BlogPlanService {
     }
     if (patch.syncCsdn !== undefined && patch.syncCsdn !== null) next.syncCsdn = boolean(patch.syncCsdn, current.syncCsdn);
     if (patch.syncJuejin !== undefined && patch.syncJuejin !== null) next.syncJuejin = boolean(patch.syncJuejin, current.syncJuejin);
+    if (patch.syncWechatMp !== undefined && patch.syncWechatMp !== null) {
+      next.syncWechatMp = boolean(patch.syncWechatMp, Boolean(current.syncWechatMp));
+    }
     if (patch.autoPublish !== undefined && patch.autoPublish !== null) next.autoPublish = boolean(patch.autoPublish, current.autoPublish);
     if (patch.aiOption !== undefined && patch.aiOption !== null) {
       if (typeof patch.aiOption !== "string" || !AI_OPTIONS.has(patch.aiOption)) throw new BlogPlanError(400, "不支持的 AI 规划方向");

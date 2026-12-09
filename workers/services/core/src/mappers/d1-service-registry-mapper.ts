@@ -46,16 +46,39 @@ export class D1ServiceRegistryMapper implements ServiceRegistryRepository {
       .bind(leaseUntil, token, now, now, now).all<RegisteredService>()).results;
   }
   async complete(service: RegisteredService, result: ProbeResult, next: string) {
-    // History and state commit atomically; edits, removal and reclaimed leases invalidate stale completions.
+    // Routine unchanged healthy checks only advance service status timestamps without bloating D1 probe history.
     const guard = `id=? AND revision=? AND lease_token=? AND lifecycle='active'`;
+    const shouldRecordHistory =
+      !service.lastCheckedAt ||
+      !result.success ||
+      service.failures > 0 ||
+      service.httpStatus !== result.httpStatus ||
+      service.reason !== result.reason;
+    const updateServiceStmt = this.db
+      .prepare(`UPDATE admin_registered_services SET failures=?,last_checked_at=?,last_success_at=CASE WHEN ?=1 THEN ? ELSE last_success_at END,
+        latency_ms=?,http_status=?,reason=?,next_check_at=?,lease_until=NULL,lease_token=NULL WHERE ${guard}`)
+      .bind(
+        result.success ? 0 : service.failures + 1,
+        result.checkedAt,
+        Number(result.success),
+        result.checkedAt,
+        result.latencyMs,
+        result.httpStatus,
+        result.reason,
+        next,
+        service.id,
+        service.revision,
+        service.leaseToken,
+      );
+    if (!shouldRecordHistory) {
+      await updateServiceStmt.run();
+      return;
+    }
     await this.db.batch([
       this.db.prepare(`INSERT INTO admin_service_probe_history(service_id,checked_at,success,latency_ms,http_status,reason)
         SELECT id,?,?,?,?,? FROM admin_registered_services WHERE ${guard}`)
         .bind(result.checkedAt, Number(result.success), result.latencyMs, result.httpStatus, result.reason, service.id, service.revision, service.leaseToken),
-      this.db.prepare(`UPDATE admin_registered_services SET failures=?,last_checked_at=?,last_success_at=CASE WHEN ?=1 THEN ? ELSE last_success_at END,
-        latency_ms=?,http_status=?,reason=?,next_check_at=?,lease_until=NULL,lease_token=NULL WHERE ${guard}`)
-        .bind(result.success ? 0 : service.failures + 1, result.checkedAt, Number(result.success), result.checkedAt,
-          result.latencyMs, result.httpStatus, result.reason, next, service.id, service.revision, service.leaseToken),
+      updateServiceStmt,
       this.db.prepare(`DELETE FROM admin_service_probe_history WHERE service_id=? AND id NOT IN
         (SELECT id FROM admin_service_probe_history WHERE service_id=? ORDER BY id DESC LIMIT 100)`).bind(service.id, service.id),
     ]);

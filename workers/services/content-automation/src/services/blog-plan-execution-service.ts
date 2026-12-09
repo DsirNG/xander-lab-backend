@@ -256,6 +256,20 @@ export class BlogPlanExecutionService implements BlogPlanExecutionPort {
           await this.notify(plan, run, "JUEJIN_FAILED", "掘金同步失败", `文章已在本站发布，但同步掘金失败：${message}`);
         }
       }
+      if (plan.autoPublish && plan.syncWechatMp) {
+        try {
+          const result = await this.publications.sync(plan.userId, post.id, "wechat_mp");
+          await this.repository.updateRun(plan.id, run.id, {
+            wechatMpStatus: "SUCCEEDED", wechatMpExternalId: result.externalId, wechatMpUrl: result.url,
+          });
+        } catch (error) {
+          const message = this.errorMessage(error);
+          await this.repository.updateRun(plan.id, run.id, {
+            wechatMpStatus: "FAILED", wechatMpErrorCode: this.errorCode(error), wechatMpErrorMessage: message,
+          });
+          await this.notify(plan, run, "WECHAT_MP_FAILED", "微信公众号草稿同步失败", `文章已在本站发布，但同步微信公众号草稿箱失败：${message}`);
+        }
+      }
       terminal = "SUCCEEDED";
       await this.repository.updateRun(plan.id, run.id, { status: terminal, reviewPass: true, finishedAt: completedAt() });
     } catch (error) {

@@ -39,18 +39,35 @@ function imageData(value: unknown): { bytes: Uint8Array; contentType: string } {
     if (["png", "jpeg", "webp", "gif"].includes(String(format))) contentType = `image/${format}`;
     const choices = Array.isArray(root.choices) ? record(root.choices[0]) : {};
     const message = record(choices.message);
+    if (Array.isArray(message.images)) {
+      for (const itemValue of message.images) {
+        if (typeof itemValue === "string" && itemValue.startsWith("data:")) return imageData(itemValue);
+        const item = record(itemValue);
+        const imageUrl = record(item.image_url).url ?? item.url;
+        if (typeof imageUrl === "string" && imageUrl.startsWith("data:")) return imageData(imageUrl);
+        if (typeof item.b64_json === "string") { encoded = item.b64_json; break; }
+      }
+    }
     const content = message.content;
-    if (Array.isArray(content)) {
+    if (typeof encoded !== "string" && Array.isArray(content)) {
       for (const partValue of content) {
         const part = record(partValue);
         const imageUrl = record(part.image_url).url ?? part.url;
         if (typeof imageUrl === "string" && imageUrl.startsWith("data:")) return imageData(imageUrl);
         if (typeof part.b64_json === "string") { encoded = part.b64_json; break; }
+        if (typeof part.text === "string") {
+          const embedded = /data:image\/[a-z0-9.+-]+;base64,[a-z0-9+/=]+/i.exec(part.text);
+          if (embedded) return imageData(embedded[0]);
+        }
       }
     }
     if (typeof encoded !== "string") encoded = data.b64_json;
-    if (typeof encoded !== "string" && typeof content === "string" && content.startsWith("data:")) {
-      return imageData(content);
+    if (typeof encoded !== "string" && typeof content === "string") {
+      if (content.startsWith("data:")) return imageData(content);
+      const markdownDataUrl = /!\[[^\]]*\]\((data:image\/[a-z0-9.+-]+;base64,[a-z0-9+/=]+)\)/i.exec(content);
+      if (markdownDataUrl) return imageData(markdownDataUrl[1]);
+      const bareDataUrl = /data:image\/[a-z0-9.+-]+;base64,[a-z0-9+/=]+/i.exec(content);
+      if (bareDataUrl) return imageData(bareDataUrl[0]);
     }
     if (typeof data.content_type === "string" && data.content_type.startsWith("image/")) {
       contentType = data.content_type.toLowerCase();
@@ -139,7 +156,7 @@ export class OpenAiAgentImageMapper implements AgentImageGenerationPort {
     try {
       response = await this.fetcher(endpoint.baseUrl.replace(/\/+$/, "") + path, {
         method: "POST", headers: { authorization: `Bearer ${endpoint.apiKey}`, "content-type": "application/json" },
-        body: JSON.stringify(payload), redirect: "manual", signal: AbortSignal.timeout(gif ? 180_000 : 90_000),
+        body: JSON.stringify(payload), redirect: "manual",
       });
     } catch (error) {
       const timeout = error instanceof Error && ["TimeoutError", "AbortError"].includes(error.name);

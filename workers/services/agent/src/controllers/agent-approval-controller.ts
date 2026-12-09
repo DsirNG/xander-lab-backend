@@ -1,5 +1,9 @@
 import { apiError, jsonResponse } from "@dinqor/worker-runtime";
-import { AgentApprovalError, AgentToolApprovalService } from "../services/agent-tool-approval-service.js";
+import {
+  AgentApprovalError,
+  AgentToolApprovalService,
+  type LocalPublishClientResult,
+} from "../services/agent-tool-approval-service.js";
 
 type UserResolver = () => Promise<number | Response>;
 const MAX_BODY_BYTES = 8 * 1024;
@@ -15,7 +19,10 @@ function positiveId(value: string): number | null {
 }
 
 async function readDecision(request: Request): Promise<{
-  approved: boolean; reason: string | null; location: { latitude: number; longitude: number } | null;
+  approved: boolean;
+  reason: string | null;
+  location: { latitude: number; longitude: number } | null;
+  localPublishResult: LocalPublishClientResult | null;
 } | Response> {
   const declaredLength = request.headers.get("content-length");
   if (declaredLength && (!/^\d+$/.test(declaredLength) || Number(declaredLength) > MAX_BODY_BYTES)) {
@@ -73,7 +80,35 @@ async function readDecision(request: Request): Promise<{
     }
     location = { latitude: coordinates.latitude, longitude: coordinates.longitude };
   }
-  return { approved: row.approved, reason: typeof row.reason === "string" ? row.reason : null, location };
+  let localPublishResult: LocalPublishClientResult | null = null;
+  if (row.localPublishResult !== undefined && row.localPublishResult !== null) {
+    if (!row.approved || typeof row.localPublishResult !== "object" || Array.isArray(row.localPublishResult)) {
+      return apiError(400, "本地直发结果格式不正确");
+    }
+    const payload = row.localPublishResult as Record<string, unknown>;
+    if (Object.keys(payload).some((key) => !["ok", "deliveryMode", "url", "errorMessage"].includes(key))
+      || typeof payload.ok !== "boolean"
+      || (payload.deliveryMode !== undefined && payload.deliveryMode !== null
+        && (typeof payload.deliveryMode !== "string" || payload.deliveryMode.length > 64))
+      || (payload.url !== undefined && payload.url !== null
+        && (typeof payload.url !== "string" || payload.url.length > 1_000 || !/^https?:\/\//i.test(payload.url)))
+      || (payload.errorMessage !== undefined && payload.errorMessage !== null
+        && (typeof payload.errorMessage !== "string" || payload.errorMessage.length > 300))) {
+      return apiError(400, "本地直发结果格式不正确");
+    }
+    localPublishResult = {
+      ok: payload.ok,
+      deliveryMode: typeof payload.deliveryMode === "string" ? payload.deliveryMode : null,
+      url: typeof payload.url === "string" ? payload.url : null,
+      errorMessage: typeof payload.errorMessage === "string" ? payload.errorMessage : null,
+    };
+  }
+  return {
+    approved: row.approved,
+    reason: typeof row.reason === "string" ? row.reason : null,
+    location,
+    localPublishResult,
+  };
 }
 
 /** Maps the owner-authenticated Agent approval endpoints onto the approval use case. */
@@ -100,9 +135,26 @@ export async function handleAgentApprovalRequest(
     }
     const decision = await readDecision(request);
     if (decision instanceof Response) return decision;
-    return success(await service.decide(
-      userId, conversationId, approvalId!, decision.approved, decision.reason, decision.location,
-    ));
+    return success(
+      decision.localPublishResult
+        ? await service.decide(
+          userId,
+          conversationId,
+          approvalId!,
+          decision.approved,
+          decision.reason,
+          decision.location,
+          decision.localPublishResult,
+        )
+        : await service.decide(
+          userId,
+          conversationId,
+          approvalId!,
+          decision.approved,
+          decision.reason,
+          decision.location,
+        ),
+    );
   } catch (error) {
     if (error instanceof AgentApprovalError) return apiError(error.status, error.message);
     return apiError(503, "智能体服务暂不可用");

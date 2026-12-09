@@ -1,5 +1,7 @@
 import { ModelProbeService } from "./services/model-probe-service.js";
 import { HttpModelProbeMapper } from "./mappers/http-model-probe-mapper.js";
+import { ModelProviderBalanceService, normalizeBalanceProvider } from "./services/model-provider-balance-service.js";
+import { HttpModelProviderBalanceMapper } from "./mappers/http-model-provider-balance-mapper.js";
 import { apiError, jsonResponse, maskSecret } from "@dinqor/worker-runtime";
 import type { ModelProviderRecord } from "./interfaces/model-provider-repository.js";
 import type { FeatureModelConfigRecord } from "./interfaces/feature-model-config-repository.js";
@@ -98,9 +100,10 @@ function parseProviderModels(value: unknown): string | undefined | null {
 }
 
 async function providerView(row: ModelProviderRecord, encryptionKey?: string) {
-  const decrypted = row.encryptedApiKey
-    ? await decryptSecret(row.encryptedApiKey, encryptionKey)
-    : null;
+  const [decrypted, decryptedBalanceToken] = await Promise.all([
+    row.encryptedApiKey ? decryptSecret(row.encryptedApiKey, encryptionKey) : Promise.resolve(null),
+    row.encryptedBalanceToken ? decryptSecret(row.encryptedBalanceToken, encryptionKey) : Promise.resolve(null),
+  ]);
   return {
     id: Number(row.id),
     name: row.name,
@@ -108,6 +111,10 @@ async function providerView(row: ModelProviderRecord, encryptionKey?: string) {
     baseUrl: row.baseUrl,
     apiKeyConfigured: Boolean(row.encryptedApiKey),
     apiKeyHint: maskSecret(decrypted),
+    balanceProvider: row.balanceProvider ?? null,
+    balanceTokenConfigured: Boolean(row.encryptedBalanceToken),
+    balanceTokenHint: maskSecret(decryptedBalanceToken),
+    balanceUserId: row.balanceUserId ?? null,
     models: JSON.parse(row.modelsJson ?? "[]"),
     description: row.description,
     enabled: Boolean(row.enabled),
@@ -158,6 +165,9 @@ async function modelProviders(
     const baseUrl = text(body.baseUrl);
     const apiKey = text(body.apiKey);
     const description = text(body.description);
+    const balanceProvider = body.balanceProvider === undefined ? null : normalizeBalanceProvider(body.balanceProvider);
+    const balanceToken = text(body.balanceToken);
+    const balanceUserId = text(body.balanceUserId);
     const enabled = body.enabled === undefined ? true : body.enabled;
     const priority = body.priority === undefined ? 0 : body.priority;
     if (!name || name.length > 100) return apiError(400, "供应商名称不能为空且不超过 100 个字符");
@@ -169,6 +179,9 @@ async function modelProviders(
     if (description && description.length > 500) return apiError(400, "备注不能超过 500 个字符");
     if (!apiKey) return apiError(400, "API 密钥不能为空");
     if (apiKey.length > 4096) return apiError(400, "API 密钥过长");
+    if (balanceProvider === undefined) return apiError(400, "不支持的余额查询协议类型");
+    if (balanceToken && balanceToken.length > 4096) return apiError(400, "面板访问令牌过长");
+    if (balanceUserId && balanceUserId.length > 64) return apiError(400, "面板用户 ID 过长");
     if (typeof enabled !== "boolean") return apiError(400, "enabled 必须为布尔值");
     if (typeof priority !== "number" || !Number.isSafeInteger(priority)
       || priority < -2_147_483_648 || priority > 2_147_483_647) return apiError(400, "priority 格式不正确");
@@ -178,6 +191,9 @@ async function modelProviders(
       vendor: vendor.toUpperCase() === "OPENAI_COMPATIBLE" ? "OPENAI_COMPATIBLE" : vendor,
       baseUrl,
       apiKey,
+      balanceProvider,
+      balanceToken: balanceToken || null,
+      balanceUserId: balanceUserId || null,
       description: description || null,
       enabled,
       priority,
@@ -218,6 +234,12 @@ async function modelProviders(
   const baseUrl = text(body.baseUrl);
   const description = text(body.description);
   const apiKey = text(body.apiKey);
+  const hasBalanceProvider = Object.prototype.hasOwnProperty.call(body, "balanceProvider");
+  const balanceProvider = hasBalanceProvider ? normalizeBalanceProvider(body.balanceProvider) : undefined;
+  const balanceToken = text(body.balanceToken);
+  const clearBalanceToken = body.clearBalanceToken === true;
+  const hasBalanceUserId = Object.prototype.hasOwnProperty.call(body, "balanceUserId");
+  const balanceUserId = hasBalanceUserId ? (text(body.balanceUserId) || null) : undefined;
   const enabled = body.enabled === undefined ? true : body.enabled;
   const priority = body.priority === undefined ? 0 : body.priority;
   if (!name || name.length > 100) return apiError(400, "供应商名称不能为空且不超过 100 个字符");
@@ -228,6 +250,9 @@ async function modelProviders(
   if (baseUrl.length > 255) return apiError(400, "API 基础地址过长");
   if (description && description.length > 500) return apiError(400, "备注不能超过 500 个字符");
   if (apiKey && apiKey.length > 4096) return apiError(400, "API 密钥过长");
+  if (hasBalanceProvider && balanceProvider === undefined) return apiError(400, "不支持的余额查询协议类型");
+  if (balanceToken && balanceToken.length > 4096) return apiError(400, "面板访问令牌过长");
+  if (balanceUserId && balanceUserId.length > 64) return apiError(400, "面板用户 ID 过长");
   if (typeof enabled !== "boolean") return apiError(400, "enabled 必须为布尔值");
   if (typeof priority !== "number" || !Number.isSafeInteger(priority)
     || priority < -2_147_483_648 || priority > 2_147_483_647) return apiError(400, "priority 格式不正确");
@@ -237,6 +262,10 @@ async function modelProviders(
     vendor: vendor.toUpperCase() === "OPENAI_COMPATIBLE" ? "OPENAI_COMPATIBLE" : vendor,
     baseUrl,
     apiKey: apiKey || "",
+    balanceProvider,
+    balanceToken: balanceToken || null,
+    clearBalanceToken,
+    balanceUserId,
     description: description || null,
     enabled,
     priority,
@@ -436,6 +465,57 @@ async function modelProbe(request: Request, env: AdminEnvironment, url: URL, pro
   return jsonResponse({ code: 200, message: result.ok ? "测试通过" : "测试未通过", data: result });
 }
 
+async function modelProviderBalance(
+  request: Request,
+  env: AdminEnvironment,
+  url: URL,
+  providers: ModelProviderService,
+): Promise<Response | null> {
+  const itemMatch = url.pathname.match(/^\/api\/admin\/model-providers\/(\d+)\/balance$/);
+  const testEndpoint = url.pathname === "/api/admin/model-providers/balance";
+  if ((!itemMatch || request.method !== "GET") && (!testEndpoint || request.method !== "POST")) return null;
+  const auth = await requireAdmin(request, env.resolveUser!);
+  if (auth) return auth;
+  if (!modelGatewayEnabled(env)) {
+    return apiError(503, "模型供应商管理尚未启用");
+  }
+
+  const balanceService = new ModelProviderBalanceService(providers, new HttpModelProviderBalanceMapper());
+  if (itemMatch) {
+    const id = Number(itemMatch[1]);
+    if (!Number.isSafeInteger(id) || id < 1) return apiError(400, "供应商 ID 格式不正确");
+    const result = await balanceService.queryForProvider(id, env.MODEL_PROVIDER_ENCRYPTION_KEY);
+    if (!result) return apiError(404, "供应商不存在");
+    return jsonResponse({ code: 200, message: result.ok ? "查询成功" : (result.message || "查询失败"), data: result });
+  }
+
+  const body = await readObject(request);
+  if (body instanceof Response) return body;
+  const providerId = positiveId(body.providerId);
+  const baseUrl = text(body.baseUrl) || undefined;
+  const apiKey = text(body.apiKey) || undefined;
+  const balanceProvider = normalizeBalanceProvider(body.balanceProvider);
+  const balanceToken = text(body.balanceToken) || undefined;
+  const balanceUserId = Object.prototype.hasOwnProperty.call(body, "balanceUserId")
+    ? (text(body.balanceUserId) || null)
+    : undefined;
+  if (Number.isNaN(providerId) || !balanceProvider) return apiError(400, "请选择支持的余额查询协议类型");
+  if ((baseUrl && baseUrl.length > 255) || (apiKey && apiKey.length > 4096)
+    || (balanceToken && balanceToken.length > 4096) || (balanceUserId && balanceUserId.length > 64)) {
+    return apiError(400, "余额查询参数格式不正确");
+  }
+  if (!providerId && !baseUrl) return apiError(400, "请先填写基础地址");
+  const result = await balanceService.testBalance({
+    providerId: providerId ?? undefined,
+    baseUrl,
+    apiKey,
+    balanceProvider,
+    balanceToken,
+    balanceUserId,
+  }, env.MODEL_PROVIDER_ENCRYPTION_KEY);
+  return jsonResponse({ code: 200, message: result.ok ? "查询成功" : (result.message || "查询失败"), data: result });
+}
+
 export async function handleAdminSettingsRequest(
   request: Request,
   env: AdminEnvironment & { resolveUser: UserResolver },
@@ -446,6 +526,7 @@ export async function handleAdminSettingsRequest(
 ): Promise<Response | null> {
   const url = new URL(request.url);
   return await modelProbe(request, env, url, providers)
+    ?? await modelProviderBalance(request, env, url, providers)
     ?? await modelProviders(request, env, url, providers)
     ?? await featureConfigs(request, env, url, featureModelConfigs)
     ?? await wechatCredential(request, env, url, wechatCredentials)

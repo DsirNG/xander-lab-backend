@@ -53,16 +53,36 @@ function requestIdentity(value: unknown, postId: number): number {
 }
 
 function errorResponse(error: unknown): Response {
-  if (error instanceof ExternalPublicationError) return apiError(error.status, error.message, { code: error.code });
-  return apiError(503, "Content service is temporarily unavailable");
+  if (error instanceof ExternalPublicationError) {
+    return apiError(error.status, error.message, { code: error.code, outcomeUnknown: error.outcomeUnknown });
+  }
+  return apiError(503, "Content service is temporarily unavailable", { outcomeUnknown: true });
 }
 
 export async function handleExternalPublicationRequest(
   request: Request,
   service: ExternalPublicationService,
 ): Promise<Response | null> {
-  const match = new URL(request.url).pathname.match(
-    /^\/internal\/agent\/publications\/([1-9]\d{0,17})\/(sync|find-succeeded)\/(csdn|juejin)$/,
+  const pathname = new URL(request.url).pathname;
+  if (pathname === "/internal/agent/platform-connections" && request.method === "GET") {
+    const rawUserId = request.headers.get("x-user-id");
+    if (!rawUserId || !/^[1-9]\d{0,17}$/.test(rawUserId)) {
+      return apiError(400, "站外同步请求参数非法", { code: "INVALID_PUBLICATION_REQUEST" });
+    }
+    const userId = Number(rawUserId);
+    if (!Number.isSafeInteger(userId)) {
+      return apiError(400, "站外同步请求参数非法", { code: "INVALID_PUBLICATION_REQUEST" });
+    }
+    try {
+      const data = await service.getPlatformConnections(userId);
+      return jsonResponse({ code: 200, message: "success", data });
+    } catch (error) {
+      return errorResponse(error);
+    }
+  }
+
+  const match = pathname.match(
+    /^\/internal\/agent\/publications\/([1-9]\d{0,17})\/(sync|find-succeeded)\/(csdn|juejin|wechat_mp)$/,
   );
   if (!match || request.method !== "POST") return null;
 
@@ -85,13 +105,14 @@ export async function handleExternalPublicationRequest(
         && (typeof categoryId !== "string" || categoryId.length > 200))
       || (tagIds !== undefined && tagIds !== null
         && (!Array.isArray(tagIds) || tagIds.length > 50
-          || tagIds.some((value) => typeof value !== "string" || value.length > 200)))) {
+          || tagIds.some((value) => typeof value !== "string" || value.length > 200)))
+      || (body.force !== undefined && typeof body.force !== "boolean")) {
       throw new ExternalPublicationError(400, "站外同步请求参数非法", "INVALID_PUBLICATION_REQUEST");
     }
     return jsonResponse(await service.sync(userId, postId, platform, {
       categoryId: categoryId as string | null | undefined,
       tagIds: tagIds as string[] | null | undefined,
-    }));
+    }, { force: body.force === true }));
   } catch (error) {
     return errorResponse(error);
   }

@@ -1,4 +1,4 @@
-import { PlatformBlogSyncError, type PlatformBlogSyncPort } from "../interfaces/platform-blog-sync.js";
+import { PlatformBlogSyncError, type PlatformBlogSyncPort, type SyncableBlogPlatform } from "../interfaces/platform-blog-sync.js";
 
 export class PlatformBlogSyncService {
   constructor(private readonly publication: PlatformBlogSyncPort) {}
@@ -6,13 +6,13 @@ export class PlatformBlogSyncService {
   sync(input: {
     userId: number;
     postId: number;
-    platform: "csdn" | "juejin";
+    platform: SyncableBlogPlatform;
     juejinCategoryId?: string | null;
     juejinTagIds?: string[] | null;
   }) {
     if (!Number.isSafeInteger(input.userId) || input.userId < 1
       || !Number.isSafeInteger(input.postId) || input.postId < 1
-      || (input.platform !== "csdn" && input.platform !== "juejin")) {
+      || (input.platform !== "csdn" && input.platform !== "juejin" && input.platform !== "wechat_mp")) {
       throw new PlatformBlogSyncError(400, "站外同步请求参数非法");
     }
     if (input.platform === "juejin") {

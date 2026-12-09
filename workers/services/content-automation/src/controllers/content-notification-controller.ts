@@ -3,6 +3,8 @@ import { ContentNotificationService } from "../services/content-notification-ser
 
 const USER_ID = /^[1-9]\d{0,17}$/;
 const MAX_BODY_BYTES = 8 * 1024;
+const SSE_POLL_INTERVAL_MS = 10_000;
+const SSE_LEASE_REFRESH_INTERVAL_MS = 20 * 60_000;
 
 function success(data: unknown): Response {
   return jsonResponse({ code: 200, message: "success", data });
@@ -102,7 +104,7 @@ function eventStream(request: Request, service: ContentNotificationService, owne
         if (closed) return;
         try {
           const now = Date.now();
-          if (now - lastHeartbeatAt >= 15_000) {
+          if (now - lastHeartbeatAt >= SSE_LEASE_REFRESH_INTERVAL_MS) {
             await service.heartbeatStream(connectionId, now);
             lastHeartbeatAt = now;
           }
@@ -134,7 +136,7 @@ function eventStream(request: Request, service: ContentNotificationService, owne
             return;
           }
         }
-        if (!closed) timer = setTimeout(() => { void poll(); }, 5_000);
+        if (!closed) timer = setTimeout(() => { void poll(); }, SSE_POLL_INTERVAL_MS);
       };
       void (async () => {
         try {

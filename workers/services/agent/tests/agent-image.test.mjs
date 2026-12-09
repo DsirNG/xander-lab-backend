@@ -38,7 +38,22 @@ test("Image service logs safe failure context and still tries the configured fal
     { async recordGenerated() { throw new Error("unused"); }, async findOwned() { return null; } },
     { async ensureAvailable() { return true; }, async chargeTokens() {} },
   );
-  await assert.rejects(service.generate(42, 229, 3, { prompt: "private-prompt" }), /图片生成模型调用失败/);
+  await assert.rejects(service.generate(42, 229, 3, { prompt: "private-prompt" }), error => {
+    assert.match(error.message, /图片生成模型调用失败/);
+    assert.deepEqual(error.details?.upstreamRequest, {
+      models: ["private-model", "private-model"],
+      size: "1024x1024",
+      outputFormat: "png",
+    });
+    assert.equal(error.details?.upstreamResponse?.status, "failed");
+    assert.equal(error.details?.upstreamResponse?.attempts?.length, 2);
+    assert.equal(error.details?.upstreamResponse?.attempts?.[0]?.providerId, 8);
+    assert.equal(error.details?.upstreamResponse?.attempts?.[0]?.stage, "http");
+    assert.equal(error.details?.upstreamResponse?.attempts?.[0]?.providerStatus, 403);
+    assert.equal(typeof error.details?.upstreamResponse?.attempts?.[0]?.durationMs, "number");
+    assert.doesNotMatch(JSON.stringify(error.details), /secret|private-prompt|private\.example/);
+    return true;
+  });
   assert.equal(attempts, 2);
   assert.equal(warnings.length, 2);
   assert.deepEqual(warnings[0][1], { conversationId: 229, runVersion: 3, providerId: 8,
@@ -111,6 +126,7 @@ test("OpenAI-compatible image mapper sends bounded image requests and parses pro
     requestUrl = input;
     requestBody = JSON.parse(init.body);
     assert.equal(init.redirect, "manual");
+    assert.equal(init.signal, undefined);
     return Response.json({
       data: [{ b64_json: Buffer.from(png).toString("base64"), size: "1024x1024" }],
       usage: { input_tokens: 40, output_tokens: 160 },
@@ -200,4 +216,27 @@ test("Agent image resend looks up a media asset using the authenticated owner", 
     assetId: 44, url: "https://cdn.example/44.png", title: "Diagram", contentType: "image/png",
   });
   assert.deepEqual(lookup, [42, 44]);
+});
+
+test("OpenAiAgentImageMapper extracts Markdown-wrapped base64 data URLs from CHAT_COMPLETIONS", async () => {
+  const samplePngBase64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+  const mapper = new OpenAiAgentImageMapper(async () => Response.json({
+    choices: [{
+      message: {
+        content: `![image_1](data:image/png;base64,${samplePngBase64})`,
+      },
+    }],
+    usage: { prompt_tokens: 120, completion_tokens: 450 },
+  }));
+  const generated = await mapper.generate({
+    providerId: 1,
+    baseUrl: "https://api.okimo.example/v1",
+    apiKey: "sk-test",
+    model: "gpt-image-2",
+    apiStyle: "CHAT_COMPLETIONS",
+  }, "a cute corgi");
+  assert.equal(generated.contentType, "image/png");
+  assert.equal(generated.extension, "png");
+  assert.ok(generated.bytes.byteLength > 20);
+  assert.deepEqual(generated.usage, { inputTokens: 120, outputTokens: 450, cachedTokens: 0 });
 });

@@ -888,8 +888,8 @@ test("Agent persists remember results and injects matching owner memory into the
     const body = JSON.parse(init.body);
     assert.deepEqual(body.tools.map((tool) => tool.function.name), [
       "remember", "recall_memory", "emit_quiz", "emit_artifact", "plan_tasks", "image_generate",
-      "image_resend", "query_posts", "query_plans", "query_plan_series", "query_email_reminders", "query_unsynced_posts",
-      "create_blog_draft", "create_plan_series", "update_plan_series", "activate_plan_series", "retry_plan_series",
+      "image_resend", "query_posts", "get_blog_post", "query_media_assets", "query_plans", "query_plan_series", "query_email_reminders", "query_unsynced_posts", "query_platform_connections",
+      "create_blog_draft", "update_blog_draft", "create_plan_series", "update_plan_series", "activate_plan_series", "retry_plan_series",
       "schedule_plan", "update_plan", "send_email", "email_reminder", "update_email_reminder", "delegate_subtask",
     ]);
     callNumber += 1;
@@ -2288,3 +2288,445 @@ for (const apiStyle of ['CHAT_COMPLETIONS','RESPONSES']) {
     assert.equal(state.events.filter(e=>e.eventType==='complete').length,1);
   });
 }
+
+
+test("Durable image_generate runs multiple images in one turn even on '继续' without premature auto-pause", async () => {
+  const { DurableAgentImageTaskMapper } = await import("../.test-build/mappers/durable-agent-image-task-mapper.js");
+  const { AgentImageTaskService } = await import("../.test-build/services/agent-image-task-service.js");
+  const { repository, state } = createRepository();
+  let leaseTouches = 0;
+  repository.touchTurnLease = async () => {
+    leaseTouches++;
+    state.conversation.updatedAt = new Date().toISOString();
+  };
+  repository.listEventsAfter = async (conversationId, runVersion, afterId) =>
+    state.events
+      .filter((e) => e.conversationId === conversationId && e.runVersion === runVersion && e.id > afterId)
+      .map((e) => ({ id: e.id, eventType: e.eventType, dataContent: JSON.stringify(e.data) }));
+
+  const generatedPrompts = [];
+  const imageAdapter = {
+    batchCount: () => 1,
+    async generateOne(_u, _c, _v, input) {
+      generatedPrompts.push(input.prompt);
+      const idx = generatedPrompts.length;
+      return {
+        ok: true,
+        assetId: 500 + idx,
+        url: `https://cdn.example/article-img-${idx}.png`,
+        title: idx === 1 ? "封面图" : "正文配图",
+        contentType: "image/png",
+      };
+    },
+  };
+  const doInstances = new Map();
+  const imageTasks = new DurableAgentImageTaskMapper({
+    idFromName(name) { return name; },
+    get(name) {
+      if (!doInstances.has(name)) {
+        const mem = new Map();
+        const storage = {
+          async get(k) { return structuredClone(mem.get(k)); },
+          async put(k, v) { mem.set(k, structuredClone(v)); },
+          async setAlarm(t) { mem.set("alarm", t); },
+          async deleteAlarm() { mem.delete("alarm"); },
+        };
+        doInstances.set(name, { mem, svc: new AgentImageTaskService(storage, repository, imageAdapter) });
+      }
+      const entry = doInstances.get(name);
+      return {
+        async fetch(req) {
+          const payload = await req.json();
+          await entry.svc.start(payload);
+          queueMicrotask(() => { void entry.svc.alarm(); });
+          return new Response(null, { status: 202 });
+        },
+      };
+    },
+  });
+
+  const savedDrafts = [];
+  const contentTools = {
+    async execute(userId, toolName, args) {
+      assert.equal(userId, 42);
+      assert.equal(toolName, "create_blog_draft");
+      savedDrafts.push(args);
+      return {
+        data: { ok: true, draft: { id: 88, title: args.title, coverImage: args.coverImage } },
+        answer: "已创建博客草稿。",
+      };
+    },
+  };
+
+  const service = new AgentRunService(
+    repository,
+    {
+      async candidates() {
+        return {
+          managed: true,
+          endpoints: [{ providerId: 1, baseUrl: "https://models.example/v1", apiKey: "test", model: "test", apiStyle: "CHAT_COMPLETIONS" }],
+        };
+      },
+    },
+    { async ensureAvailable() { return true; }, async chargeTokens() {} },
+    undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+    { async generate() { assert.fail("Must route through durable imageTasks"); } },
+    contentTools,
+    imageTasks,
+  );
+
+  let modelStep = 0;
+  mock.method(globalThis, "fetch", async (_url, init) => {
+    const body = JSON.parse(init.body);
+    modelStep++;
+    let delta;
+    if (modelStep === 1) {
+      delta = { tool_calls: [{ id: "call_img_1", index: 0, function: { name: "image_generate", arguments: JSON.stringify({ prompt: "16:9 职场智能体封面", aspect_ratio: "16:9", title: "封面图" }) } }] };
+    } else if (modelStep === 2) {
+      assert.match(JSON.stringify(body.messages), /article-img-1\.png/);
+      delta = { tool_calls: [{ id: "call_img_2", index: 0, function: { name: "image_generate", arguments: JSON.stringify({ prompt: "云端自动化协作示意图", aspect_ratio: "16:9", title: "正文配图" }) } }] };
+    } else if (modelStep === 3) {
+      assert.match(JSON.stringify(body.messages), /article-img-2\.png/);
+      delta = { tool_calls: [{ id: "call_draft", index: 0, function: { name: "create_blog_draft", arguments: JSON.stringify({ title: "你下班了，AI 还在上班", coverImage: "https://cdn.example/article-img-1.png", content: "# 你下班了，AI 还在上班\n\n![正文配图](https://cdn.example/article-img-2.png)" }) } }] };
+    } else {
+      delta = { content: "# 你下班了，AI 还在上班\n\n![封面图](https://cdn.example/article-img-1.png)\n\n## 01 | 协作变革\n\n![正文配图](https://cdn.example/article-img-2.png)\n\n草稿已保存。" };
+    }
+    return new Response(`data: ${JSON.stringify({ choices: [{ delta }] })}\n\ndata: [DONE]\n\n`, {
+      headers: { "content-type": "text/event-stream" },
+    });
+  });
+
+  state.messages.push({ id: 1, role: "user", content: "配好封面和多个正文图，写一篇丰富的文章并放草稿里给我看效果" });
+  state.messages.push({ id: 2, role: "assistant", content: "好的，这就为你继续完成。" });
+  const runVersion = await service.claimTurn(42, 7, "继续", []);
+  const outcome = await service.executeTurn(42, 7, runVersion, () => {});
+  assert.deepEqual(outcome, { ok: true });
+  assert.equal(modelStep, 4);
+  assert.equal(doInstances.size, 2, "Each image_generate invocation in the turn must get its own isolated DO");
+  assert.deepEqual(generatedPrompts, ["16:9 职场智能体封面", "云端自动化协作示意图"]);
+  assert.equal(savedDrafts.length, 1);
+  assert.equal(savedDrafts[0].coverImage, "https://cdn.example/article-img-1.png");
+  assert.ok(leaseTouches >= 2);
+  assert.equal(state.events.filter((e) => e.eventType === "complete").length, 1);
+  assert.match(state.messages.at(-1).content, /article-img-2\.png/);
+});
+
+test("Same-step 4 durable image_generate calls execute concurrently, preserve call order, journal invocations, and continue to draft update", async () => {
+  const { DurableAgentImageTaskMapper } = await import("../.test-build/mappers/durable-agent-image-task-mapper.js");
+  const { AgentImageTaskService } = await import("../.test-build/services/agent-image-task-service.js");
+  const { repository, state } = createRepository();
+  const invocationJournal = new Map();
+  repository.startToolInvocation = async (entry) => {
+    if (!invocationJournal.has(entry.invocationId)) {
+      invocationJournal.set(entry.invocationId, { ...entry, status: "RUNNING" });
+    }
+  };
+  repository.finishToolInvocation = async (entry) => {
+    const prev = invocationJournal.get(entry.invocationId) ?? {};
+    invocationJournal.set(entry.invocationId, { ...prev, ...entry });
+  };
+  repository.listEventsAfter = async (conversationId, runVersion, afterId) =>
+    state.events
+      .filter((e) => e.conversationId === conversationId && e.runVersion === runVersion && e.id > afterId)
+      .map((e) => ({ id: e.id, eventType: e.eventType, dataContent: JSON.stringify(e.data) }));
+
+  // Barrier proves all 4 DOs are in flight simultaneously and complete out of order (#3, #1, #4, #2).
+  let inFlight = 0;
+  let maxConcurrent = 0;
+  const resolvers = new Map();
+  let allFourStartedResolve;
+  const allFourStarted = new Promise((resolve) => { allFourStartedResolve = resolve; });
+
+  const imageAdapter = {
+    batchCount: () => 1,
+    async generateOne(_u, _c, _v, input) {
+      inFlight++;
+      maxConcurrent = Math.max(maxConcurrent, inFlight);
+      const deferred = new Promise((resolve) => {
+        resolvers.set(input.title, resolve);
+      });
+      if (resolvers.size === 4) allFourStartedResolve();
+      const result = await deferred;
+      inFlight--;
+      return result;
+    },
+  };
+
+  const doInstances = new Map();
+  const imageTasks = new DurableAgentImageTaskMapper({
+    idFromName(name) { return name; },
+    get(name) {
+      if (!doInstances.has(name)) {
+        const mem = new Map();
+        const storage = {
+          async get(k) { return structuredClone(mem.get(k)); },
+          async put(k, v) { mem.set(k, structuredClone(v)); },
+          async setAlarm(t) { mem.set("alarm", t); },
+          async deleteAlarm() { mem.delete("alarm"); },
+        };
+        doInstances.set(name, { mem, svc: new AgentImageTaskService(storage, repository, imageAdapter) });
+      }
+      const entry = doInstances.get(name);
+      return {
+        async fetch(req) {
+          const payload = await req.json();
+          await entry.svc.start(payload);
+          queueMicrotask(() => { void entry.svc.alarm(); });
+          return new Response(null, { status: 202 });
+        },
+      };
+    },
+  });
+
+  void (async () => {
+    await allFourStarted;
+    for (const [orderIdx, title] of [[3, "图三"], [1, "封面"], [4, "图四"], [2, "图二"]]) {
+      resolvers.get(title)({
+        ok: true,
+        assetId: 230 + orderIdx,
+        url: `https://cdn.example/img-${orderIdx}.png`,
+        title,
+        contentType: "image/png",
+      });
+      await new Promise((r) => setTimeout(r, 5));
+    }
+  })();
+
+  let updatedDraft = null;
+  const contentTools = {
+    async execute(_userId, toolName, args) {
+      if (toolName === "query_posts") {
+        return { data: { ok: true, total: 1, posts: [{ id: 133, title: "旧草稿" }] }, answer: "找到 1 篇文章。" };
+      }
+      if (toolName === "create_blog_draft") {
+        updatedDraft = args;
+        return { data: { ok: true, draft: { id: 134, ...args } }, answer: "已保存博客草稿。" };
+      }
+      assert.fail(`Unexpected tool: ${toolName}`);
+    },
+  };
+
+  const service = new AgentRunService(
+    repository,
+    {
+      async candidates() {
+        return {
+          managed: true,
+          endpoints: [{ providerId: 1, baseUrl: "https://models.example/v1", apiKey: "test", model: "test", apiStyle: "CHAT_COMPLETIONS" }],
+        };
+      },
+    },
+    { async ensureAvailable() { return true; }, async chargeTokens() {} },
+    undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+    { async generate() { assert.fail("Must route through durable imageTasks"); } },
+    contentTools,
+    imageTasks,
+  );
+
+  let modelStep = 0;
+  let step3Messages = null;
+  mock.method(globalThis, "fetch", async (_url, init) => {
+    const body = JSON.parse(init.body);
+    modelStep++;
+    let delta;
+    if (modelStep === 1) {
+      delta = {
+        content: "明白，先查现有草稿再重做配图。",
+        tool_calls: [{ id: "call_q", index: 0, function: { name: "query_posts", arguments: "{}" } }],
+      };
+    } else if (modelStep === 2) {
+      delta = {
+        tool_calls: [
+          { id: "call_i1", index: 0, function: { name: "image_generate", arguments: JSON.stringify({ prompt: "p1", title: "封面" }) } },
+          { id: "call_i2", index: 1, function: { name: "image_generate", arguments: JSON.stringify({ prompt: "p2", title: "图二" }) } },
+          { id: "call_i3", index: 2, function: { name: "image_generate", arguments: JSON.stringify({ prompt: "p3", title: "图三" }) } },
+          { id: "call_i4", index: 3, function: { name: "image_generate", arguments: JSON.stringify({ prompt: "p4", title: "图四" }) } },
+        ],
+      };
+    } else if (modelStep === 3) {
+      step3Messages = body.messages;
+      delta = {
+        tool_calls: [{
+          id: "call_upd",
+          index: 0,
+          function: {
+            name: "create_blog_draft",
+            arguments: JSON.stringify({
+              title: "新版简洁文章",
+              coverImage: "https://cdn.example/img-1.png",
+              content: "![图二](https://cdn.example/img-2.png)\n![图三](https://cdn.example/img-3.png)\n![图四](https://cdn.example/img-4.png)",
+            }),
+          },
+        }],
+      };
+    } else {
+      delta = { content: "新版四张极简配图与草稿排版已全部更新完成：[查看草稿](/blog/133/)" };
+    }
+    return new Response(`data: ${JSON.stringify({ choices: [{ delta }] })}\n\ndata: [DONE]\n\n`, {
+      headers: { "content-type": "text/event-stream" },
+    });
+  });
+
+  const emittedToolResults = [];
+  const runVersion = await service.claimTurn(42, 7, "重新弄高级简洁的配图和草稿", []);
+  const outcome = await service.executeTurn(42, 7, runVersion, (_id, type, data) => {
+    if (type === "tool_result" && data?.tool === "image_generate") emittedToolResults.push(data);
+  });
+
+  assert.deepEqual(outcome, { ok: true });
+  assert.equal(maxConcurrent, 4, "All 4 durable image tasks in the same step must run concurrently");
+  assert.equal(emittedToolResults.length, 4, "Shared cursor relay must emit each image tool_result exactly once");
+  assert.ok(updatedDraft, "Loop must continue past the 4 images to create_blog_draft");
+  assert.equal(updatedDraft.coverImage, "https://cdn.example/img-1.png");
+
+  // Verify tool outputs sent back to the model preserved [call_i1, call_i2, call_i3, call_i4] order despite out-of-order completion.
+  const imageToolMsgs = step3Messages.filter((m) => m.role === "tool").slice(-4);
+  assert.deepEqual(imageToolMsgs.map((m) => m.tool_call_id), ["call_i1", "call_i2", "call_i3", "call_i4"]);
+  assert.match(imageToolMsgs[0].content, /img-1\.png/);
+  assert.match(imageToolMsgs[3].content, /img-4\.png/);
+
+  // Verify all 6 tool executions (query_posts + 4 image_generate + update_blog_draft) were journaled as SUCCEEDED.
+  assert.equal(invocationJournal.size, 6);
+  for (const row of invocationJournal.values()) {
+    assert.equal(row.status, "SUCCEEDED");
+  }
+  assert.match(state.messages.at(-1).content, /已全部更新完成/);
+});
+
+test("Concurrent 4 durable image_generate calls survive 1 failed image without aborting sibling images or draft update", async () => {
+  const { DurableAgentImageTaskMapper } = await import("../.test-build/mappers/durable-agent-image-task-mapper.js");
+  const { AgentImageTaskService } = await import("../.test-build/services/agent-image-task-service.js");
+  const { AgentImageError } = await import("../.test-build/services/agent-image-service.js");
+  const { repository, state } = createRepository();
+  const invocationJournal = new Map();
+  repository.startToolInvocation = async (entry) => {
+    if (!invocationJournal.has(entry.invocationId)) {
+      invocationJournal.set(entry.invocationId, { ...entry, status: "RUNNING" });
+    }
+  };
+  repository.finishToolInvocation = async (entry) => {
+    const prev = invocationJournal.get(entry.invocationId) ?? {};
+    invocationJournal.set(entry.invocationId, { ...prev, ...entry });
+  };
+  repository.listEventsAfter = async (conversationId, runVersion, afterId) =>
+    state.events
+      .filter((e) => e.conversationId === conversationId && e.runVersion === runVersion && e.id > afterId)
+      .map((e) => ({ id: e.id, eventType: e.eventType, dataContent: JSON.stringify(e.data) }));
+
+  const imageAdapter = {
+    batchCount: () => 1,
+    async generateOne(_u, _c, _v, input) {
+      if (input.title === "图三") {
+        throw new AgentImageError(503, "图片已经生成，但保存到素材库失败");
+      }
+      return {
+        ok: true,
+        assetId: 300,
+        url: `https://oss.example/${encodeURIComponent(input.title)}.png?x-oss-signature=temp`,
+        publicUrl: `https://api.dinqor.cn/api/public/blog/media/42/2026/12/${encodeURIComponent(input.title)}.png`,
+        title: input.title,
+        contentType: "image/png",
+      };
+    },
+  };
+
+  const doInstances = new Map();
+  const imageTasks = new DurableAgentImageTaskMapper({
+    idFromName(name) { return name; },
+    get(name) {
+      if (!doInstances.has(name)) {
+        const mem = new Map();
+        const storage = {
+          async get(k) { return structuredClone(mem.get(k)); },
+          async put(k, v) { mem.set(k, structuredClone(v)); },
+          async setAlarm(t) { mem.set("alarm", t); },
+          async deleteAlarm() { mem.delete("alarm"); },
+        };
+        doInstances.set(name, { mem, svc: new AgentImageTaskService(storage, repository, imageAdapter) });
+      }
+      const entry = doInstances.get(name);
+      return {
+        async fetch(req) {
+          const payload = await req.json();
+          await entry.svc.start(payload);
+          queueMicrotask(() => { void entry.svc.alarm(); });
+          return new Response(null, { status: 202 });
+        },
+      };
+    },
+  });
+
+  let savedUpdate = null;
+  const contentTools = {
+    async execute(_userId, toolName, args) {
+      if (toolName === "update_blog_draft") {
+        savedUpdate = args;
+        return { data: { ok: true, draft: { id: args.postId, ...args } }, answer: "已更新文章。" };
+      }
+      assert.fail(`Unexpected tool: ${toolName}`);
+    },
+  };
+
+  const service = new AgentRunService(
+    repository,
+    {
+      async candidates() {
+        return {
+          managed: true,
+          endpoints: [{ providerId: 1, baseUrl: "https://models.example/v1", apiKey: "test", model: "test", apiStyle: "CHAT_COMPLETIONS" }],
+        };
+      },
+    },
+    { async ensureAvailable() { return true; }, async chargeTokens() {} },
+    undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+    { async generate() { assert.fail("Must route through durable imageTasks"); } },
+    contentTools,
+    imageTasks,
+  );
+
+  let modelStep = 0;
+  mock.method(globalThis, "fetch", async () => {
+    modelStep++;
+    let delta;
+    if (modelStep === 1) {
+      delta = {
+        tool_calls: [
+          { id: "c1", index: 0, function: { name: "image_generate", arguments: JSON.stringify({ prompt: "p1", title: "封面" }) } },
+          { id: "c2", index: 1, function: { name: "image_generate", arguments: JSON.stringify({ prompt: "p2", title: "图二" }) } },
+          { id: "c3", index: 2, function: { name: "image_generate", arguments: JSON.stringify({ prompt: "p3", title: "图三" }) } },
+          { id: "c4", index: 3, function: { name: "image_generate", arguments: JSON.stringify({ prompt: "p4", title: "图四" }) } },
+        ],
+      };
+    } else if (modelStep === 2) {
+      delta = {
+        tool_calls: [{
+          id: "c_upd",
+          index: 0,
+          function: {
+            name: "update_blog_draft",
+            arguments: JSON.stringify({
+              postId: 140,
+              coverImage: "https://api.dinqor.cn/api/public/blog/media/42/2026/12/%E5%B0%81%E9%9D%A2.png",
+              content: "已嵌入三张成功配图",
+            }),
+          },
+        }],
+      };
+    } else {
+      delta = { content: "已完成封面与两张正文配图更新，其中图三保存素材库时繁忙未成功，草稿 #140 已原地更新。" };
+    }
+    return new Response(`data: ${JSON.stringify({ choices: [{ delta }] })}\n\ndata: [DONE]\n\n`, {
+      headers: { "content-type": "text/event-stream" },
+    });
+  });
+
+  const runVersion = await service.claimTurn(42, 7, "补齐草稿 140 的配图", []);
+  const outcome = await service.executeTurn(42, 7, runVersion, () => {});
+  assert.deepEqual(outcome, { ok: true });
+  assert.equal(state.conversation.status, "ready");
+  assert.ok(savedUpdate, "Turn must continue to update_blog_draft using the 3 succeeded images");
+  assert.equal(savedUpdate.postId, 140);
+  const statuses = [...invocationJournal.values()].map((row) => row.status);
+  assert.equal(statuses.filter((s) => s === "FAILED").length, 1);
+  assert.equal(statuses.filter((s) => s === "SUCCEEDED").length, 4);
+});

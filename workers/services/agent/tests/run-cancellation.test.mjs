@@ -159,3 +159,60 @@ test('abandoned general/PPT running turns auto-recover after 3m inactivity while
     assert.equal(activeImage.status, 'running');
   } finally { sql.close(); }
 });
+
+test('D1AgentRunMapper journals non-approval tool invocations and settles RUNNING rows on cancel or crash recovery', async () => {
+  const { sql, repository } = database();
+  try {
+    await repository.startToolInvocation({
+      conversationId: 7,
+      runVersion: 3,
+      invocationId: 'inv-query',
+      toolName: 'query_posts',
+      argumentsJson: '{"status":"draft"}',
+      startedAt: '2026-12-07T09:58:17.000Z',
+    });
+    await repository.finishToolInvocation({
+      conversationId: 7,
+      runVersion: 3,
+      invocationId: 'inv-query',
+      toolName: 'query_posts',
+      argumentsJson: '{"status":"draft"}',
+      status: 'SUCCEEDED',
+      resultJson: '{"ok":true,"total":1}',
+    });
+    await repository.startToolInvocation({
+      conversationId: 7,
+      runVersion: 3,
+      invocationId: 'inv-img-cancelled',
+      toolName: 'image_generate',
+      argumentsJson: '{"prompt":"minimal cover"}',
+    });
+    await repository.cancelTurn(42, 7);
+
+    const rows = sql.prepare('SELECT invocation_id, status, result_json, error_message FROM agent_tool_invocation WHERE conversation_id = 7 ORDER BY id').all();
+    assert.equal(rows.length, 2);
+    assert.equal(rows[0].invocation_id, 'inv-query');
+    assert.equal(rows[0].status, 'SUCCEEDED');
+    assert.equal(rows[0].result_json, '{"ok":true,"total":1}');
+    assert.equal(rows[1].invocation_id, 'inv-img-cancelled');
+    assert.equal(rows[1].status, 'CANCELLED');
+
+    const v4 = await repository.claimTurn(42, 7, 'retry', []);
+    await repository.startToolInvocation({
+      conversationId: 7,
+      runVersion: v4,
+      invocationId: 'inv-crashed',
+      toolName: 'query_posts',
+      argumentsJson: '{}',
+    });
+    const staleIso = new Date(Date.now() - 4 * 60_000).toISOString();
+    sql.prepare('UPDATE agent_conversation SET run_started_at = ?, updated_at = ? WHERE id = 7').run(staleIso, staleIso);
+    const recovered = await repository.findOwnedConversation(42, 7);
+    assert.equal(recovered.status, 'failed');
+    const crashedRow = sql.prepare("SELECT status, error_message FROM agent_tool_invocation WHERE invocation_id = 'inv-crashed'").get();
+    assert.equal(crashedRow.status, 'FAILED');
+    assert.equal(crashedRow.error_message, '智能体执行超时或连接中断，请重试。');
+  } finally {
+    sql.close();
+  }
+});

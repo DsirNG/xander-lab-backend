@@ -72,27 +72,52 @@ export class ContentAgentMediaMapper implements AgentMediaAssetPort, AgentImageM
     generationMeta: string,
   ): Promise<AgentImageAsset> {
     if (!this.env.CONTENT_AUTOMATION_SERVICE_TOKEN) throw new Error("Content media contract is not configured");
-    const body = new ArrayBuffer(bytes.byteLength);
-    new Uint8Array(body).set(bytes);
-    let response: Response;
-    try {
-      response = await fetchWithServiceBinding(this.env.CONTENT_AUTOMATION_SERVICE, internalEndpoint(this.env.CONTENT_AUTOMATION_SERVICE_URL,
-        "/internal/content/media/record-generated"), {
-        method: "POST",
-        headers: {
-          "content-type": "application/octet-stream",
-          "x-dinqor-service-token": this.env.CONTENT_AUTOMATION_SERVICE_TOKEN,
-          "x-dinqor-user-id": String(userId),
-          "x-dinqor-content-type": contentType,
-          "x-dinqor-original-name": encodeURIComponent(originalName),
-          "x-dinqor-generation-meta": encodeURIComponent(generationMeta),
-        },
-        body,
-        redirect: "manual",
-        signal: AbortSignal.timeout(30_000),
-      });
-    } catch { throw new Error("Content media contract failed"); }
-    if (!response.ok) throw new Error("Content media registration failed");
+    const maxAttempts = 4;
+    const retryBaseDelaysMs = [600, 1500, 3000];
+    let response: Response | null = null;
+    let lastError = "unknown";
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      const body = new ArrayBuffer(bytes.byteLength);
+      new Uint8Array(body).set(bytes);
+      try {
+        response = await fetchWithServiceBinding(this.env.CONTENT_AUTOMATION_SERVICE, internalEndpoint(this.env.CONTENT_AUTOMATION_SERVICE_URL,
+          "/internal/content/media/record-generated"), {
+          method: "POST",
+          headers: {
+            "content-type": "application/octet-stream",
+            "x-dinqor-service-token": this.env.CONTENT_AUTOMATION_SERVICE_TOKEN,
+            "x-dinqor-user-id": String(userId),
+            "x-dinqor-content-type": contentType,
+            "x-dinqor-original-name": encodeURIComponent(originalName),
+            "x-dinqor-generation-meta": encodeURIComponent(generationMeta),
+          },
+          body,
+          redirect: "manual",
+          signal: AbortSignal.timeout(30_000),
+        });
+      } catch (err) {
+        lastError = err instanceof Error ? err.name : "NetworkError";
+        console.warn("agent.image.record-generated.retry", { attempt, maxAttempts, error: lastError, bytes: bytes.byteLength });
+        if (attempt < maxAttempts) {
+          const base = retryBaseDelaysMs[attempt - 1] ?? 1500;
+          const jitter = Math.floor(Math.random() * 600);
+          await new Promise((resolve) => setTimeout(resolve, base + jitter));
+          continue;
+        }
+        throw new Error(`Content media contract failed (${lastError})`);
+      }
+      if (response.ok) break;
+      lastError = `HTTP ${response.status}`;
+      console.warn("agent.image.record-generated.failed", { attempt, maxAttempts, status: response.status, bytes: bytes.byteLength });
+      if ((response.status === 429 || response.status >= 500) && attempt < maxAttempts) {
+        const base = retryBaseDelaysMs[attempt - 1] ?? 1500;
+        const jitter = Math.floor(Math.random() * 600);
+        await new Promise((resolve) => setTimeout(resolve, base + jitter));
+        continue;
+      }
+      throw new Error(`Content media registration failed (${lastError})`);
+    }
+    if (!response || !response.ok) throw new Error(`Content media registration failed (${lastError})`);
     const value: unknown = await response.json();
     if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Content media registration returned invalid data");
     const result = value as Record<string, unknown>;
@@ -102,6 +127,7 @@ export class ContentAgentMediaMapper implements AgentMediaAssetPort, AgentImageM
     }
     return {
       id: result.id, url: result.url,
+      ...(typeof result.publicUrl === "string" && result.publicUrl ? { publicUrl: result.publicUrl } : {}),
       width: typeof result.width === "number" ? result.width : null,
       height: typeof result.height === "number" ? result.height : null,
       contentType: result.contentType,
@@ -132,6 +158,7 @@ export class ContentAgentMediaMapper implements AgentMediaAssetPort, AgentImageM
     }
     return {
       id, url: result.url, contentType: result.contentType,
+      ...(typeof result.publicUrl === "string" && result.publicUrl ? { publicUrl: result.publicUrl } : {}),
       width: typeof result.width === "number" ? result.width : null,
       height: typeof result.height === "number" ? result.height : null,
       originalName: typeof result.originalName === "string" ? result.originalName : "",

@@ -7,6 +7,7 @@ interface BatchImage {
   status: "completed" | "failed";
   result?: Record<string, unknown>;
   error?: string;
+  details?: Record<string, unknown>;
 }
 
 interface StoredTask extends AgentImageTask {
@@ -16,14 +17,13 @@ interface StoredTask extends AgentImageTask {
   nextIndex: number;
   images: BatchImage[];
   startedAt: number;
-  expiresAt: number;
 }
 
 const INTERRUPTED = "图片生成任务已中断，请重试。";
-const SINGLE_IMAGE_WATCHDOG_MS = 8 * 60_000;
-const BATCH_IMAGE_WATCHDOG_MS = 35 * 60_000;
+// Wakes the Durable Object only if its isolate was evicted mid-provider request so an orphaned call fails explicitly.
+const CRASH_RECOVERY_ALARM_MS = 10 * 60_000;
 
-/** Durable execution advances one image per alarm so each result survives worker restarts. */
+/** Durable execution advances one image per alarm so each result survives worker restarts without fake timeout completion. */
 export class AgentImageTaskService {
   constructor(
     private readonly storage: AgentImageTaskStorage,
@@ -36,15 +36,11 @@ export class AgentImageTaskService {
     if (existing?.done) return;
     if (!existing) {
       const requestedCount = this.images.batchCount(task.args);
-      const startedAt = Date.now();
-      const watchdog = requestedCount > 1 ? BATCH_IMAGE_WATCHDOG_MS : SINGLE_IMAGE_WATCHDOG_MS;
       await this.storage.put("task", {
         ...task, started: false, done: false, requestedCount, nextIndex: 0, images: [],
-        startedAt, expiresAt: startedAt + watchdog,
+        startedAt: Date.now(),
       } satisfies StoredTask);
     }
-    // The alarm is durable before start is acknowledged to the HTTP caller.
-    // Retrying start must not move a running task's watchdog forward.
     if (!existing?.started) await this.storage.setAlarm(Date.now() + 1);
   }
 
@@ -52,35 +48,44 @@ export class AgentImageTaskService {
     const task = await this.storage.get<StoredTask>("task");
     if (!task || task.done) return;
     const { userId, conversationId, runVersion } = task;
+    const invocationId = task.invocationId || `image-${conversationId}-${runVersion}`;
+    const argumentsJson = JSON.stringify(task.args ?? {});
     const conversation = await this.repository.findOwnedConversation(userId, conversationId);
     if (!conversation || conversation.runVersion !== runVersion || conversation.status !== "running") {
       await this.finish(task);
       return;
     }
+    const append = (type: string, data: unknown) => this.repository.appendEvent(conversationId, runVersion, type, data);
     if (task.started) {
+      await this.settleInvocation({
+        conversationId, runVersion, invocationId, toolName: "image_generate", argumentsJson,
+        status: "FAILED", errorMessage: INTERRUPTED,
+      });
+      if (task.deferTurnCompletion && task.allowRecoverableFailure) {
+        await append("tool_error", { tool: "image_generate", invocationId, error: INTERRUPTED });
+        await append("tool_result", {
+          tool: "image_generate",
+          invocationId,
+          result: { ok: false, recoverable: true, errorCode: "IMAGE_TOOL_ERROR", error: INTERRUPTED },
+        });
+        await this.finish(task);
+        return;
+      }
       await this.repository.failTurn(userId, conversationId, runVersion, INTERRUPTED);
-      await this.finish(task);
-      return;
-    }
-    if (Date.now() >= task.expiresAt) {
-      await this.repository.failTurn(userId, conversationId, runVersion, "图片批量生成超时，请减少数量后重试。");
       await this.finish(task);
       return;
     }
 
     const index = task.nextIndex;
     const requestedCount = task.requestedCount;
-    const invocationId = `image-${conversationId}-${runVersion}`;
     const startedAt = new Date().toISOString();
-    const append = (type: string, data: unknown) => this.repository.appendEvent(conversationId, runVersion, type, data);
     const ensureActive = async () => {
       if (await this.repository.isCancellationRequested(userId, conversationId, runVersion)) {
         throw new DOMException("The operation was aborted", "AbortError");
       }
     };
     await this.storage.put("task", { ...task, started: true });
-    const watchdog = requestedCount > 1 ? BATCH_IMAGE_WATCHDOG_MS : SINGLE_IMAGE_WATCHDOG_MS;
-    await this.storage.setAlarm(Math.min(task.expiresAt, Date.now() + watchdog));
+    await this.storage.setAlarm(Date.now() + CRASH_RECOVERY_ALARM_MS);
 
     let progressQueue = Promise.resolve();
     const progress = (percent: number, stage: string) => {
@@ -94,8 +99,11 @@ export class AgentImageTaskService {
     let timer: ReturnType<typeof setInterval> | undefined;
     try {
       if (conversation.cancelRequested) throw new AgentImageError(409, "图片生成已停止。");
-      if (index === 0) await append("tool_start", { tool: "image_generate", invocationId, phase: "start", startedAt,
-        outputType: "image", requestedCount, request: task.args });
+      if (index === 0) {
+        await this.startInvocation({ conversationId, runVersion, invocationId, argumentsJson, startedAt });
+        await append("tool_start", { tool: "image_generate", invocationId, phase: "start", startedAt,
+          outputType: "image", requestedCount, request: task.args });
+      }
       await progress(Math.floor(index / requestedCount * 100), "generating");
       const imageStarted = Date.now();
       timer = setInterval(() => {
@@ -110,10 +118,19 @@ export class AgentImageTaskService {
         item = { index, status: "completed", result };
       } catch (error) {
         if (await this.repository.isCancellationRequested(userId, conversationId, runVersion)) {
+          await this.settleInvocation({
+            conversationId, runVersion, invocationId, toolName: "image_generate", argumentsJson,
+            status: "CANCELLED", errorMessage: "用户停止了图片生成任务",
+          });
           await this.finish(task);
           return;
         }
-        item = { index, status: "failed", error: error instanceof AgentImageError ? error.message : "图片生成失败" };
+        item = {
+          index,
+          status: "failed",
+          error: error instanceof AgentImageError ? error.message : "图片生成失败",
+          ...(error instanceof AgentImageError && error.details ? { details: error.details } : {}),
+        };
       }
       clearInterval(timer);
       await progressQueue.catch(() => {});
@@ -134,7 +151,44 @@ export class AgentImageTaskService {
         image.status === "completed" && Boolean(image.result));
       if (!successful.length) {
         const message = images.find(image => image.error)?.error || "本批图片均未能生成，请检查模型配置后重试";
-        await append("tool_error", { tool: "image_generate", invocationId, error: message });
+        const failureResult = requestedCount === 1
+          ? images[0]?.details
+          : images.some(image => image.details)
+            ? {
+                images: images.map(image => ({
+                  index: image.index,
+                  status: image.status,
+                  error: image.error || "图片生成失败",
+                  ...(image.details ?? {}),
+                })),
+              }
+            : undefined;
+        await append("tool_error", {
+          tool: "image_generate",
+          invocationId,
+          error: message,
+          ...(failureResult ? { result: failureResult } : {}),
+        });
+        await this.settleInvocation({
+          conversationId, runVersion, invocationId, toolName: "image_generate", argumentsJson,
+          status: "FAILED", errorMessage: message,
+          resultJson: failureResult ? JSON.stringify(failureResult) : null,
+        });
+        if (task.deferTurnCompletion && task.allowRecoverableFailure) {
+          await append("tool_result", {
+            tool: "image_generate",
+            invocationId,
+            result: {
+              ok: false,
+              recoverable: true,
+              errorCode: "IMAGE_TOOL_ERROR",
+              error: message,
+              ...(failureResult ?? {}),
+            },
+          });
+          await this.finish(updated);
+          return;
+        }
         await this.repository.failTurn(userId, conversationId, runVersion, message);
         await this.finish(updated);
         return;
@@ -147,22 +201,86 @@ export class AgentImageTaskService {
             ? { index: image.index, status: image.status, ...image.result }
             : { index: image.index, status: image.status, error: image.error || "图片生成失败" }) };
       await append("tool_result", { tool: "image_generate", invocationId, result });
-      const answer = successful.map(({ result: image }) => `![${String(image.title || "AI 生成图片")}](${String(image.url)})`).join("\n\n");
+      await this.settleInvocation({
+        conversationId, runVersion, invocationId, toolName: "image_generate", argumentsJson,
+        status: "SUCCEEDED", resultJson: JSON.stringify(result),
+      });
+      if (task.deferTurnCompletion) {
+        await this.finish(updated);
+        return;
+      }
+      const answer = successful.map(({ result: image }) =>
+        `![${String(image.title || "AI 生成图片")}](${String(image.url)})`).join("\n\n");
       await this.repository.finishTurn(userId, conversationId, runVersion, answer);
       await this.finish(updated);
     } catch (error) {
       clearInterval(timer);
       await progressQueue.catch(() => {});
       if (await this.repository.isCancellationRequested(userId, conversationId, runVersion)) {
+        await this.settleInvocation({
+          conversationId, runVersion, invocationId, toolName: "image_generate", argumentsJson,
+          status: "CANCELLED", errorMessage: "用户停止了图片生成任务",
+        });
         await this.finish(task);
         return;
       }
       const message = error instanceof AgentImageError ? error.message : "图片生成失败，请重试。";
       await append("tool_error", { tool: "image_generate", invocationId, error: message });
+      await this.settleInvocation({
+        conversationId, runVersion, invocationId, toolName: "image_generate", argumentsJson,
+        status: "FAILED", errorMessage: message,
+      });
+      if (task.deferTurnCompletion && task.allowRecoverableFailure) {
+        await append("tool_result", {
+          tool: "image_generate",
+          invocationId,
+          result: { ok: false, recoverable: true, errorCode: "IMAGE_TOOL_ERROR", error: message },
+        });
+        await this.finish(task);
+        return;
+      }
       await this.repository.failTurn(userId, conversationId, runVersion, message);
       await this.finish(task);
     } finally {
       clearInterval(timer);
+    }
+  }
+
+  private async startInvocation(input: {
+    conversationId: number;
+    runVersion: number;
+    invocationId: string;
+    argumentsJson: string;
+    startedAt: string;
+  }): Promise<void> {
+    try {
+      await this.repository.startToolInvocation?.({
+        conversationId: input.conversationId,
+        runVersion: input.runVersion,
+        invocationId: input.invocationId,
+        toolName: "image_generate",
+        argumentsJson: input.argumentsJson,
+        startedAt: input.startedAt,
+      });
+    } catch {
+      // Journal persistence is best-effort on lightweight test fakes without invocation tables.
+    }
+  }
+
+  private async settleInvocation(input: {
+    conversationId: number;
+    runVersion: number;
+    invocationId: string;
+    toolName: string;
+    argumentsJson: string;
+    status: "SUCCEEDED" | "FAILED" | "CANCELLED";
+    resultJson?: string | null;
+    errorMessage?: string | null;
+  }): Promise<void> {
+    try {
+      await this.repository.finishToolInvocation?.(input);
+    } catch {
+      // Journal persistence is best-effort on lightweight test fakes without invocation tables.
     }
   }
 

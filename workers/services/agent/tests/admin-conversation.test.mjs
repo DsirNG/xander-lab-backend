@@ -58,3 +58,44 @@ test("diagnostic text removes credential-bearing URLs and headers", () => {
   for (const secret of ["abcdef", "=secret", "=hidden", "session=x", "token-value"]) assert.equal(text.includes(secret), false);
   assert.ok(text.includes("name=article"));
 });
+
+test("admin diagnostics surface both persisted tool invocations and legacy event-only tool calls without duplication", async () => {
+  const db = testD1(new URL("../migrations/", import.meta.url));
+  try {
+    db.sqlite.exec(`
+      INSERT INTO agent_conversation(id,user_id,title,status,run_version) VALUES(285,1,'WeChat AI article','ready',12);
+      INSERT INTO agent_event(id,conversation_id,run_version,event_type,created_at,data_content) VALUES
+        (10,285,6,'tool_start','2026-12-07T07:55:04.000Z','{"tool":"image_generate","invocationId":"img-1","startedAt":"2026-12-07T07:55:04.000Z","request":{"title":"封面","prompt":"minimal"}}'),
+        (11,285,6,'tool_result','2026-12-07T07:55:54.000Z','{"tool":"image_generate","invocationId":"img-1","result":{"ok":true,"assetId":229,"url":"https://oss.test/a.png?Signature=SECRET_SIG"}}'),
+        (12,285,9,'tool_start','2026-12-07T08:45:01.000Z','{"tool":"image_generate","invocationId":"img-err","startedAt":"2026-12-07T08:45:01.000Z","request":{"prompt":"svg"}}'),
+        (13,285,9,'tool_error','2026-12-07T08:46:33.000Z','{"tool":"image_generate","invocationId":"img-err","error":"图片生成模型调用失败"}'),
+        (14,285,11,'tool_result','2026-12-07T09:54:22.000Z','{"tool":"create_blog_draft","result":{"ok":true,"draft":{"id":133}}}'),
+        (15,285,12,'tool_start','2026-12-07T09:58:55.000Z','{"tool":"image_generate","invocationId":"journaled-1","request":{"prompt":"cover"}}'),
+        (16,285,12,'tool_result','2026-12-07T09:59:41.000Z','{"tool":"image_generate","invocationId":"journaled-1","result":{"ok":true,"assetId":233}}');
+      INSERT INTO agent_tool_invocation(conversation_id,run_version,invocation_id,tool_name,arguments_json,result_json,status,started_at,completed_at,created_at)
+        VALUES(285,12,'journaled-1','image_generate','{"prompt":"cover"}','{"ok":true,"assetId":233}','SUCCEEDED','2026-12-07T09:58:55.000Z','2026-12-07T09:59:41.000Z','2026-12-07T09:58:55.000Z');
+    `);
+    const service = new AdminConversationService(new D1AdminConversationMapper(db.binding));
+    const page1 = await service.inspect(285, { section: "invocations", afterId: 0, untilId: null, limit: 2 });
+    assert.equal(page1.counts.invocations, 4);
+    assert.equal(page1.upperIds.invocations, 4);
+    assert.equal(page1.records.length, 2);
+    assert.equal(page1.records[0].invocationId, "img-1");
+    assert.equal(page1.records[0].toolName, "image_generate");
+    assert.equal(page1.records[0].status, "SUCCEEDED");
+    assert.equal(JSON.parse(page1.records[0].arguments_json).title, "封面");
+    assert.equal(page1.records[0].result_json.includes("SECRET_SIG"), false);
+    assert.equal(page1.records[1].invocationId, "img-err");
+    assert.equal(page1.records[1].status, "FAILED");
+    assert.equal(page1.records[1].error_message, "图片生成模型调用失败");
+
+    const page2 = await service.inspect(285, { section: "invocations", afterId: page1.nextAfterId, untilId: page1.upperIds.invocations, limit: 10 });
+    assert.equal(page2.records.length, 2);
+    assert.equal(page2.records[0].toolName, "create_blog_draft");
+    assert.equal(page2.records[0].status, "SUCCEEDED");
+    assert.equal(page2.records[1].invocationId, "journaled-1");
+    assert.equal(page2.nextAfterId, null);
+  } finally {
+    db.close();
+  }
+});

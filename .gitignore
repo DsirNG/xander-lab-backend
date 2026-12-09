@@ -52,4 +52,6 @@ workers/services/*/.ppt-*.json
 workers/services/*/.ppt-*.jsonc
 workers/services/*/.release-current-*
 workers/services/*/.wrangler.security.deploy.jsonc
+workers/dinqorai-platform-connector_*.zip
+workers/.deploy.env
 

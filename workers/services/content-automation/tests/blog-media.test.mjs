@@ -4,6 +4,7 @@ import { OssBlogMediaMapper } from "../.test-build/mappers/oss-blog-media-mapper
 afterEach(() => mock.restoreAll());
 import { handleBlogMediaRequest } from "../.test-build/controllers/blog-media-controller.js";
 import { BlogMediaService } from "../.test-build/services/blog-media-service.js";
+import { createPrivateOssMediaSigner } from "../.test-build/services/private-oss-media-signer.js";
 import rawWorker from "../.test-build/index.js";
 import { workerWithAdminSettings } from "../../../scripts/admin-settings-fixture.mjs";
 const worker = workerWithAdminSettings(rawWorker, "content-automation");
@@ -414,4 +415,40 @@ test("media list bounds concurrent signing requests and falls back to proxy URL 
   assert.equal(broken.url, `https://api.dinqor.cn/api/public/blog/media/${brokenKey}`);
   const healthy = records.find((item) => item.storedName !== brokenKey);
   assert.match(healthy.url, /signature=ok$/);
+  assert.equal(healthy.publicUrl, `https://api.dinqor.cn/api/public/blog/media/${healthy.storedName}`);
+});
+
+test("createPrivateOssMediaSigner refreshes both bare and expired-signed private OSS URLs in cover and post content", async () => {
+  const signer = createPrivateOssMediaSigner(
+    {
+      ALIYUN_OSS_ACCESS_KEY_ID: "LTAI5tTestKey",
+      ALIYUN_OSS_ACCESS_KEY_SECRET: "test-oss-secret",
+      ALIYUN_OSS_ENDPOINT: "oss-cn-beijing.aliyuncs.com",
+      ALIYUN_OSS_BUCKET: "dinqor",
+      ALIYUN_OSS_REGION: "cn-beijing",
+    },
+    () => new Date("2026-12-09T02:00:00.000Z"),
+  );
+
+  const expiredSigned =
+    "https://dinqor.oss-cn-beijing.aliyuncs.com/photos/agent/1/2026/12/old.png"
+    + "?x-oss-additional-headers=host&x-oss-credential=LTAI5tOld%2F20261201%2Fcn-beijing%2Foss%2Faliyun_v4_request"
+    + "&x-oss-date=20261201T000000Z&x-oss-expires=86400&x-oss-signature-version=OSS4-HMAC-SHA256&x-oss-signature=expired000";
+  const refreshedCover = await signer.signUrl(expiredSigned);
+  const parsedCover = new URL(refreshedCover);
+  assert.equal(parsedCover.searchParams.get("x-oss-date"), "20261209T020000Z");
+  assert.notEqual(parsedCover.searchParams.get("x-oss-signature"), "expired000");
+
+  const markdown = [
+    "![过期图](" + expiredSigned + ")",
+    "![裸链接](https://dinqor.oss-cn-beijing.aliyuncs.com/photos/agent/1/2026/12/raw.png)",
+    "![永久代理](https://api.dinqor.cn/api/public/blog/media/1/2026/12/proxy.png)",
+    "![外部图](https://cdn.example.com/keep.png)",
+  ].join("\n\n");
+  const refreshedContent = await signer.signContent(markdown);
+  assert.doesNotMatch(refreshedContent, /expired000/);
+  assert.doesNotMatch(refreshedContent, /20261201T000000Z/);
+  assert.match(refreshedContent, /raw\.png\?[^)\s]*x-oss-date=20261209T020000Z/);
+  assert.match(refreshedContent, /https:\/\/api\.dinqor\.cn\/api\/public\/blog\/media\/1\/2026\/12\/proxy\.png/);
+  assert.match(refreshedContent, /https:\/\/cdn\.example\.com\/keep\.png/);
 });

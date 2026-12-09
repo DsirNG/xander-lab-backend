@@ -25,17 +25,30 @@ export class ModelProviderService {
     return this.providers.listProviders();
   }
 
-  async create(input: Omit<ModelProviderInput, "encryptedApiKey"> & { apiKey: string }, encryptionKey?: string)
-    : Promise<ModelProviderMutation> {
+  async create(
+    input: Omit<ModelProviderInput, "encryptedApiKey" | "encryptedBalanceToken"> & {
+      apiKey: string;
+      balanceToken?: string | null;
+    },
+    encryptionKey?: string,
+  ): Promise<ModelProviderMutation> {
     if (await this.providers.hasProviderName(input.name)) return { kind: "duplicate" };
     const encryptedApiKey = await encryptSecret(input.apiKey, encryptionKey);
     if (!encryptedApiKey) return { kind: "encryption_unavailable" };
+    let encryptedBalanceToken: string | null = null;
+    if (input.balanceToken) {
+      encryptedBalanceToken = await encryptSecret(input.balanceToken, encryptionKey);
+      if (!encryptedBalanceToken) return { kind: "encryption_unavailable" };
+    }
     const provider = await this.providers.createProvider({
       name: input.name,
       vendor: input.vendor,
       baseUrl: input.baseUrl,
       encryptedApiKey,
       modelsJson: input.modelsJson,
+      balanceProvider: input.balanceProvider ?? null,
+      encryptedBalanceToken,
+      balanceUserId: input.balanceUserId ?? null,
       description: input.description,
       enabled: input.enabled,
       priority: input.priority,
@@ -60,7 +73,11 @@ export class ModelProviderService {
 
   async update(
     id: number,
-    input: Omit<ModelProviderInput, "encryptedApiKey"> & { apiKey: string },
+    input: Omit<ModelProviderInput, "encryptedApiKey" | "encryptedBalanceToken"> & {
+      apiKey: string;
+      balanceToken?: string | null;
+      clearBalanceToken?: boolean;
+    },
     encryptionKey?: string,
   ): Promise<ModelProviderMutation> {
     const existing = await this.providers.findProvider(id);
@@ -70,12 +87,28 @@ export class ModelProviderService {
       ? await encryptSecret(input.apiKey, encryptionKey)
       : existing.encryptedApiKey;
     if (!encryptedApiKey) return { kind: "encryption_unavailable" };
+    let encryptedBalanceToken: string | null = existing.encryptedBalanceToken ?? null;
+    if (input.clearBalanceToken) {
+      encryptedBalanceToken = null;
+    } else if (input.balanceToken) {
+      encryptedBalanceToken = await encryptSecret(input.balanceToken, encryptionKey);
+      if (!encryptedBalanceToken) return { kind: "encryption_unavailable" };
+    }
+    const balanceProvider = input.balanceProvider === undefined
+      ? (existing.balanceProvider ?? null)
+      : input.balanceProvider;
+    const balanceUserId = input.balanceUserId === undefined
+      ? (existing.balanceUserId ?? null)
+      : input.balanceUserId;
     const provider = await this.providers.updateProvider(id, {
       name: input.name,
       vendor: input.vendor,
       baseUrl: input.baseUrl,
       encryptedApiKey,
       modelsJson: input.modelsJson ?? existing.modelsJson ?? "[]",
+      balanceProvider,
+      encryptedBalanceToken,
+      balanceUserId,
       description: input.description,
       enabled: input.enabled,
       priority: input.priority,

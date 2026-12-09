@@ -78,7 +78,7 @@ export class D1PlatformCredentialMapper implements PlatformCredentialRepository 
     if (!result.success) throw new Error("platform credential expiry update failed");
   }
 
-  async saveAccountProfile(userId: number, platform: "csdn" | "juejin", expectedCredential: string,
+  async saveAccountProfile(userId: number, platform: "csdn" | "juejin" | "wechat_mp", expectedCredential: string,
     profile: PlatformAccountProfile, verifiedAt: string): Promise<boolean> {
     // Fence against disconnect or reauthorization while the provider request was in flight.
     const result = await this.db.prepare(`

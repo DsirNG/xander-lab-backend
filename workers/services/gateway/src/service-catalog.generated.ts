@@ -23,7 +23,7 @@ export const SERVICE_CATALOG =
     "supportsRuntimeSettings": true,
     "configOwner": "gateway",
     "inheritsSharedSettings": false,
-    "publicRouteCount": 336,
+    "publicRouteCount": 365,
     "routePrefixes": [],
     "sampleRoutes": []
   },
@@ -46,7 +46,7 @@ export const SERVICE_CATALOG =
     "supportsRuntimeSettings": true,
     "configOwner": "core",
     "inheritsSharedSettings": true,
-    "publicRouteCount": 95,
+    "publicRouteCount": 105,
     "routePrefixes": [
       "/api/admin/billing",
       "/api/admin/cloud-credentials",
@@ -70,7 +70,27 @@ export const SERVICE_CATALOG =
     "sampleRoutes": [
       {
         "method": "POST",
+        "path": "/api/admin/services/cloudflare-accounts/{id}/sync"
+      },
+      {
+        "method": "POST",
+        "path": "/api/admin/runtime-settings/gateway/reveal"
+      },
+      {
+        "method": "POST",
         "path": "/api/admin/cloud-credentials/import-phone"
+      },
+      {
+        "method": "POST",
+        "path": "/api/admin/runtime-settings/shared/reveal"
+      },
+      {
+        "method": "PUT",
+        "path": "/api/admin/services/cloudflare-accounts/{id}"
+      },
+      {
+        "method": "DELETE",
+        "path": "/api/admin/services/cloudflare-accounts/{id}"
       },
       {
         "method": "PATCH",
@@ -78,43 +98,23 @@ export const SERVICE_CATALOG =
       },
       {
         "method": "POST",
+        "path": "/api/admin/runtime-settings/core/reveal"
+      },
+      {
+        "method": "POST",
         "path": "/api/admin/runtime-settings/shared/sync"
+      },
+      {
+        "method": "GET",
+        "path": "/api/admin/services/cloudflare-accounts"
+      },
+      {
+        "method": "POST",
+        "path": "/api/admin/services/cloudflare-accounts"
       },
       {
         "method": "POST",
         "path": "/api/admin/feature-model-configs/*/test"
-      },
-      {
-        "method": "GET",
-        "path": "/api/admin/services/registry/{id}/history"
-      },
-      {
-        "method": "POST",
-        "path": "/api/admin/services/bootstrap-config"
-      },
-      {
-        "method": "GET",
-        "path": "/api/recitations/materials/{materialId}/attempts"
-      },
-      {
-        "method": "POST",
-        "path": "/api/recitations/materials/{materialId}/attempts"
-      },
-      {
-        "method": "PATCH",
-        "path": "/api/admin/model-providers/{id}/enabled"
-      },
-      {
-        "method": "GET",
-        "path": "/api/admin/runtime-settings/gateway"
-      },
-      {
-        "method": "PUT",
-        "path": "/api/admin/runtime-settings/gateway"
-      },
-      {
-        "method": "POST",
-        "path": "/api/admin/users/*/points-deductions"
       }
     ]
   },
@@ -138,11 +138,12 @@ export const SERVICE_CATALOG =
     "supportsRuntimeSettings": true,
     "configOwner": "agent",
     "inheritsSharedSettings": true,
-    "publicRouteCount": 77,
+    "publicRouteCount": 87,
     "routePrefixes": [
       "/api/admin/agent-conversations",
       "/api/admin/agent-web-search",
       "/api/admin/cloud-credentials",
+      "/api/admin/code-sandbox",
       "/api/admin/document-service",
       "/api/admin/mcp-servers",
       "/api/admin/operations",
@@ -153,6 +154,10 @@ export const SERVICE_CATALOG =
       "/ws"
     ],
     "sampleRoutes": [
+      {
+        "method": "POST",
+        "path": "/api/admin/agent-web-search/keys/{id}/console-session"
+      },
       {
         "method": "POST",
         "path": "/api/agent/conversations/{id}/approvals/{approvalId}/decision"
@@ -174,6 +179,14 @@ export const SERVICE_CATALOG =
         "path": "/api/agent/conversations/{id}/messages/stream"
       },
       {
+        "method": "POST",
+        "path": "/api/admin/runtime-settings/agent/reveal"
+      },
+      {
+        "method": "POST",
+        "path": "/api/admin/agent-web-search/keys/{id}/test"
+      },
+      {
         "method": "PUT",
         "path": "/api/admin/storage/spaces/{id}/directories"
       },
@@ -188,18 +201,6 @@ export const SERVICE_CATALOG =
       {
         "method": "POST",
         "path": "/api/admin/document-service/test-pdf"
-      },
-      {
-        "method": "POST",
-        "path": "/api/agent/conversations/attachments"
-      },
-      {
-        "method": "POST",
-        "path": "/api/admin/storage/files/{id}/reconcile"
-      },
-      {
-        "method": "GET",
-        "path": "/api/agent/conversations/{id}/approvals"
       }
     ]
   },
@@ -221,7 +222,7 @@ export const SERVICE_CATALOG =
     "supportsRuntimeSettings": true,
     "configOwner": "payment",
     "inheritsSharedSettings": false,
-    "publicRouteCount": 25,
+    "publicRouteCount": 26,
     "routePrefixes": [
       "/api/admin/alipay",
       "/api/admin/operations",
@@ -232,6 +233,10 @@ export const SERVICE_CATALOG =
       "/api/virtual-pay"
     ],
     "sampleRoutes": [
+      {
+        "method": "POST",
+        "path": "/api/admin/runtime-settings/payment/reveal"
+      },
       {
         "method": "GET",
         "path": "/api/admin/alipay/orders/*/refund-status"
@@ -275,10 +280,6 @@ export const SERVICE_CATALOG =
       {
         "method": "GET",
         "path": "/api/admin/operations/payment"
-      },
-      {
-        "method": "POST",
-        "path": "/api/alipay/orders/*/reconcile"
       }
     ]
   },
@@ -301,7 +302,7 @@ export const SERVICE_CATALOG =
     "supportsRuntimeSettings": true,
     "configOwner": "platform-integration",
     "inheritsSharedSettings": true,
-    "publicRouteCount": 65,
+    "publicRouteCount": 70,
     "routePrefixes": [
       "/.well-known",
       "/api/admin/mail",
@@ -316,9 +317,14 @@ export const SERVICE_CATALOG =
       "/api/platform-connections",
       "/api/publishing",
       "/api/upload",
+      "/api/wechat-mp",
       "/mcp"
     ],
     "sampleRoutes": [
+      {
+        "method": "POST",
+        "path": "/api/admin/runtime-settings/platform-integration/reveal"
+      },
       {
         "method": "POST",
         "path": "/api/publishing/{platform:csdn|juejin|wechat_mp|weibo|zhihu|baijiahao|cnblogs|douyin|xiaohongshu|toutiao|51cto|jianshu|segmentfault|oschina|bilibili|tencent_dev|aliyun_dev}/authorization/extension/*/complete"
@@ -362,10 +368,6 @@ export const SERVICE_CATALOG =
       {
         "method": "POST",
         "path": "/api/publishing/csdn/authorization/cancel"
-      },
-      {
-        "method": "GET",
-        "path": "/api/publishing/csdn/authorization/status"
       }
     ]
   },
@@ -388,7 +390,7 @@ export const SERVICE_CATALOG =
     "supportsRuntimeSettings": true,
     "configOwner": "content-automation",
     "inheritsSharedSettings": true,
-    "publicRouteCount": 68,
+    "publicRouteCount": 70,
     "routePrefixes": [
       "/api/admin/domain-providers",
       "/api/admin/domains",
@@ -404,6 +406,10 @@ export const SERVICE_CATALOG =
       "/api/public"
     ],
     "sampleRoutes": [
+      {
+        "method": "POST",
+        "path": "/api/admin/runtime-settings/content-automation/reveal"
+      },
       {
         "method": "GET",
         "path": "/api/admin/runtime-settings/content-automation"
@@ -447,10 +453,6 @@ export const SERVICE_CATALOG =
       {
         "method": "GET",
         "path": "/api/blog/posts/publish-rhythm"
-      },
-      {
-        "method": "GET",
-        "path": "/api/blog/posts/publish-status"
       }
     ]
   },
@@ -470,7 +472,7 @@ export const SERVICE_CATALOG =
     "supportsRuntimeSettings": true,
     "configOwner": "bloghtml-preview",
     "inheritsSharedSettings": true,
-    "publicRouteCount": 6,
+    "publicRouteCount": 7,
     "routePrefixes": [
       "/api/admin/runtime-settings",
       "/api/admin/settings",
@@ -478,6 +480,10 @@ export const SERVICE_CATALOG =
       "/blog-html"
     ],
     "sampleRoutes": [
+      {
+        "method": "POST",
+        "path": "/api/admin/runtime-settings/bloghtml-preview/reveal"
+      },
       {
         "method": "GET",
         "path": "/api/admin/runtime-settings/bloghtml-preview"
@@ -566,6 +572,37 @@ export const SERVICE_CATALOG =
       {
         "method": "POST",
         "path": "/v1/generate"
+      }
+    ]
+  },
+  {
+    "name": "code-sandbox",
+    "workerName": "dinqor-code-sandbox",
+    "kind": "external",
+    "port": 8080,
+    "placementRegion": null,
+    "hasDatabase": false,
+    "databaseName": null,
+    "crons": [],
+    "durableObjects": [],
+    "serviceBindings": [],
+    "supportsRuntimeSettings": false,
+    "configOwner": "agent",
+    "inheritsSharedSettings": false,
+    "publicRouteCount": 0,
+    "routePrefixes": [
+      "/health",
+      "/v1/sandbox/info",
+      "/v1/sandbox/execute"
+    ],
+    "sampleRoutes": [
+      {
+        "method": "GET",
+        "path": "/v1/sandbox/info"
+      },
+      {
+        "method": "POST",
+        "path": "/v1/sandbox/execute"
       }
     ]
   },

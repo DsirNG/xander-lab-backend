@@ -31,7 +31,7 @@ function setup() {
       return row.id;
     },
     async openStream(connectionId, ownerId, nowMs) {
-      streams.set(connectionId, { ownerId, leaseUntilMs: nowMs + 45_000 });
+      streams.set(connectionId, { ownerId, leaseUntilMs: nowMs + 30 * 60_000, heartbeats: 0 });
       return {
         lastNotificationId: rows.at(-1)?.id ?? 0,
         lastBroadcastId: broadcasts.at(-1)?.id ?? 0,
@@ -39,7 +39,10 @@ function setup() {
     },
     async heartbeatStream(connectionId, nowMs) {
       const stream = streams.get(connectionId);
-      if (stream) stream.leaseUntilMs = nowMs + 45_000;
+      if (stream) {
+        stream.leaseUntilMs = nowMs + 30 * 60_000;
+        stream.heartbeats += 1;
+      }
     },
     async closeStream(connectionId) { streams.delete(connectionId); },
     async listBroadcastsAfter(afterId, nowMs, limit) {
@@ -166,6 +169,7 @@ test("notification SSE registers active connections and streams a live-only admi
   const reader = response.body.getReader();
   assert.match(new TextDecoder().decode((await reader.read()).value), /event: connected/);
   assert.equal(streams.size, 1);
+  assert.equal([...streams.values()][0].heartbeats, 0, "steady-state initial poll must not write redundant heartbeat updates");
 
   const broadcastResponse = await handleContentNotificationRequest(new Request(
     "https://content/internal/content/notifications/test-broadcast", { method: "POST" },

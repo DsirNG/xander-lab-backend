@@ -17,6 +17,8 @@ export class BlogManagementService {
     private readonly repository: BlogManagementRepository,
     private readonly contentStorage: ArticleContentStorage,
     private readonly now: () => Date = () => new Date(),
+    private readonly signCoverUrl?: (url: string) => Promise<string>,
+    private readonly signContentUrls?: (content: string) => Promise<string>,
   ) {}
 
   async listMine(userId: number, status: number | null, search: string, page: number, size: number) {
@@ -171,9 +173,24 @@ export class BlogManagementService {
   }
 
   private async toResponse(post: ManagedBlogPost) {
-    const content = post.contentInline ?? (post.contentObjectKey
+    let content = post.contentInline ?? (post.contentObjectKey
       ? await this.contentStorage.read(post.contentObjectKey)
       : null);
+    if (content && this.signContentUrls) {
+      try {
+        content = await this.signContentUrls(content);
+      } catch {
+        // Keep stored content if signing is unavailable.
+      }
+    }
+    let coverImage = post.coverImage;
+    if (coverImage && this.signCoverUrl) {
+      try {
+        coverImage = await this.signCoverUrl(coverImage);
+      } catch {
+        // Keep stored URL if signing is unavailable.
+      }
+    }
     return {
       id: post.id,
       title: post.title,
@@ -181,7 +198,7 @@ export class BlogManagementService {
       content,
       category: post.category,
       categoryName: post.categoryName,
-      coverImage: post.coverImage,
+      coverImage,
       tags: post.tags,
       userId: post.userId,
       author: post.author,
@@ -192,6 +209,7 @@ export class BlogManagementService {
       status: post.status,
       csdnSynced: post.csdnSynced,
       juejinSynced: post.juejinSynced,
+      wechatMpSynced: post.wechatMpSynced,
     };
   }
 

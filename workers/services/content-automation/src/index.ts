@@ -1,4 +1,5 @@
 import { handleRuntimeSettings, resolveRuntimeSettings } from "@dinqor/worker-runtime/settings";
+import { createPrivateOssMediaSigner } from "./services/private-oss-media-signer.js";
 import { handleAdminReportRequest } from "./controllers/admin-report-controller.js";
 import { AdminReportService } from "./services/admin-report-service.js";
 import { D1AdminReportMapper } from "./mappers/d1-admin-report-mapper.js";
@@ -80,7 +81,14 @@ const contentService = createBusinessService<ContentEnvironment>("content-automa
   const creationResponse = await handleBlogPostCreationRequest(request, postCreationService);
   if (creationResponse) return creationResponse;
 
-  const blogManagementServiceForMcp = new BlogManagementService(new D1BlogManagementMapper(env.DB), contentReader);
+  const privateOssMediaSigner = createPrivateOssMediaSigner(env);
+  const blogManagementServiceForMcp = new BlogManagementService(
+    new D1BlogManagementMapper(env.DB),
+    contentReader,
+    undefined,
+    privateOssMediaSigner.signUrl,
+    privateOssMediaSigner.signContent,
+  );
   const blogMcpResponse = await handleBlogMcpRequest(
     request, new BlogMcpService(postCreationService, blogManagementServiceForMcp),
   );
@@ -90,6 +98,8 @@ const contentService = createBusinessService<ContentEnvironment>("content-automa
     new D1ContentPublicationMapper(env.DB),
     contentReader,
     new PlatformIntegrationPublicationMapper(env),
+    undefined,
+    privateOssMediaSigner,
   );
   const publicationResponse = await handleExternalPublicationRequest(request, publicationService);
   if (publicationResponse) return publicationResponse;
@@ -122,7 +132,13 @@ const contentService = createBusinessService<ContentEnvironment>("content-automa
   const planResponse = await handleBlogPlanRequest(request, plans, planExecution, context);
   if (planResponse) return planResponse;
 
-  const blogPublicService = new BlogPublicService(new D1BlogPublicMapper(env.DB), contentReader);
+  const blogPublicService = new BlogPublicService(
+    new D1BlogPublicMapper(env.DB),
+    contentReader,
+    undefined,
+    privateOssMediaSigner.signUrl,
+    privateOssMediaSigner.signContent,
+  );
   const blogManagementService = blogManagementServiceForMcp;
   const managementResponse = await handleBlogManagementRequest(request, blogManagementService);
   if (managementResponse) return managementResponse;
@@ -203,12 +219,19 @@ export default {
         displayZone: env.EMAIL_REMINDER_DISPLAY_ZONE || "Asia/Shanghai",
       },
     );
+    const runLowFrequencyCleanup =
+      typeof controller.scheduledTime !== "number" ||
+      Math.floor(controller.scheduledTime / 60_000) % 10 === 0;
     const work = Promise.all([
-      new D1BlogPublicMapper(env.DB).cleanupExpiredViewDedup(new Date(controller.scheduledTime).toISOString()),
+      runLowFrequencyCleanup
+        ? new D1BlogPublicMapper(env.DB).cleanupExpiredViewDedup(new Date(controller.scheduledTime).toISOString())
+        : Promise.resolve(),
       planExecution.processDue(controller.scheduledTime),
       reminders.processDue(new Date(controller.scheduledTime)),
       new DomainService(new D1DomainMapper(env.DB), new PlatformReminderMailMapper(env),new D1DomainProviderMapper(env.DB)).processDue(new Date(controller.scheduledTime)),
-      notifications.cleanupExpiredStreams(controller.scheduledTime),
+      runLowFrequencyCleanup
+        ? notifications.cleanupExpiredStreams(controller.scheduledTime)
+        : Promise.resolve(),
     ]);
     if (context) context.waitUntil(work);
     else await work;

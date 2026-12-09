@@ -8,11 +8,12 @@ const REGISTERED_TOOLS = new Set([
   "query_knowledge", "create_knowledge", "start_knowledge_quiz", "record_knowledge_quiz",
   "emit_quiz", "emit_artifact", "blog_generate", "plan_tasks",
   "image_generate", "image_resend",
-  "query_posts", "query_plans", "query_plan_series", "query_email_reminders", "query_unsynced_posts",
+  "query_posts", "get_blog_post", "query_media_assets", "query_plans", "query_plan_series", "query_email_reminders", "query_unsynced_posts", "query_platform_connections",
   "delegate_subtask",
-  "create_blog_draft", "create_plan_series", "update_plan_series", "activate_plan_series", "retry_plan_series",
+  "create_blog_draft", "update_blog_draft", "create_plan_series", "update_plan_series", "activate_plan_series", "retry_plan_series",
   "schedule_plan", "update_plan", "send_email", "email_reminder", "update_email_reminder",
   "search_web", "read_webpage",
+  "generate_document", "convert_document", "read_audio", "transcribe_music", "run_python",
   "create_presentation", "report_presentation_progress", "get_presentation",
   "revise_presentation_slide", "retry_presentation", "search_presentation_images",
   "import_presentation_image", "prepare_presentation_image",
@@ -40,7 +41,7 @@ export class AgentSkillService {
   listToolOptions(): Array<{ name: string; description: string }> {
     return [{
       name: "publish_post",
-      description: "经用户审批后，将已有文章同步到其 CSDN 或掘金账号。",
+      description: "经用户审批后，将已有文章同步到其 CSDN、掘金账号或微信公众号草稿箱。",
     }];
   }
 

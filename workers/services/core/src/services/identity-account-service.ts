@@ -38,6 +38,15 @@ export class IdentityAccountService {
     await this.accounts.updatePasswordForActiveUser(userId, await hashPassword(newPassword, pepper));
   }
 
+  async verifyActivePassword(
+    userId: number,
+    password: string,
+    pepper: string,
+  ): Promise<boolean> {
+    const encoded = await this.accounts.findActivePassword(userId);
+    return Boolean(encoded && await verifyPassword(password, encoded, pepper));
+  }
+
   async changePassword(
     userId: number,
     currentPassword: string,

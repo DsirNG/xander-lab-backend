@@ -1,11 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { AgentImageTaskService } from '../.test-build/services/agent-image-task-service.js';
+import { DurableAgentImageTaskMapper } from '../.test-build/mappers/durable-agent-image-task-mapper.js';
 
 function fixture(generate) {
   const values = new Map();
   const events = [];
   let status = 'running';
+  let updatedAt = '2026-12-07T08:00:00.000Z';
   const storage = {
     async get(key) { return structuredClone(values.get(key)); },
     async put(key, value) { values.set(key, structuredClone(value)); },
@@ -14,13 +16,18 @@ function fixture(generate) {
   };
   const repository = {
     async isCancellationRequested() { return status !== 'running'; },
-    async findOwnedConversation() { return { status, runVersion: 3 }; },
-    async appendEvent(_id, _version, type, data) { events.push({ type, data }); return events.length; },
-    async finishTurn() { status = 'ready'; events.push({ type: 'complete' }); },
-    async failTurn() { status = 'failed'; events.push({ type: 'error' }); },
+    async findOwnedConversation() { return { status, runVersion: 3, updatedAt }; },
+    async appendEvent(_id, _version, type, data) { events.push({ id: events.length + 1, type, dataContent: JSON.stringify(data), data }); return events.length; },
+    async listEventsAfter(_id, _version, afterId) { return events.filter(e => (e.id ?? 0) > afterId); },
+    async finishTurn(_u, _c, _v, answer) { status = 'ready'; events.push({ id: events.length + 1, type: 'complete', answer }); },
+    async failTurn() { status = 'failed'; events.push({ id: events.length + 1, type: 'error' }); },
   };
-  return { storage, repository, values, events, status: () => status,
-    service: new AgentImageTaskService(storage, repository, { generateOne: generate, batchCount: () => 1 }) };
+  return {
+    storage, repository, values, events,
+    status: () => status,
+    touchLease: (iso) => { updatedAt = iso; },
+    service: new AgentImageTaskService(storage, repository, { generateOne: generate, batchCount: () => 1 }),
+  };
 }
 const task = { userId: 42, conversationId: 234, runVersion: 3, args: { prompt: 'dog' } };
 
@@ -71,4 +78,74 @@ test('provider failure clears the running state and publishes terminal failure',
   assert.equal(f.status(), 'failed');
   assert.deepEqual(f.events.slice(-2).map(e => e.type), ['tool_error', 'error']);
   assert.equal(f.values.has('alarm'), false);
+});
+
+test('deferTurnCompletion records tool_result and clears alarm without scheduling any timeout auto-completion', async () => {
+  const journaled = [];
+  const f = fixture(async () => ({ title: 'cover', url: 'https://example.test/cover.png' }));
+  f.repository.startToolInvocation = async (entry) => { journaled.push({ phase: 'start', ...entry }); };
+  f.repository.finishToolInvocation = async (entry) => { journaled.push({ phase: 'finish', ...entry }); };
+
+  await f.service.start({ ...task, invocationId: 'inv-cover', deferTurnCompletion: true });
+  await f.service.alarm();
+  assert.equal(f.status(), 'running');
+  assert.equal(f.events.find(e => e.type === 'tool_result').data.invocationId, 'inv-cover');
+  assert.equal(f.events.some(e => e.type === 'complete'), false);
+  assert.equal(f.values.get('task').done, true);
+  assert.equal(f.values.has('alarm'), false);
+  assert.equal(journaled.length, 2);
+  assert.equal(journaled[0].phase, 'start');
+  assert.equal(journaled[1].status, 'SUCCEEDED');
+
+  // Re-invoking alarm later must be a no-op and never close the turn as ready on timeout.
+  await f.service.alarm();
+  assert.equal(f.status(), 'running');
+  assert.equal(f.events.some(e => e.type === 'complete'), false);
+});
+
+test('deferTurnCompletion failure explicitly fails the turn and journals FAILED status', async () => {
+  const journaled = [];
+  const f = fixture(async () => { throw new Error('provider error'); });
+  f.repository.finishToolInvocation = async (entry) => { journaled.push(entry); };
+
+  await f.service.start({ ...task, invocationId: 'inv-fail', deferTurnCompletion: true });
+  await f.service.alarm();
+  assert.equal(f.status(), 'failed');
+  assert.equal(f.events.some(e => e.type === 'complete'), false);
+  assert.deepEqual(f.events.slice(-2).map(e => e.type), ['tool_error', 'error']);
+  assert.equal(f.values.has('alarm'), false);
+  assert.equal(journaled.at(-1)?.status, 'FAILED');
+});
+
+test('deferTurnCompletion with allowRecoverableFailure emits recoverable tool_result and keeps sibling turn running', async () => {
+  const journaled = [];
+  const f = fixture(async () => { throw new Error('storage busy'); });
+  f.repository.finishToolInvocation = async (entry) => { journaled.push(entry); };
+
+  await f.service.start({
+    ...task,
+    invocationId: 'inv-recov',
+    deferTurnCompletion: true,
+    allowRecoverableFailure: true,
+  });
+  await f.service.alarm();
+  assert.equal(f.status(), 'running');
+  assert.equal(f.events.some(e => e.type === 'error' || e.type === 'complete'), false);
+  assert.deepEqual(f.events.slice(-2).map(e => e.type), ['tool_error', 'tool_result']);
+  const toolResult = f.events.at(-1).data;
+  assert.equal(toolResult.invocationId, 'inv-recov');
+  assert.equal(toolResult.result.ok, false);
+  assert.equal(toolResult.result.recoverable, true);
+  assert.equal(journaled.at(-1)?.status, 'FAILED');
+});
+
+test('DurableAgentImageTaskMapper isolates multiple image invocations in the same turn', async () => {
+  const ids = [];
+  const mapper = new DurableAgentImageTaskMapper({
+    idFromName(name) { ids.push(name); return name; },
+    get() { return { async fetch() { return new Response(null, { status: 202 }); } }; },
+  });
+  await mapper.start({ ...task, invocationId: 'call-1', deferTurnCompletion: true });
+  await mapper.start({ ...task, invocationId: 'call-2', deferTurnCompletion: true });
+  assert.deepEqual(ids, ['image-234-3-call-1', 'image-234-3-call-2']);
 });

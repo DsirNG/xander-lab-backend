@@ -64,3 +64,24 @@ test('invalid calendar dates, unsafe links and duplicate domains fail',async t=>
   await service.save(undefined,input);
   await assert.rejects(service.save(undefined,input),/域名重复/);
 });
+test('batch save deduplicates, skips existing domains and validates names',async t=>{
+  const {service,mapper}=setup(t);
+  const unauth=await handleDomainRequest(new Request('https://test/api/admin/domains/batch',{method:'POST'}),service);
+  assert.equal(unauth.status,401);
+  await service.save(undefined,input);
+  const headers={'x-user-id':'1','x-user-role':'ADMIN'};
+  const bad=await handleDomainRequest(new Request('https://test/api/admin/domains/batch',{
+    method:'POST',headers,body:JSON.stringify({...input,names:['valid.cc.cd','bad domain']}),
+  }),service);
+  assert.equal(bad.status,400);
+  const res=await handleDomainRequest(new Request('https://test/api/admin/domains/batch',{
+    method:'POST',headers,body:JSON.stringify({...input,names:['DINQOR.QD.JE','inqor.cc.cd','dinqor.cc.cd','inqor.cc.cd']}),
+  }),service);
+  assert.equal(res.status,200);
+  const payload=await res.json();
+  assert.deepEqual(payload.data.created,['inqor.cc.cd','dinqor.cc.cd']);
+  assert.deepEqual(payload.data.skipped,['dinqor.qd.je']);
+  assert.equal(payload.data.createdCount,2);
+  assert.equal(payload.data.skippedCount,1);
+  assert.equal((await mapper.list()).length,3);
+});

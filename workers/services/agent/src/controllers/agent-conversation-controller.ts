@@ -62,7 +62,7 @@ export async function handleAgentConversationRequest(
   }
 
   const collectionRoute = url.pathname === basePath;
-  const itemMatch = url.pathname.match(/^\/api\/agent\/conversations\/(\d+)(?:\/(messages|share|pin|read|fork|title))?$/);
+  const itemMatch = url.pathname.match(/^\/api\/agent\/conversations\/(\d+)(?:\/(messages|share|pin|read|fork|title|rewind))?$/);
   if (!collectionRoute && !(request.method === "POST" && url.pathname === basePath) && !itemMatch) return null;
   const userId = await resolveUser();
   if (userId instanceof Response) return userId;
@@ -102,9 +102,17 @@ export async function handleAgentConversationRequest(
     const conversationId = positiveId(itemMatch[1]);
     if (!conversationId) return apiError(400, "会话 ID 无效");
     const action = itemMatch[2];
-    if (request.method === "POST" && (action === "fork" || action === "title")) {
+    if (request.method === "POST" && (action === "fork" || action === "title" || action === "rewind")) {
       const body = await readJsonBody(request);
       if (body instanceof Response) return body;
+      if (action === "rewind") {
+        if (typeof body.messageId !== "number" || !Number.isSafeInteger(body.messageId) || body.messageId <= 0) {
+          return apiError(400, "消息 ID 无效");
+        }
+        const result = await service.rewind(userId, conversationId, body.messageId);
+        if (result.status === "running") return apiError(409, "对话正在执行中，请先停止后再编辑");
+        return result.detail ? success(result.detail) : apiError(404, "消息不存在");
+      }
       if (action === "title") {
         if (typeof body.title !== "string" || !body.title.trim() || body.title.trim().length > 100) {
           return apiError(400, "会话标题须为 1 至 100 个字符");

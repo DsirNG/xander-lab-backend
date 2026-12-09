@@ -3,6 +3,7 @@ import test from "node:test";
 import { handleAgentApprovalRequest } from "../.test-build/controllers/agent-approval-controller.js";
 import { AgentToolApprovalService } from "../.test-build/services/agent-tool-approval-service.js";
 import { AgentContentToolsError } from "../.test-build/services/agent-content-tools-service.js";
+import { AgentPublicationError } from "../.test-build/mappers/content-agent-publication-mapper.js";
 
 function createHarness({ existing = null, syncResult = null, syncError = null, lookupError = null, mcp = null, contentTools = null } = {}) {
   const state = { pending: null, decision: null, failed: [], completed: [], finished: [], syncs: [] };
@@ -62,7 +63,7 @@ test("publisher approval stores a canonical, owner-bound summary and fingerprint
   assert.match(state.pending.requestFingerprint, /^[a-f0-9]{64}$/);
   assert.deepEqual(requested.approval.summary, {
     tool: "publish_post",
-    reason: "将文章同步到 csdn，可能公开内容并触发平台操作",
+    reason: "将文章 #77同步到 csdn，可能公开内容并触发平台操作",
     args: { postId: 77, platform: "csdn" },
   });
 });
@@ -95,7 +96,7 @@ test("approving an already-succeeded publication reconciles it without a duplica
 
   assert.equal(result.status, "APPROVED");
   assert.equal(state.syncs.length, 0);
-  assert.deepEqual(state.completed[0].at(-1), alreadyPublished);
+  assert.deepEqual(state.completed[0].at(-1), { ...alreadyPublished, postId: 77 });
   assert.match(state.finished[0][3], /https:\/\/csdn\.test\/post/);
 });
 
@@ -107,8 +108,42 @@ test("approving a new publication calls Content once and persists the result", a
 
   assert.deepEqual(state.lookup, [42, 77, "csdn"]);
   assert.deepEqual(state.syncs, [[42, 77, "csdn"]]);
-  assert.deepEqual(state.completed[0].at(-1), published);
+  assert.deepEqual(state.completed[0].at(-1), { ...published, postId: 77 });
   assert.match(state.finished[0][3], /平台文章 ID：post-77/);
+});
+
+test("forced WeChat update skips the already-synced shortcut and asks Content to update the draft in place", async () => {
+  const alreadyPublished = { platform: "wechat_mp", externalId: "old-draft-id", url: "https://mp.weixin.qq.com/" };
+  const { service, state } = createHarness({ existing: alreadyPublished, syncResult: alreadyPublished });
+  const requested = await service.requestPublishPost(42, 7, 3, { postId: 132, platform: "wechat_mp", force: true });
+  assert.equal(state.pending.argumentsJson, '{"force":true,"platform":"wechat_mp","postId":132}');
+  assert.match(requested.approval.summary.reason, /更新已同步到 微信公众号草稿箱的草稿/);
+
+  await service.decide(42, 7, 11, true, null);
+  assert.deepEqual(state.syncs, [[42, 132, "wechat_mp", { force: true }]]);
+  assert.match(state.finished[0][3], /已用站内最新内容和封面更新/);
+});
+
+test("WeChat receipt reports whether the real cover or a placeholder was used", async () => {
+  const fallback = { platform: "wechat_mp", externalId: "draft-x", url: "https://mp.weixin.qq.com/", coverSource: "fallback", draftAction: "created" };
+  const { service, state } = createHarness({ syncResult: fallback });
+  await service.requestPublishPost(42, 7, 3, { postId: 132, platform: "wechat_mp" });
+  await service.decide(42, 7, 11, true, null);
+  assert.match(state.finished[0][3], /纯色占位封面/);
+
+  const real = { ...fallback, coverSource: "post_cover", draftAction: "updated" };
+  const second = createHarness({ existing: real, syncResult: real });
+  await second.service.requestPublishPost(42, 7, 3, { postId: 132, platform: "wechat_mp", force: true });
+  await second.service.decide(42, 7, 11, true, null);
+  assert.match(second.state.finished[0][3], /封面已使用文章配置的封面图/);
+});
+
+test("force is only accepted for WeChat Official Account", async () => {
+  const { service } = createHarness();
+  await assert.rejects(service.requestPublishPost(42, 7, 3, { postId: 77, platform: "csdn", force: true }),
+    (error) => error.status === 400);
+  await assert.rejects(service.requestPublishPost(42, 7, 3, { postId: 77, platform: "wechat_mp", force: "yes" }),
+    (error) => error.status === 400);
 });
 
 test("an unconfirmed remote result is journaled as unknown and never retried", async () => {
@@ -292,4 +327,74 @@ test("transient immediate-mail response retries only the exact approved invocati
   assert.equal(state.completed[0][4].deliveryStatus, "UNKNOWN");
   assert.equal(state.completed[0][5], "UNKNOWN");
   assert.match(state.finished[0][3], /未能确认/);
+});
+
+test("publisher approval supports wechat_mp draft synchronization with readable Chinese summary", async () => {
+  const published = { platform: "wechat_mp", externalId: "draft-media-77", url: "https://mp.weixin.qq.com/" };
+  const { service, state } = createHarness({ syncResult: published });
+  const requested = await service.requestPublishPost(42, 7, 3, { platform: "wechat_mp", postId: 77 });
+  assert.equal(requested.approval.summary.reason, "将文章 #77同步到 微信公众号草稿箱，可能公开内容并触发平台操作");
+  await service.decide(42, 7, 11, true, null);
+  assert.deepEqual(state.syncs, [[42, 77, "wechat_mp"]]);
+  assert.match(state.finished[0][3], /文章已同步到 微信公众号草稿箱/);
+});
+
+test("publisher approval includes resolved article title and postId in summary when contentTools resolves post", async () => {
+  const { service } = createHarness({
+    contentTools: {
+      async getPostSummary(userId, postId) {
+        assert.equal(userId, 42);
+        assert.equal(postId, 135);
+        return { id: 135, title: "你下班了，AI还在上班 | 极简图文净版", status: "draft", hasCover: true };
+      },
+    },
+  });
+  const requested = await service.requestPublishPost(42, 7, 3, { platform: "wechat_mp", postId: 135, force: true });
+  assert.equal(requested.approval.summary.postTitle, "你下班了，AI还在上班 | 极简图文净版");
+  assert.equal(
+    requested.approval.summary.reason,
+    "用《你下班了，AI还在上班 | 极简图文净版》（#135）的最新内容与封面更新已同步到 微信公众号草稿箱的草稿（原地覆盖；旧草稿已删除则新建）",
+  );
+});
+
+test("publisher approval supports local-connector platforms (e.g. douyin) without calling cloud Content sync", async () => {
+  const { service, state } = createHarness();
+  const requested = await service.requestPublishPost(42, 7, 3, { platform: "douyin", postId: 88 });
+  assert.equal(requested.approval.summary.deliveryTrack, "local_connector");
+  assert.match(requested.approval.summary.reason, /抖音草稿箱/);
+
+  await service.decide(42, 7, 11, true, null, null, {
+    ok: true,
+    deliveryMode: "api_draft",
+    url: "https://creator.douyin.com/creator-micro/content/manage",
+  });
+  assert.equal(state.syncs.length, 0);
+  assert.equal(state.completed[0][4].platform, "douyin");
+  assert.equal(state.completed[0][4].deliveryTrack, "local_connector");
+  assert.match(state.finished[0][3], /浏览器扩展投递到 抖音草稿箱/);
+});
+
+test("publisher approval preserves actionable pre-side-effect WeChat errors (outcomeUnknown=false) and runs post-approval continuation", async () => {
+  const whitelistError = new AgentPublicationError(
+    409,
+    "微信 API IP 白名单未放行当前出口 IP 104.21.8.9，请前往公众号后台添加白名单后重试",
+    false,
+  );
+  const { service, state } = createHarness({ syncError: whitelistError });
+  const continuations = [];
+  service.setContinuationRunner(async (input) => {
+    continuations.push(input);
+  });
+
+  await service.requestPublishPost(42, 7, 3, { platform: "wechat_mp", postId: 135 });
+  const decided = await service.decide(42, 7, 11, true, null);
+  assert.equal(decided.status, "APPROVED");
+  assert.equal(state.failed.length, 1);
+  assert.match(state.failed[0][4], /IP 白名单未放行/);
+  assert.doesNotMatch(state.failed[0][4], /暂时无法确认/);
+  assert.equal(continuations.length, 1);
+  assert.equal(continuations[0].toolName, "publish_post");
+  assert.equal(continuations[0].result.ok, false);
+  assert.equal(continuations[0].result.outcomeUnknown, false);
+  assert.match(continuations[0].defaultAnswer, /IP 白名单未放行/);
 });

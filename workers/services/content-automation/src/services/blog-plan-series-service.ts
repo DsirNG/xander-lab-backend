@@ -9,9 +9,8 @@ import { BlogPlanError, BlogPlanService } from "./blog-plan-service.js";
 type Input = Record<string, unknown>;
 const AI_OPTIONS = new Set(["DEEP", "PRACTICAL", "NEWS", "OPINION"]);
 const MODES = new Set<BlogPlanSeriesMode>(["DRAFT", "REVIEW", "AUTO"]);
-const AVAILABLE_PLATFORMS = new Set(["local", "csdn", "juejin"]);
+const AVAILABLE_PLATFORMS = new Set(["local", "csdn", "juejin", "wechat_mp"]);
 const PENDING_PLATFORMS = new Set([
-  "wechat_mp",
   "weibo",
   "zhihu",
   "baijiahao",

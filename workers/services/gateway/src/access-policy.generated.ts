@@ -203,6 +203,17 @@ export const ACCESS_POLICY =
       "note": "GitHub Actions 构建器持同一任务短时 Bearer 令牌回传预览二维码与发布结果，由 Platform Integration Worker 独立校验。"
     },
     {
+      "id": "excluded-wechat-mp-webhook",
+      "match": {
+        "method": "ANY",
+        "path_contains": "/api/wechat-mp/webhook/"
+      },
+      "access": "excluded",
+      "identity_mode": "none",
+      "token_location": "n/a",
+      "note": "微信公众平台服务器推送回调（GET 探活验签与 POST 被动消息），由 Platform Integration 独立做 SHA-1 常量时间签名校验，不使用 DinQor 登录 JWT。"
+    },
+    {
       "id": "excluded-studio-preview",
       "match": {
         "method": "ANY",
@@ -473,8 +484,8 @@ export const ACCESS_POLICY =
       },
       "owner": "agent",
       "access": "public",
-      "identity_mode": "none",
-      "note": "读取后端运行时控制的智能体对话显示开关（Web 与小程序未登录态共用）。"
+      "identity_mode": "optional",
+      "note": "读取智能体对话显示开关；未登录返回默认关闭，已登录结合管理端总开关与用户偏好计算小程序对话开关。"
     },
     {
       "id": "blog-media-public-image",

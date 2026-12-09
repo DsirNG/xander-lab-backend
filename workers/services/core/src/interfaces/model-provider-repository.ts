@@ -5,6 +5,9 @@ export interface ModelProviderRecord {
   baseUrl: string;
   encryptedApiKey: string;
   modelsJson?: string;
+  balanceProvider?: string | null;
+  encryptedBalanceToken?: string | null;
+  balanceUserId?: string | null;
   description: string | null;
   enabled: number;
   priority: number;
@@ -18,6 +21,9 @@ export interface ModelProviderInput {
   baseUrl: string;
   encryptedApiKey: string;
   modelsJson?: string;
+  balanceProvider?: string | null;
+  encryptedBalanceToken?: string | null;
+  balanceUserId?: string | null;
   description: string | null;
   enabled: boolean;
   priority: number;

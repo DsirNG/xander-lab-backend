@@ -108,7 +108,7 @@ test("Agent skills list and tool options are authenticated and owner-scoped", as
   assert.equal(calls[0].values[0], 42);
   assert.deepEqual((await tools.json()).data, [{
     name: "publish_post",
-    description: "经用户审批后，将已有文章同步到其 CSDN 或掘金账号。",
+    description: "经用户审批后，将已有文章同步到其 CSDN、掘金账号或微信公众号草稿箱。",
   }]);
 });
 

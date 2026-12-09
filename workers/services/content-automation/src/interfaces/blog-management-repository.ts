@@ -3,6 +3,7 @@ import type { BlogPostRecord } from "./blog-public.js";
 export interface ManagedBlogPost extends Omit<BlogPostRecord, "csdnSynced" | "juejinSynced"> {
   csdnSynced: boolean;
   juejinSynced: boolean;
+  wechatMpSynced?: boolean;
   contentObjectKey: string | null;
   publishedAt: string | null;
 }

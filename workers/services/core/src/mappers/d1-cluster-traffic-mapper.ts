@@ -9,6 +9,9 @@ import type {
   TrafficTimelinePoint,
 } from "../interfaces/cluster-traffic-repository.js";
 
+const TRAFFIC_RETENTION_PRUNE_INTERVAL_MS = 30 * 60_000;
+let lastTrafficRetentionPruneMs = 0;
+
 export class D1ClusterTrafficMapper implements ClusterTrafficRepository {
   constructor(private readonly db: D1Binding) {}
 
@@ -17,7 +20,8 @@ export class D1ClusterTrafficMapper implements ClusterTrafficRepository {
     errors: TrafficErrorSampleInput[],
     retentionCutoffIso: string,
   ): Promise<void> {
-    const now = new Date().toISOString();
+    const nowMs = Date.now();
+    const now = new Date(nowMs).toISOString();
     const statements = [];
 
     for (const b of buckets) {
@@ -71,19 +75,24 @@ export class D1ClusterTrafficMapper implements ClusterTrafficRepository {
       );
     }
 
-    statements.push(
-      this.db
-        .prepare("DELETE FROM admin_gateway_traffic_buckets WHERE minute_utc < ?")
-        .bind(retentionCutoffIso),
-    );
-    statements.push(
-      this.db.prepare(
-        `DELETE FROM admin_gateway_error_samples
-         WHERE id NOT IN (
-           SELECT id FROM admin_gateway_error_samples ORDER BY id DESC LIMIT 200
-         )`,
-      ),
-    );
+    if (nowMs - lastTrafficRetentionPruneMs >= TRAFFIC_RETENTION_PRUNE_INTERVAL_MS) {
+      lastTrafficRetentionPruneMs = nowMs;
+      statements.push(
+        this.db
+          .prepare("DELETE FROM admin_gateway_traffic_buckets WHERE minute_utc < ?")
+          .bind(retentionCutoffIso),
+      );
+    }
+    if (errors.length > 0) {
+      statements.push(
+        this.db.prepare(
+          `DELETE FROM admin_gateway_error_samples
+           WHERE id NOT IN (
+             SELECT id FROM admin_gateway_error_samples ORDER BY id DESC LIMIT 200
+           )`,
+        ),
+      );
+    }
 
     if (statements.length > 0) {
       await this.db.batch(statements);

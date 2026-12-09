@@ -18,6 +18,8 @@ import { handleAgentOssSmokeTestRequest } from "./controllers/agent-oss-smoke-te
 import { handleAgentAttachmentSmokeTestRequest } from "./controllers/agent-attachment-smoke-test-controller.js";
 import { handleAgentConversationRequest } from "./controllers/agent-conversation-controller.js";
 import { handleAgentConfigRequest } from "./controllers/agent-config-controller.js";
+import { D1AgentUserPreferencesMapper } from "./mappers/d1-agent-user-preferences-mapper.js";
+import { AgentConfigService } from "./services/agent-config-service.js";
 import { handleAgentAttachmentRequest } from "./controllers/agent-attachment-controller.js";
 import { handleAgentApprovalRequest } from "./controllers/agent-approval-controller.js";
 import { handleAgentRunRequest } from "./controllers/agent-run-controller.js";
@@ -55,6 +57,9 @@ import { AgentMemoryService } from "./services/agent-memory-service.js";
 import { AgentAttachmentService } from "./services/agent-attachment-service.js";
 import { HttpDocumentConverterMapper } from "./mappers/http-document-converter-mapper.js";
 import { handleAdminDocumentServiceRequest } from "./controllers/admin-document-service-controller.js";
+import { HttpCodeSandboxMapper } from "./mappers/http-code-sandbox-mapper.js";
+import { handleAdminCodeSandboxRequest } from "./controllers/admin-code-sandbox-controller.js";
+import { AgentCodeSandboxService } from "./services/agent-code-sandbox-service.js";
 import { handleAdminStorageRequest } from "./controllers/admin-storage-controller.js";
 import { HttpManagedStorageMapper } from "./mappers/http-managed-storage-mapper.js";
 import { AgentRecitationService } from "./services/agent-recitation-service.js";
@@ -85,10 +90,11 @@ const agentService = createBusinessService<AgentEnvironment>("agent", async (req
   const diagnostic = await handleAdminConversationRequest(request,
     new AdminConversationService(new D1AdminConversationMapper(env.DB)));
   if (diagnostic) return diagnostic;
-  const agentConfigResponse = handleAgentConfigRequest(request, env);
-  if (agentConfigResponse) return agentConfigResponse;
   const auth = new AgentAuthService(env.JWT_SECRET, new CoreAuthMapper(env));
   const resolveUser = () => auth.currentUserId(request);
+  const agentConfigService = new AgentConfigService(env, new D1AgentUserPreferencesMapper(env.DB));
+  const agentConfigResponse = await handleAgentConfigRequest(request, agentConfigService, resolveUser);
+  if (agentConfigResponse) return agentConfigResponse;
   const presentations = env.PRESENTATION_TASKS && env.PPT_RENDERER_URL && env.PPT_RENDERER_TOKEN
     ? new DurableAgentPresentationMapper(env.PRESENTATION_TASKS) : undefined;
   const presentationResponse = await handleAgentPresentationRequest(request, presentations, resolveUser);
@@ -101,6 +107,9 @@ const agentService = createBusinessService<AgentEnvironment>("agent", async (req
   const documentConverter = new HttpDocumentConverterMapper(env.DOCUMENT_CONVERTER_URL, env.DOCUMENT_CONVERTER_TOKEN);
   const documentAdminResponse = await handleAdminDocumentServiceRequest(request, documentConverter, auth);
   if (documentAdminResponse) return documentAdminResponse;
+  const codeSandboxMapper = new HttpCodeSandboxMapper(env.CODE_SANDBOX_URL, env.CODE_SANDBOX_TOKEN);
+  const codeSandboxAdminResponse = await handleAdminCodeSandboxRequest(request, codeSandboxMapper, auth);
+  if (codeSandboxAdminResponse) return codeSandboxAdminResponse;
   const storageAdminResponse = await handleAdminStorageRequest(request, env, auth);
   if (storageAdminResponse) return storageAdminResponse;
   const attachmentService = new AgentAttachmentService(
@@ -131,6 +140,7 @@ const agentService = createBusinessService<AgentEnvironment>("agent", async (req
     new OpenAiAgentAudioMapper(),
     env.DOCUMENT_CONVERTER_URL && env.DOCUMENT_CONVERTER_TOKEN ? documentConverter : undefined,
   );
+  const codeSandboxService = new AgentCodeSandboxService(attachmentService, codeSandboxMapper);
   const runService = new AgentRunService(
     turnRepository,
     modelGateway,
@@ -147,14 +157,12 @@ const agentService = createBusinessService<AgentEnvironment>("agent", async (req
     contentTools,
     env.IMAGE_TASKS ? new DurableAgentImageTaskMapper(env.IMAGE_TASKS) : undefined,
     new DocumentArtifactService(attachmentService, undefined, documentConverter),
-    new AgentWebResearchService(undefined, async () => {
-      const settings = await webSettings.runtime();
-      return { provider: settings.apiKey ? new TavilyWebResearchMapper(settings.apiKey) : undefined, allowNativeSearch: settings.allowNativeSearch };
-    }),
+    new AgentWebResearchService(undefined, async () => webSettings.runtimeProvider()),
     presentations,
     env.PPT_RENDERER_URL && env.PPT_RENDERER_TOKEN ? new PresentationMaterialService(new HttpPresentationMaterialMapper(env.PPT_RENDERER_URL, env.PPT_RENDERER_TOKEN), contentMedia) : undefined,
     selfLearning,
     audioService,
+    codeSandboxService,
   );
   approvalService.setContinuationRunner((input) => runService.continueAfterApproval(input));
   const approvalResponse = await handleAgentApprovalRequest(request, approvalService, resolveUser);
@@ -181,15 +189,15 @@ export default {
   ...agentService,
   async fetch(request: Request, env: AgentEnvironment, context: WorkerExecutionContextLike): Promise<Response> {
     const pathname = new URL(request.url).pathname;
-    if (request.method === "GET" && (pathname === "/internal/admin/external-diagnostics" || /^\/internal\/admin\/external-diagnostics\/(storage|ppt-renderer|document-converter)$/.test(pathname))) {
+    if (request.method === "GET" && (pathname === "/internal/admin/external-diagnostics" || /^\/internal\/admin\/external-diagnostics\/(storage|ppt-renderer|document-converter|code-sandbox)$/.test(pathname))) {
       if (!await verifyServiceRequestToken(request.headers.get("x-dinqor-service-token"), "agent", env)) {
         return apiError(401, "Service authentication required");
       }
       try {
         const resolved = await resolveRuntimeSettings(env, "agent");
-        const singleMatch = pathname.match(/^\/internal\/admin\/external-diagnostics\/(storage|ppt-renderer|document-converter)$/);
+        const singleMatch = pathname.match(/^\/internal\/admin\/external-diagnostics\/(storage|ppt-renderer|document-converter|code-sandbox)$/);
         if (singleMatch) {
-          const target = singleMatch[1] as "storage" | "ppt-renderer" | "document-converter";
+          const target = singleMatch[1] as "storage" | "ppt-renderer" | "document-converter" | "code-sandbox";
           const services = await probeExternalServices(resolved, undefined, target);
           const result = services[target];
           return Response.json(

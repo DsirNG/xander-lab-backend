@@ -24,7 +24,7 @@ const parseArray = <T extends string>(value: string): T[] => {
 const map = (row: SeriesRow): BlogPlanSeries => ({
   ...row,
   topics: parseArray<string>(row.topicsJson),
-  platforms: parseArray<"local" | "csdn" | "juejin">(row.platformsJson),
+  platforms: parseArray<"local" | "csdn" | "juejin" | "wechat_mp">(row.platformsJson),
 });
 
 export class D1BlogPlanSeriesMapper implements BlogPlanSeriesRepository {
@@ -153,6 +153,7 @@ export class D1BlogPlanSeriesMapper implements BlogPlanSeriesRepository {
       knowledge_material_id AS knowledgeMaterialId, auto_publish AS autoPublish, timezone,
       trigger_time AS triggerTime, trigger_times_json AS triggerTimesJson, topics_json AS topicsJson,
       next_topic_index AS nextTopicIndex, sync_csdn AS syncCsdn, sync_juejin AS syncJuejin,
+      sync_wechat_mp AS syncWechatMp,
       run_once AS runOnce, next_run_at AS nextRunAt, last_run_at AS lastRunAt,
       processing_token AS processingToken, claimed_at AS claimedAt, status,
       error_message AS errorMessage, deleted_at AS deletedAt, created_at AS createdAt,
@@ -168,6 +169,7 @@ export class D1BlogPlanSeriesMapper implements BlogPlanSeriesRepository {
       autoPublish: row.autoPublish !== 0,
       syncCsdn: row.syncCsdn !== 0,
       syncJuejin: row.syncJuejin !== 0,
+      syncWechatMp: Boolean(row.syncWechatMp),
       runOnce: row.runOnce !== 0,
     })) as unknown as BlogPlan[];
   }
@@ -210,9 +212,9 @@ export class D1BlogPlanSeriesMapper implements BlogPlanSeriesRepository {
           `INSERT INTO blog_content_plan
       (user_id, client_request_id, topic, audience, tone, schedule_type, scheduled_date, ai_option,
        knowledge_material_id, auto_publish, timezone, trigger_time, trigger_times_json, topics_json,
-       next_topic_index, sync_csdn, sync_juejin, run_once, next_run_at, last_run_at, status,
+       next_topic_index, sync_csdn, sync_juejin, sync_wechat_mp, run_once, next_run_at, last_run_at, status,
        error_message, plan_series_id, series_day)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
         )
         .bind(
           plan.userId,
@@ -232,6 +234,7 @@ export class D1BlogPlanSeriesMapper implements BlogPlanSeriesRepository {
           plan.nextTopicIndex,
           Number(plan.syncCsdn),
           Number(plan.syncJuejin),
+          Number(Boolean(plan.syncWechatMp)),
           Number(plan.runOnce),
           plan.nextRunAt,
           plan.lastRunAt,

@@ -2,7 +2,12 @@ export interface AgentImageTask {
   userId: number;
   conversationId: number;
   runVersion: number;
+  /** Stable per-tool-call identifier so multiple image_generate calls in one turn get independent DO storage. */
+  invocationId?: string;
   args: unknown;
+  deferTurnCompletion?: boolean;
+  /** When true, a failed generation records a recoverable tool_result instead of failing the entire turn. */
+  allowRecoverableFailure?: boolean;
 }
 
 export interface AgentImageTaskPort {

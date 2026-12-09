@@ -2,6 +2,7 @@ import type { ConnectablePlatform } from "./platform-connection.js";
 import type { PlatformAccountProfile } from "./platform-account-port.js";
 
 export type PublishingPlatform = "csdn" | "juejin";
+export type VerifiedCredentialPlatform = "csdn" | "juejin" | "wechat_mp";
 
 export interface PlatformCredentialRecord {
   userId: number;
@@ -26,7 +27,7 @@ export interface PlatformCredentialRepository {
   }): Promise<void>;
   delete(userId: number, platform: ConnectablePlatform): Promise<void>;
   markExpired(userId: number, platform: ConnectablePlatform): Promise<void>;
-  saveAccountProfile(userId: number, platform: PublishingPlatform, expectedCredential: string,
+  saveAccountProfile(userId: number, platform: VerifiedCredentialPlatform, expectedCredential: string,
     profile: PlatformAccountProfile, verifiedAt: string): Promise<boolean>;
   saveWechatAccountProfile(userId: number, profile: PlatformAccountProfile, verifiedAt: string): Promise<boolean>;
 }

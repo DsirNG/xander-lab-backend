@@ -3,10 +3,11 @@ import type {
   BlogManagementPage, BlogManagementRepository, BlogManagementStats, BlogPublishRhythm, ManagedBlogPost,
 } from "../interfaces/blog-management-repository.js";
 
-type ManagedRow = Omit<ManagedBlogPost, "csdnSynced" | "juejinSynced"> & {
+type ManagedRow = Omit<ManagedBlogPost, "csdnSynced" | "juejinSynced" | "wechatMpSynced"> & {
   tagsRaw: string | null;
   csdnSynced: number;
   juejinSynced: number;
+  wechatMpSynced: number;
 };
 
 const SELECT = `SELECT p.id, p.title, p.summary, p.content_inline AS contentInline,
@@ -17,6 +18,8 @@ const SELECT = `SELECT p.id, p.title, p.summary, p.content_inline AS contentInli
     AND r.platform = 'csdn' AND r.status = 'SUCCEEDED') AS csdnSynced,
   EXISTS(SELECT 1 FROM blog_publish_record r WHERE r.task_id = -p.id
     AND r.platform = 'juejin' AND r.status = 'SUCCEEDED') AS juejinSynced,
+  EXISTS(SELECT 1 FROM blog_publish_record r WHERE r.task_id = -p.id
+    AND r.platform = 'wechat_mp' AND r.status = 'SUCCEEDED') AS wechatMpSynced,
   (SELECT GROUP_CONCAT(t.name, ',') FROM blog_post_tag pt JOIN blog_tag t ON t.id = pt.tag_id
     WHERE pt.post_id = p.id) AS tagsRaw
   FROM blog_post p LEFT JOIN blog_category c ON c.id = p.category_id`;
@@ -24,7 +27,7 @@ const SELECT = `SELECT p.id, p.title, p.summary, p.content_inline AS contentInli
 function map(row: ManagedRow): ManagedBlogPost {
   const { tagsRaw, ...post } = row;
   return { ...post, tags: tagsRaw ? tagsRaw.split(",") : [],
-    csdnSynced: row.csdnSynced !== 0, juejinSynced: row.juejinSynced !== 0 };
+    csdnSynced: row.csdnSynced !== 0, juejinSynced: row.juejinSynced !== 0, wechatMpSynced: row.wechatMpSynced !== 0 };
 }
 
 export class D1BlogManagementMapper implements BlogManagementRepository {
@@ -52,8 +55,9 @@ export class D1BlogManagementMapper implements BlogManagementRepository {
     if (status === null) predicates.push("p.status IN (0, 1)");
     else { predicates.push("p.status = ?"); bindings.push(status); }
     if (search.trim()) {
-      predicates.push("(p.title LIKE '%' || ? || '%' OR p.summary LIKE '%' || ? || '%')");
-      bindings.push(search.trim(), search.trim());
+      const needle = search.trim().slice(0, 200);
+      predicates.push("(INSTR(LOWER(COALESCE(p.title, '')), LOWER(?)) > 0 OR INSTR(LOWER(COALESCE(p.summary, '')), LOWER(?)) > 0)");
+      bindings.push(needle, needle);
     }
     const where = predicates.join(" AND ");
     const [count, rows] = await Promise.all([

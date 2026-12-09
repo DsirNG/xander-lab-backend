@@ -21,8 +21,8 @@ function optionalStringArray(value: unknown): boolean {
 
 function mapError(error: unknown): Response {
   return error instanceof PlatformCredentialError
-    ? apiError(error.status, error.message)
-    : apiError(503, "掘金发布服务暂不可用");
+    ? apiError(error.status, error.message, { outcomeUnknown: error.outcomeUnknown })
+    : apiError(503, "掘金发布服务暂不可用", { outcomeUnknown: true });
 }
 
 export async function handleJuejinPublicationRequest(

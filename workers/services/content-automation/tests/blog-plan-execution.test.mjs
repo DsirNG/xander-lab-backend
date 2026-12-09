@@ -125,3 +125,48 @@ test("scheduled one-shot run claims a due plan and settles it as finished on suc
   assert.equal(settled.status, "FINISHED");
   assert.equal(settled.nextRunAt, null);
 });
+
+test("plan execution syncs WeChat Official Account drafts when syncWechatMp is enabled", async () => {
+  const state = fixture();
+  state.plan.syncCsdn = false;
+  state.plan.syncWechatMp = true;
+  const syncedPlatforms = [];
+  const service = new BlogPlanExecutionService(
+    {
+      async findById() { return state.plan; },
+      async findRun() { return state.run; },
+      async createManualRun() { return state.run.id; },
+      async claimDue() { return []; },
+      async createScheduledRun() { return state.run.id; },
+      async consumeNextTopic() { return null; },
+      async updateRun(_planId, _runId, patch) { Object.assign(state.run, patch); return true; },
+      async finishScheduledPlan() { return true; },
+    },
+    {
+      async ensureAvailable() {},
+      async runStage(stage) {
+        const payload = stage === "analyze" ? { angle: "WeChat MP" }
+          : stage === "research" ? { findings: [] }
+          : stage === "article" ? articlePayload
+          : stage === "review" ? { content: articlePayload.content }
+          : { pass: true, reasons: [] };
+        return { payloadJson: JSON.stringify(payload), inputTokens: 2, cachedTokens: 0, outputTokens: 2, model: "plan-model" };
+      },
+      async chargeTokens() {},
+    },
+    { async create() { return { id: 123 }; } },
+    {
+      async sync(userId, postId, platform) {
+        syncedPlatforms.push([userId, postId, platform]);
+        return { platform, externalId: "wechat-draft-1", url: "https://mp.weixin.qq.com/" };
+      },
+    },
+    { async create() {} },
+    undefined,
+    () => Date.parse("2026-10-11T02:00:00.000Z"),
+  );
+  await service.executeManual(42, 9, 77);
+  assert.deepEqual(syncedPlatforms, [[42, 123, "wechat_mp"]]);
+  assert.equal(state.run.wechatMpStatus, "SUCCEEDED");
+  assert.equal(state.run.wechatMpExternalId, "wechat-draft-1");
+});

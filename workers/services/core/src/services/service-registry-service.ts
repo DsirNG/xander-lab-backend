@@ -47,22 +47,52 @@ export class ServiceRegistryService {
   }
   async autoRegister(entries: Array<Record<string, unknown>>, actor: number) {
     const existing = await this.repository.list();
-    const seen = new Set(existing.map(item => `${item.environment.toLowerCase()}|${item.name.toLowerCase()}`));
+    const existingByKey = new Map<string, Omit<RegisteredService, "leaseToken">>(
+      existing.map(item => [`${item.environment.toLowerCase()}|${item.name.toLowerCase()}`, item]),
+    );
     const registered: string[] = [];
     const skipped: string[] = [];
+    let needsProbe = false;
     for (const raw of entries) {
       const name = typeof raw.name === "string" ? raw.name.trim() : "";
       const environment = typeof raw.environment === "string" ? raw.environment.trim() : "production";
       if (!name) continue;
       const key = `${environment.toLowerCase()}|${name.toLowerCase()}`;
-      if (seen.has(key)) {
+      const targetInterval =
+        typeof raw.intervalSeconds === "number" && Number.isInteger(raw.intervalSeconds)
+          ? raw.intervalSeconds
+          : 1800;
+      const current = existingByKey.get(key);
+      if (current) {
+        if (
+          current.owner === "dinqor-cluster" &&
+          current.intervalSeconds === 60 &&
+          targetInterval > 60
+        ) {
+          const upgraded = await this.save({
+            name: current.name,
+            environment: current.environment,
+            owner: current.owner,
+            description: typeof raw.description === "string" ? raw.description : current.description,
+            healthUrl: typeof raw.healthUrl === "string" ? raw.healthUrl : current.healthUrl,
+            intervalSeconds: targetInterval,
+            failureThreshold:
+              typeof raw.failureThreshold === "number" ? raw.failureThreshold : current.failureThreshold,
+            lifecycle: current.lifecycle,
+            revision: current.revision,
+          }, actor, current.id);
+          if (typeof upgraded === "object") {
+            existingByKey.set(key, upgraded);
+            needsProbe = true;
+          }
+        }
         skipped.push(name);
         continue;
       }
       const saved = await this.save({
         owner: "dinqor-cluster",
         description: "",
-        intervalSeconds: 60,
+        intervalSeconds: targetInterval,
         failureThreshold: 3,
         lifecycle: "active",
         ...raw,
@@ -70,13 +100,14 @@ export class ServiceRegistryService {
         environment,
       }, actor);
       if (typeof saved === "object") {
-        seen.add(key);
+        existingByKey.set(key, saved);
         registered.push(name);
+        needsProbe = true;
       } else {
         skipped.push(name);
       }
     }
-    if (registered.length > 0) {
+    if (needsProbe) {
       await this.run();
     }
     return { registered, skipped };

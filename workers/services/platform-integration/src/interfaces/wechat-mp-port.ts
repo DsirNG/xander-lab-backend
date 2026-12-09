@@ -1,0 +1,84 @@
+export type WechatMpAccountType = "personal" | "verified";
+export type WechatMpIntegrationMode = "publish_only" | "publish_and_reply";
+export type WechatMpPublishAction = "draft" | "freepublish";
+
+export interface WechatMpDeveloperCredential {
+  authMode: "developer_api";
+  appId: string;
+  appSecret: string;
+  accountNickname?: string;
+  accountType: WechatMpAccountType;
+  integrationMode: WechatMpIntegrationMode;
+  publishAction: WechatMpPublishAction;
+  callbackToken?: string;
+  encodingAesKey?: string;
+  autoReplyText?: string;
+  aiReplyEnabled?: "true" | "false";
+  aiReplyPrompt?: string;
+}
+
+export interface WechatMpArticleInput {
+  userId: number;
+  postId: number;
+  title: string;
+  summary: string;
+  content: string;
+  category: string | null;
+  coverImage: string | null;
+  tags: string[];
+  /** Draft media_id from an earlier successful sync; when present the draft is updated in place. */
+  existingDraftMediaId?: string | null;
+}
+
+export interface WechatMpPublicationResult {
+  platform: "wechat_mp";
+  externalId: string;
+  url: string | null;
+  /** Which image became the WeChat cover; "fallback" means a generated placeholder was used. */
+  coverSource?: "post_cover" | "inline_image" | "fallback";
+  /** Whether an existing draft was overwritten or a new one created. */
+  draftAction?: "updated" | "created";
+}
+
+export class WechatMpProviderError extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+    readonly sessionExpired = false,
+    readonly outcomeUnknown = false,
+  ) {
+    super(message);
+    this.name = "WechatMpProviderError";
+  }
+}
+
+export interface WechatMpPort {
+  verifyAccessToken(appId: string, appSecret: string): Promise<void>;
+  publishArticle(credential: WechatMpDeveloperCredential, input: WechatMpArticleInput): Promise<WechatMpPublicationResult>;
+}
+
+export interface WechatMpWebhookBinding {
+  appId: string;
+  userId: number;
+  integrationMode: WechatMpIntegrationMode;
+}
+
+export interface WechatMpWebhookBindingRepository {
+  findByAppId(appId: string): Promise<WechatMpWebhookBinding | null>;
+  save(binding: WechatMpWebhookBinding): Promise<void>;
+  deleteByUser(userId: number): Promise<void>;
+}
+
+export interface WechatMpAiReplyInput {
+  userId: number;
+  appId: string;
+  accountNickname: string;
+  msgId: string;
+  fromOpenId: string;
+  userMessage: string;
+  systemPrompt?: string;
+}
+
+export interface WechatMpAiReplyPort {
+  generateReply(input: WechatMpAiReplyInput): Promise<string | null>;
+}

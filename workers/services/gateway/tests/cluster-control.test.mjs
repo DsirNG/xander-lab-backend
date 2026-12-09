@@ -98,6 +98,9 @@ test("Gateway orchestrates shared config fan-out, live service topology, traffic
       },
     });
 
+    const adminToken = signJwt({ sub: 1, role: "ADMIN" });
+    const userToken = signJwt({ sub: 2, role: "USER" });
+
     const coreBinding = {
       async fetch(req) {
         const received = req.headers.get("x-dinqor-service-token");
@@ -107,7 +110,7 @@ test("Gateway orchestrates shared config fan-out, live service topology, traffic
         const url = new URL(req.url);
         if (url.pathname === "/internal/agent/auth/resolve") {
           const { accessToken } = await req.json();
-          const role = accessToken.includes(Buffer.from('"ADMIN"').toString("base64url").slice(0, 4)) || accessToken === signJwt({ sub: 1, role: "ADMIN" })
+          const role = accessToken.includes(Buffer.from('"ADMIN"').toString("base64url").slice(0, 4)) || accessToken === adminToken
             ? 1
             : 2;
           return Response.json({ userId: role });
@@ -134,7 +137,7 @@ test("Gateway orchestrates shared config fan-out, live service topology, traffic
         }
         const authorizeCoreAdmin = async () => {
           const authHeader = req.headers.get("authorization") ?? "";
-          if (authHeader === `Bearer ${signJwt({ sub: 1, role: "ADMIN" })}`) return 1;
+          if (authHeader === `Bearer ${adminToken}`) return 1;
           return Response.json({ code: 403, message: "无权访问", data: null }, { status: 403 });
         };
         const rt = await handleRuntimeSettings(req, coreEnv, "core", authorizeCoreAdmin);
@@ -158,8 +161,8 @@ test("Gateway orchestrates shared config fan-out, live service topology, traffic
       CONTENT_AUTOMATION_SERVICE: makeStubWorker("content-automation"),
     };
 
-    const adminAuth = { authorization: `Bearer ${signJwt({ sub: 1, role: "ADMIN" })}` };
-    const userAuth = { authorization: `Bearer ${signJwt({ sub: 2, role: "USER" })}` };
+    const adminAuth = { authorization: `Bearer ${adminToken}` };
+    const userAuth = { authorization: `Bearer ${userToken}` };
 
     const saveSharedRes = await gatewayWorker.fetch(
       new Request("https://gateway.example/api/admin/settings/shared/storage", {
@@ -242,11 +245,12 @@ test("Gateway orchestrates shared config fan-out, live service topology, traffic
     );
     assert.equal(topologyRes.status, 200);
     const topology = (await topologyRes.json()).data;
-    assert.equal(topology.services.length, 10);
+    assert.equal(topology.services.length, 11);
     const storage = topology.services.find((s) => s.name === "storage");
     assert.equal(storage?.kind, "external");
     assert.equal(storage?.health.status, "unknown");
     assert.ok(topology.services.some((s) => s.name === "document-converter" && s.kind === "external"));
+    assert.ok(topology.services.some((s) => s.name === "code-sandbox" && s.kind === "external"));
     assert.equal(topology.summary.maintenanceServices, 1);
     const contentEntry = topology.services.find((s) => s.name === "content-automation");
     assert.equal(contentEntry.health.status, "maintenance");

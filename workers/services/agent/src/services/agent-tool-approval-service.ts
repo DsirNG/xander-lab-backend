@@ -9,6 +9,10 @@ import type { AgentMcpToolDefinition, AgentMcpToolPort } from "../interfaces/age
 import { AgentContentToolsError, AgentContentToolsService } from "./agent-content-tools-service.js";
 import { AgentToolExecutionPipeline, type AgentTool } from "./agent-tool-runtime.js";
 import { AgentWeatherError, AgentWeatherService } from "./agent-weather-service.js";
+import {
+  ALL_PUBLISH_PLATFORMS,
+  LOCAL_PUBLISH_PLATFORMS,
+} from "./agent-tool-definitions.js";
 
 export class AgentApprovalError extends Error {
   constructor(readonly status: number, message: string) {
@@ -17,9 +21,47 @@ export class AgentApprovalError extends Error {
   }
 }
 
+export type PublishPostPlatform = (typeof ALL_PUBLISH_PLATFORMS)[number];
+type LocalPublishPlatform = (typeof LOCAL_PUBLISH_PLATFORMS)[number];
+const ALL_PLATFORM_SET = new Set<string>(ALL_PUBLISH_PLATFORMS);
+const LOCAL_PLATFORM_SET = new Set<string>(LOCAL_PUBLISH_PLATFORMS);
+
+const PLATFORM_DISPLAY_LABELS: Record<PublishPostPlatform, string> = {
+  csdn: "csdn",
+  juejin: "juejin",
+  wechat_mp: "微信公众号草稿箱",
+  zhihu: "知乎",
+  xiaohongshu: "小红书",
+  douyin: "抖音",
+  toutiao: "今日头条",
+  baijiahao: "百家号",
+  weibo: "微博",
+  bilibili: "哔哩哔哩",
+  cnblogs: "博客园",
+  "51cto": "51CTO",
+  jianshu: "简书",
+  segmentfault: "SegmentFault",
+  oschina: "开源中国",
+  tencent_dev: "腾讯云开发者社区",
+  aliyun_dev: "阿里云开发者社区",
+};
+
+function isLocalPublishPlatform(platform: PublishPostPlatform): platform is LocalPublishPlatform {
+  return LOCAL_PLATFORM_SET.has(platform);
+}
+
 export interface PublishPostArguments {
   postId: number;
-  platform: "csdn" | "juejin";
+  platform: PublishPostPlatform;
+  /** WeChat only: update the previously synced draft in place. */
+  force?: true;
+}
+
+export interface LocalPublishClientResult {
+  ok: boolean;
+  deliveryMode?: string | null;
+  url?: string | null;
+  errorMessage?: string | null;
 }
 
 function parseSummary(value: string): unknown {
@@ -104,9 +146,20 @@ export class AgentToolApprovalService {
     const argumentsJson = canonicalJson(args);
     const invocationId = crypto.randomUUID();
     const requestFingerprint = await fingerprint("publish_post", argumentsJson);
+    const platformLabel = PLATFORM_DISPLAY_LABELS[args.platform];
+    const isLocal = isLocalPublishPlatform(args.platform);
+    const postSummary = await this.contentTools?.getPostSummary?.(userId, args.postId).catch(() => null) ?? null;
+    const postTitle = postSummary?.title?.trim() || "";
+    const targetLabel = postTitle ? `《${postTitle}》（#${args.postId}）` : `文章 #${args.postId}`;
     const summaryJson = JSON.stringify({
       tool: "publish_post",
-      reason: `将文章同步到 ${args.platform}，可能公开内容并触发平台操作`,
+      ...(isLocal ? { deliveryTrack: "local_connector" } : {}),
+      ...(postTitle ? { postTitle } : {}),
+      reason: isLocal
+        ? `通过当前浏览器扩展将${targetLabel}本地直发到 ${platformLabel}草稿箱（登录态仅保留在本地浏览器）`
+        : args.force
+          ? `用${targetLabel}的最新内容与封面更新已同步到 ${platformLabel}的草稿（原地覆盖；旧草稿已删除则新建）`
+          : `将${targetLabel}同步到 ${platformLabel}，可能公开内容并触发平台操作`,
       args,
     });
     const created = await this.repository.createPendingApproval({
@@ -282,6 +335,7 @@ export class AgentToolApprovalService {
     approved: boolean,
     reason: string | null,
     location?: { latitude: number; longitude: number } | null,
+    localPublishResult?: LocalPublishClientResult | null,
   ): Promise<ReturnType<typeof publicApproval>> {
     const decision = await this.repository.decideApproval(
       userId, conversationId, approvalId, approved, reason?.trim().slice(0, 500) || null,
@@ -305,6 +359,11 @@ export class AgentToolApprovalService {
         decision.approval, decision.argumentsJson, location);
     }
     const args = this.validatePublishPost(JSON.parse(decision.argumentsJson) as unknown);
+    const savedSummary = parseSummary(decision.approval.summaryJson);
+    const savedPostTitle = savedSummary && typeof savedSummary === "object" && !Array.isArray(savedSummary)
+      && typeof (savedSummary as { postTitle?: unknown }).postTitle === "string"
+      ? (savedSummary as { postTitle: string }).postTitle.trim()
+      : "";
     if (!approved) {
       await this.repository.failInvocation(
         userId, conversationId, runVersion, decision.approval.invocationId,
@@ -314,20 +373,65 @@ export class AgentToolApprovalService {
       return this.latestApproval(userId, conversationId, approvalId, decision.approval);
     }
 
+    if (isLocalPublishPlatform(args.platform)) {
+      const platformLabel = PLATFORM_DISPLAY_LABELS[args.platform];
+      if (localPublishResult?.ok) {
+        const result = {
+          postId: args.postId,
+          ...(savedPostTitle ? { title: savedPostTitle } : {}),
+          platform: args.platform,
+          externalId: localPublishResult.deliveryMode?.trim() || "local_draft",
+          url: localPublishResult.url ?? null,
+          deliveryTrack: "local_connector",
+        };
+        await this.repository.completeInvocation(
+          userId, conversationId, runVersion, decision.approval.invocationId, result,
+        );
+        const answer = result.url
+          ? `文章已通过浏览器扩展投递到 ${platformLabel}草稿箱。${result.url}`
+          : `文章已通过浏览器扩展投递到 ${platformLabel}草稿箱，请在对应创作后台检查并确认发表。`;
+        await this.finishOrContinueApprovedTurn({
+          userId, conversationId, runVersion, toolName: "publish_post",
+          invocationId: decision.approval.invocationId, result, defaultAnswer: answer,
+        });
+      } else {
+        const failure = localPublishResult?.errorMessage?.trim()
+          || `浏览器扩展未能完成向 ${platformLabel} 的本地直发，请确认已安装扩展并登录目标平台后重试。`;
+        await this.repository.failInvocation(
+          userId, conversationId, runVersion, decision.approval.invocationId,
+          failure, false,
+        );
+        await this.turns.finishTurn(userId, conversationId, runVersion, failure);
+      }
+      return this.latestApproval(userId, conversationId, approvalId, decision.approval);
+    }
+
     let publicationResult: unknown;
+    let reusedExisting = false;
     let outcomeUnknown = false;
     let failureMessage = "文章同步失败，请稍后查看平台状态";
     try {
-      publicationResult = await this.publication.findSucceeded(userId, args.postId, args.platform);
-      if (!publicationResult) publicationResult = await this.publication.sync(userId, args.postId, args.platform);
+      publicationResult = args.force ? null : await this.publication.findSucceeded(userId, args.postId, args.platform);
+      if (publicationResult) {
+        reusedExisting = true;
+      } else {
+        publicationResult = args.force
+          ? await this.publication.sync(userId, args.postId, args.platform, { force: true })
+          : await this.publication.sync(userId, args.postId, args.platform);
+      }
     } catch (error) {
       failureMessage = error instanceof Error ? error.message : failureMessage;
       outcomeUnknown = !(error instanceof AgentPublicationError)
-        || error.status >= 500 || error.status === 409;
-      if (outcomeUnknown) {
+        || (error.outcomeUnknown !== undefined
+          ? error.outcomeUnknown
+          : (error.status >= 500 || error.status === 409));
+      if (outcomeUnknown && !args.force) {
         try {
           publicationResult = await this.publication.findSucceeded(userId, args.postId, args.platform);
-          if (publicationResult) outcomeUnknown = false;
+          if (publicationResult) {
+            reusedExisting = true;
+            outcomeUnknown = false;
+          }
         } catch {
           // Preserve UNKNOWN when the owning service cannot confirm a remote side effect.
         }
@@ -335,16 +439,40 @@ export class AgentToolApprovalService {
     }
 
     if (publicationResult) {
+      const result = publicationResult as {
+        platform: string; externalId: string; url: string | null;
+        coverSource?: "post_cover" | "inline_image" | "fallback"; draftAction?: "updated" | "created";
+      };
+      const completedResult = {
+        ...result,
+        postId: args.postId,
+        ...(savedPostTitle ? { title: savedPostTitle } : {}),
+      };
       await this.repository.completeInvocation(
-        userId, conversationId, runVersion, decision.approval.invocationId, publicationResult,
+        userId, conversationId, runVersion, decision.approval.invocationId, completedResult,
       );
-      const result = publicationResult as { platform: string; externalId: string; url: string | null };
-      const answer = result.url
-        ? `文章已同步到 ${result.platform}。${result.url}`
-        : `文章已同步到 ${result.platform}，平台文章 ID：${result.externalId}。`;
+      const platformLabel = PLATFORM_DISPLAY_LABELS[result.platform as PublishPostPlatform] ?? result.platform;
+      const receiptNote = reusedExisting || result.platform !== "wechat_mp" ? "" : [
+        result.draftAction === "created" && args.force ? "原草稿已不存在（可能已被删除或发表），已新建一篇草稿。" : "",
+        result.coverSource === "post_cover" ? "封面已使用文章配置的封面图。"
+          : result.coverSource === "inline_image" ? "文章未配置可用封面，已使用正文第一张图片作为封面。"
+            : result.coverSource === "fallback" ? "注意：封面图未能下载，本次使用了系统生成的纯色占位封面，请检查封面图地址或重新配置后再更新。"
+              : "",
+      ].join("");
+      const baseAnswer = args.force
+        ? `已用站内最新内容和封面更新 ${platformLabel}的草稿，请到公众号后台草稿箱查看效果。${result.url ?? ""}`.trim()
+        : reusedExisting
+        ? `该文章此前已同步到 ${platformLabel}，本次未重复推送${result.url ? `（${result.url}）` : `，平台文章 ID：${result.externalId}`}。`
+          + (result.platform === "wechat_mp" ? "如需用最新内容或封面覆盖公众号草稿，直接让我“更新公众号草稿”即可。" : "")
+        : result.url
+          ? `文章已同步到 ${platformLabel}。${result.url}`
+          : `文章已同步到 ${platformLabel}，平台文章 ID：${result.externalId}。`;
+      const answer = receiptNote ? `${baseAnswer}\n\n${receiptNote}` : baseAnswer;
       await this.finishOrContinueApprovedTurn({
         userId, conversationId, runVersion, toolName: "publish_post",
-        invocationId: decision.approval.invocationId, result: publicationResult, defaultAnswer: answer,
+        invocationId: decision.approval.invocationId,
+        result: receiptNote ? { ...result, receiptNote } : publicationResult,
+        defaultAnswer: answer,
       });
     } else {
       const finalMessage = outcomeUnknown
@@ -354,7 +482,22 @@ export class AgentToolApprovalService {
         userId, conversationId, runVersion, decision.approval.invocationId,
         finalMessage, outcomeUnknown,
       );
-      await this.turns.finishTurn(userId, conversationId, runVersion, finalMessage);
+      await this.finishOrContinueApprovedTurn({
+        userId,
+        conversationId,
+        runVersion,
+        toolName: "publish_post",
+        invocationId: decision.approval.invocationId,
+        result: {
+          ok: false,
+          postId: args.postId,
+          ...(savedPostTitle ? { title: savedPostTitle } : {}),
+          platform: args.platform,
+          outcomeUnknown,
+          error: finalMessage,
+        },
+        defaultAnswer: finalMessage,
+      });
     }
     return this.latestApproval(userId, conversationId, approvalId, decision.approval);
   }
@@ -567,11 +710,19 @@ export class AgentToolApprovalService {
     }
     const row = value as Record<string, unknown>;
     if (!Number.isSafeInteger(row.postId) || typeof row.postId !== "number" || row.postId < 1
-      || (row.platform !== "csdn" && row.platform !== "juejin")
-      || Object.keys(row).some((key) => !["postId", "platform"].includes(key))) {
-      throw new AgentApprovalError(400, "文章同步仅支持有效文章 ID 和 CSDN/掘金平台");
+      || typeof row.platform !== "string" || !ALL_PLATFORM_SET.has(row.platform)
+      || (row.force !== undefined && typeof row.force !== "boolean")
+      || Object.keys(row).some((key) => !["postId", "platform", "force"].includes(key))) {
+      throw new AgentApprovalError(400, "文章同步仅支持有效文章 ID 和受支持的发布平台");
     }
-    return { postId: row.postId, platform: row.platform };
+    if (row.force === true && row.platform !== "wechat_mp") {
+      throw new AgentApprovalError(400, "目前仅微信公众号支持更新已同步的草稿；CSDN 与掘金重复同步会产生重复文章");
+    }
+    return {
+      postId: row.postId,
+      platform: row.platform as PublishPostPlatform,
+      ...(row.force === true ? { force: true as const } : {}),
+    };
   }
 }
 

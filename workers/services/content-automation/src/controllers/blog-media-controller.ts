@@ -83,10 +83,14 @@ async function publicMediaAsset<T extends { url: string; storedName: string | nu
   asset: T,
   publicMediaBaseUrl?: string,
   service?: BlogMediaService,
-): Promise<T> {
-  return asset.storedName && isPublicBlogImageObjectKey(asset.storedName)
-    ? { ...asset, url: await resolvePresentationUrl(request, asset.storedName, publicMediaBaseUrl, service) }
-    : asset;
+): Promise<T & { publicUrl?: string }> {
+  if (!asset.storedName || !isPublicBlogImageObjectKey(asset.storedName)) return asset;
+  const publicUrl = publicImageUrl(request, asset.storedName, publicMediaBaseUrl);
+  return {
+    ...asset,
+    url: await resolvePresentationUrl(request, asset.storedName, publicMediaBaseUrl, service),
+    publicUrl,
+  };
 }
 
 async function publicAgentImage<T extends { url: string; storedName: string | null }>(
@@ -96,9 +100,13 @@ async function publicAgentImage<T extends { url: string; storedName: string | nu
   service?: BlogMediaService,
 ) {
   const { storedName, ...asset } = image;
-  return storedName && isPublicBlogImageObjectKey(storedName)
-    ? { ...asset, url: await resolvePresentationUrl(request, storedName, publicMediaBaseUrl, service) }
-    : asset;
+  if (!storedName || !isPublicBlogImageObjectKey(storedName)) return asset;
+  const publicUrl = publicImageUrl(request, storedName, publicMediaBaseUrl);
+  return {
+    ...asset,
+    url: await resolvePresentationUrl(request, storedName, publicMediaBaseUrl, service),
+    publicUrl,
+  };
 }
 
 function parsePositive(value: unknown): number | null {

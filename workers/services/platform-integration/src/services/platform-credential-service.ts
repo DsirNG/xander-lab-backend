@@ -2,6 +2,7 @@ import type {
   PlatformCredentialRecord,
   PlatformCredentialRepository,
   PublishingPlatform,
+  VerifiedCredentialPlatform,
 } from "../interfaces/platform-credential-repository.js";
 import {
   CONNECTABLE_PLATFORMS,
@@ -17,6 +18,11 @@ const JUEJIN_FIELDS = new Set([
   "cookie", "csrfToken", "aid", "uuid", "juejinUserId", "secUserId", "username",
   "avatarUrl", "mobile", "sessionKey",
 ]);
+const WECHAT_MP_API_FIELDS = new Set([
+  "authMode", "appId", "appSecret", "accountNickname", "accountType",
+  "integrationMode", "publishAction", "callbackToken", "encodingAesKey", "autoReplyText",
+  "aiReplyEnabled", "aiReplyPrompt",
+]);
 const CONNECT_ONLY_FIELDS = new Set(["cookie"]);
 
 function toArrayBuffer(value: Uint8Array): ArrayBuffer {
@@ -26,7 +32,11 @@ function toArrayBuffer(value: Uint8Array): ArrayBuffer {
 }
 
 export class PlatformCredentialError extends Error {
-  constructor(readonly status: number, message: string) {
+  constructor(
+    readonly status: number,
+    message: string,
+    readonly outcomeUnknown: boolean = status >= 500,
+  ) {
     super(message);
     this.name = "PlatformCredentialError";
   }
@@ -76,11 +86,11 @@ export class PlatformCredentialService {
     await this.credentials.save({ userId, platform, encryptedCredential, accountName, accountProfile: profile });
   }
 
-  async require(userId: number, platform: PublishingPlatform): Promise<Record<string, string>> {
+  async require(userId: number, platform: VerifiedCredentialPlatform): Promise<Record<string, string>> {
     return (await this.requireForVerification(userId, platform)).credential;
   }
 
-  async requireForVerification(userId: number, platform: PublishingPlatform) {
+  async requireForVerification(userId: number, platform: VerifiedCredentialPlatform) {
     const record = await this.credentials.find(userId, platform);
     if (!record || this.statusFor(record) !== "AUTHORIZED") {
       throw new PlatformCredentialError(409, "平台授权已失效，请重新授权");
@@ -96,7 +106,7 @@ export class PlatformCredentialService {
     }
   }
 
-  async saveAccountProfile(userId: number, platform: PublishingPlatform, reference: string,
+  async saveAccountProfile(userId: number, platform: VerifiedCredentialPlatform, reference: string,
     profile: PlatformAccountProfile, verifiedAt: string): Promise<void> {
     if (!await this.credentials.saveAccountProfile(userId, platform, reference, profile, verifiedAt)) {
       throw new PlatformCredentialError(409, "授权已更改，请重新验证账号");
@@ -146,9 +156,26 @@ export class PlatformCredentialService {
     if (!value || typeof value !== "object" || Array.isArray(value)) {
       throw new PlatformCredentialError(400, "平台凭证格式不正确");
     }
+    const raw = value as Record<string, unknown>;
+    if (platform === "wechat_mp" && raw.authMode === "developer_api") {
+      const entries = Object.entries(raw).filter(([, item]) => item !== undefined && item !== null && item !== "");
+      if (entries.length === 0 || entries.length > WECHAT_MP_API_FIELDS.size
+        || entries.some(([key, item]) => !WECHAT_MP_API_FIELDS.has(key) || typeof item !== "string" || item.length > 4_096)) {
+        throw new PlatformCredentialError(400, "平台凭证格式不正确");
+      }
+      const credential = Object.fromEntries(entries.map(([key, item]) => [key, (item as string).trim()]));
+      if (!/^wx[0-9a-fA-F]{16}$/.test(credential.appId ?? "")
+        || !/^[A-Za-z0-9]{16,64}$/.test(credential.appSecret ?? "")) {
+        throw new PlatformCredentialError(400, "平台凭证信息不完整");
+      }
+      if (accountName !== null && (typeof accountName !== "string" || accountName.trim().length > 200)) {
+        throw new PlatformCredentialError(400, "平台账号名称格式不正确");
+      }
+      return credential;
+    }
     const fields = platform === "csdn" ? CSDN_FIELDS
       : platform === "juejin" ? JUEJIN_FIELDS : CONNECT_ONLY_FIELDS;
-    const entries = Object.entries(value as Record<string, unknown>);
+    const entries = Object.entries(raw);
     if (entries.length === 0 || entries.length > fields.size
       || entries.some(([key, item]) => !fields.has(key) || typeof item !== "string" || item.length > 16_384)) {
       throw new PlatformCredentialError(400, "平台凭证格式不正确");
@@ -176,6 +203,9 @@ export class PlatformCredentialService {
       throw new PlatformCredentialError(400, "平台账号资料格式不正确");
     }
     const nickname = typeof value.nickname === "string" ? value.nickname.trim().slice(0, 200) : "";
+    const username = typeof value.username === "string" && value.username.trim()
+      ? value.username.trim().slice(0, 100)
+      : null;
     let avatarUrl: string | null = null;
     if (typeof value.avatarUrl === "string") {
       try {
@@ -184,7 +214,7 @@ export class PlatformCredentialService {
           && ["wx.qlogo.cn", "thirdwx.qlogo.cn", "mmbiz.qpic.cn"].includes(url.hostname)) avatarUrl = url.href;
       } catch { /* Ignore malformed optional avatar URLs. */ }
     }
-    return nickname ? { username: null, nickname, avatarUrl } : null;
+    return nickname ? { username, nickname, avatarUrl } : null;
   }
 
   private async encrypt(userId: number, platform: ConnectablePlatform, value: Record<string, string>): Promise<string> {
@@ -201,7 +231,7 @@ export class PlatformCredentialService {
     return `v1.${this.toBase64Url(iv)}.${this.toBase64Url(new Uint8Array(ciphertext))}`;
   }
 
-  private async decrypt(userId: number, platform: PublishingPlatform, value: string): Promise<Uint8Array> {
+  private async decrypt(userId: number, platform: VerifiedCredentialPlatform, value: string): Promise<Uint8Array> {
     return this.decryptOpaque(userId, platform, value, `platform-credential:v1:${platform}:${userId}`);
   }
 

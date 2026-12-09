@@ -11,6 +11,7 @@ import { apiError, createBusinessService } from "@dinqor/worker-runtime";
 import { handlePlatformConnectionRequest } from "./controllers/platform-connection-controller.js";
 import { PlatformConnectionService } from "./services/platform-connection-service.js";
 import { handleCsdnPublicationRequest } from "./controllers/csdn-publication-controller.js";
+import { handleWechatMpRequest } from "./controllers/wechat-mp-controller.js";
 import { handlePlatformBlogSyncRequest } from "./controllers/platform-blog-sync-controller.js";
 import { handlePlatformCredentialRequest } from "./controllers/platform-credential-controller.js";
 import { handleMcpOAuthRequest } from "./controllers/mcp-oauth-controller.js";
@@ -45,6 +46,10 @@ import { PlatformFileService } from "./services/platform-file-service.js";
 import { JuejinCatalogService } from "./services/juejin-catalog-service.js";
 import { JuejinPublicationService } from "./services/juejin-publication-service.js";
 import { CsdnPublicationService } from "./services/csdn-publication-service.js";
+import { WechatMpService } from "./services/wechat-mp-service.js";
+import { WechatMpPublicationMapper } from "./mappers/wechat-mp-publication-mapper.js";
+import { D1WechatMpWebhookMapper } from "./mappers/d1-wechat-mp-webhook-mapper.js";
+import { CoreWechatAiReplyMapper } from "./mappers/core-wechat-ai-reply-mapper.js";
 import { VerificationMailService } from "./services/verification-mail-service.js";
 import { TransactionalMailService } from "./services/transactional-mail-service.js";
 
@@ -105,13 +110,27 @@ const platformWorker = createBusinessService<PlatformEnvironment>("platform-inte
   if (mcpTransport) return mcpTransport;
   const oauth = await handleMcpOAuthRequest(request, env, mcpOAuthService);
   if (oauth) return oauth;
+  const wechatWebhooks = new D1WechatMpWebhookMapper(env.DB);
+  const wechatMpService = new WechatMpService(
+    credentialService,
+    new WechatMpPublicationMapper(env),
+    wechatWebhooks,
+    env,
+    new CoreWechatAiReplyMapper(env),
+  );
+  const wechatMpResponse = await handleWechatMpRequest(request, wechatMpService);
+  if (wechatMpResponse) return wechatMpResponse;
+
   const credentials = await handlePlatformCredentialRequest(
-    request, env, credentialService, authorizationService, extensionAuthorizationService,
+    request, env, credentialService, authorizationService, extensionAuthorizationService, wechatWebhooks,
   );
   if (credentials) return credentials;
   const connection = await handlePlatformConnectionRequest(request,
-    new PlatformConnectionService(credentialService, new URL(request.url).pathname.includes("/juejin/")
-      ? new JuejinCatalogMapper(env) : new CsdnPublicationMapper(env)));
+    new PlatformConnectionService(
+      credentialService,
+      new URL(request.url).pathname.includes("/juejin/") ? new JuejinCatalogMapper(env) : new CsdnPublicationMapper(env),
+      wechatMpService,
+    ));
   if (connection) return connection;
 
   const fileService = new PlatformFileService(

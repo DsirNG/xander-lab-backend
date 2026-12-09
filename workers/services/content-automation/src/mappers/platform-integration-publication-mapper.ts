@@ -1,4 +1,8 @@
-import type { PlatformPublicationPort, BlogSyncResult } from "../interfaces/external-publication.js";
+import type {
+  PlatformConnectionsSnapshot,
+  PlatformPublicationPort,
+  BlogSyncResult,
+} from "../interfaces/external-publication.js";
 import { fetchWithServiceBinding, type WorkerServiceBinding } from "@dinqor/worker-runtime";
 
 export interface PlatformPublicationEnvironment {
@@ -8,7 +12,11 @@ export interface PlatformPublicationEnvironment {
 }
 
 export class PlatformPublicationError extends Error {
-  constructor(readonly status: number, message: string) {
+  constructor(
+    readonly status: number,
+    message: string,
+    readonly outcomeUnknown: boolean = status >= 500 || status === 409,
+  ) {
     super(message);
     this.name = "PlatformPublicationError";
   }
@@ -54,9 +62,10 @@ export class PlatformIntegrationPublicationMapper implements PlatformPublication
   async publish(input: {
     userId: number;
     postId: number;
-    platform: "csdn" | "juejin";
+    platform: "csdn" | "juejin" | "wechat_mp";
     juejinCategoryId?: string | null;
     juejinTagIds?: string[] | null;
+    existingExternalId?: string | null;
     post: {
       id: number;
       title: string;
@@ -100,25 +109,37 @@ export class PlatformIntegrationPublicationMapper implements PlatformPublication
             juejinCategoryId: input.juejinCategoryId,
             juejinTagIds: input.juejinTagIds,
           } : {}),
+          ...(input.existingExternalId ? { existingExternalId: input.existingExternalId } : {}),
         }),
         redirect: "manual",
-        signal: AbortSignal.timeout(30_000),
+        signal: AbortSignal.timeout(90_000),
       });
     } catch {
       throw new PlatformPublicationError(503, "站外同步服务暂时无法连接");
     }
     if (!response.ok) {
       let message = "站外同步服务暂时不可用";
+      let explicitOutcomeUnknown: boolean | undefined;
       try {
         const payload = await readJsonWithinLimit(response);
         if (payload && typeof payload === "object" && !Array.isArray(payload)) {
-          const candidate = (payload as Record<string, unknown>).message;
+          const record = payload as Record<string, unknown>;
+          const candidate = record.message;
           if (typeof candidate === "string" && candidate.length <= 200) message = candidate;
+          if (record.data && typeof record.data === "object" && !Array.isArray(record.data)) {
+            const rawUnknown = (record.data as Record<string, unknown>).outcomeUnknown;
+            if (typeof rawUnknown === "boolean") explicitOutcomeUnknown = rawUnknown;
+          }
         }
       } catch {
         // Keep the external service response generic when it is not a valid JSON error.
       }
-      throw new PlatformPublicationError(response.status >= 400 && response.status <= 599 ? response.status : 502, message);
+      const status = response.status >= 400 && response.status <= 599 ? response.status : 502;
+      throw new PlatformPublicationError(
+        status,
+        message,
+        explicitOutcomeUnknown ?? (status >= 500 || status === 409),
+      );
     }
 
     try {
@@ -133,9 +154,95 @@ export class PlatformIntegrationPublicationMapper implements PlatformPublication
         platform: input.platform,
         externalId: data.externalId,
         url: typeof data.url === "string" ? data.url : null,
+        ...(data.coverSource === "post_cover" || data.coverSource === "inline_image" || data.coverSource === "fallback"
+          ? { coverSource: data.coverSource } : {}),
+        ...(data.draftAction === "updated" || data.draftAction === "created" ? { draftAction: data.draftAction } : {}),
       };
     } catch {
       throw new PlatformPublicationError(502, "站外同步服务返回了无效结果");
     }
+  }
+
+  async getPlatformConnections(userId: number): Promise<PlatformConnectionsSnapshot> {
+    const baseUrl = this.env.PLATFORM_INTEGRATION_SERVICE_URL?.trim();
+    const token = this.env.PLATFORM_INTEGRATION_SERVICE_TOKEN;
+    if (!baseUrl || !token) throw new PlatformPublicationError(503, "发布平台状态服务尚未配置");
+
+    const fetchJson = async (path: string): Promise<Record<string, unknown> | null> => {
+      let endpoint: URL;
+      try {
+        endpoint = new URL(path, baseUrl);
+      } catch {
+        throw new PlatformPublicationError(503, "站外同步服务地址配置无效");
+      }
+      if (endpoint.username || endpoint.password || endpoint.search || endpoint.hash
+        || (endpoint.protocol !== "https:"
+          && !(endpoint.protocol === "http:" && ["127.0.0.1", "localhost"].includes(endpoint.hostname)))) {
+        throw new PlatformPublicationError(503, "站外同步服务地址必须使用 HTTPS");
+      }
+      let response: Response;
+      try {
+        response = await fetchWithServiceBinding(this.env.PLATFORM_INTEGRATION_SERVICE, endpoint, {
+          method: "GET",
+          headers: {
+            "x-dinqor-service-token": token,
+            "x-user-id": String(userId),
+          },
+          redirect: "manual",
+          signal: AbortSignal.timeout(8_000),
+        });
+      } catch {
+        throw new PlatformPublicationError(503, "发布平台状态服务暂时无法连接");
+      }
+      if (!response.ok) return null;
+      const value = await readJsonWithinLimit(response);
+      if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+      const root = value as Record<string, unknown>;
+      const data = root.data;
+      return data && typeof data === "object" && !Array.isArray(data)
+        ? data as Record<string, unknown>
+        : null;
+    };
+
+    const [connectionsData, wechatConfig] = await Promise.all([
+      fetchJson("/api/platform-connections"),
+      fetchJson("/api/publishing/wechat_mp/config").catch(() => null),
+    ]);
+    const connections = connectionsData?.connections && typeof connectionsData.connections === "object"
+      ? connectionsData.connections as Record<string, unknown>
+      : {};
+    const profiles = connectionsData?.profiles && typeof connectionsData.profiles === "object"
+      ? connectionsData.profiles as Record<string, unknown>
+      : {};
+    const profileNickname = (key: string): string | null => {
+      const profile = profiles[key];
+      if (!profile || typeof profile !== "object" || Array.isArray(profile)) return null;
+      const nickname = (profile as Record<string, unknown>).nickname;
+      return typeof nickname === "string" && nickname.trim() ? nickname.trim() : null;
+    };
+    const statusOf = (key: string): string =>
+      typeof connections[key] === "string" ? String(connections[key]) : "NOT_AUTHORIZED";
+
+    return {
+      csdn: {
+        status: statusOf("csdn"),
+        nickname: profileNickname("csdn"),
+      },
+      juejin: {
+        status: statusOf("juejin"),
+        nickname: profileNickname("juejin"),
+      },
+      wechat_mp: {
+        status: typeof wechatConfig?.status === "string" ? wechatConfig.status : statusOf("wechat_mp"),
+        configured: wechatConfig?.configured === true,
+        accountNickname: typeof wechatConfig?.accountNickname === "string" && wechatConfig.accountNickname.trim()
+          ? wechatConfig.accountNickname.trim()
+          : profileNickname("wechat_mp"),
+        accountType: wechatConfig?.accountType === "verified" ? "verified" : "personal",
+        publishAction: wechatConfig?.publishAction === "freepublish" ? "freepublish" : "draft",
+        integrationMode: wechatConfig?.integrationMode === "publish_and_reply" ? "publish_and_reply" : "publish_only",
+        aiReplyEnabled: wechatConfig?.aiReplyEnabled === true,
+      },
+    };
   }
 }

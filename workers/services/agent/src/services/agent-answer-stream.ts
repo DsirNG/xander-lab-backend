@@ -10,6 +10,7 @@ export class AgentAnswerStream {
     private readonly preview: (offset: number, text: string) => void,
     private readonly checkpoint: (text: string) => Promise<void>,
     private readonly onFailure: () => void,
+    private readonly flushIntervalMs = 120,
   ) {}
 
   push(text: string): void {
@@ -20,7 +21,7 @@ export class AgentAnswerStream {
     this.pending += text;
     if (!this.writing) {
       if (this.offset === text.length || this.pending.length >= 512) this.startWrite();
-      else if (!this.timer) this.timer = setTimeout(() => { this.timer = undefined; this.startWrite(); }, 120);
+      else if (!this.timer) this.timer = setTimeout(() => { this.timer = undefined; this.startWrite(); }, this.flushIntervalMs);
     }
   }
 

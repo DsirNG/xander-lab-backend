@@ -118,8 +118,8 @@ interface PendingSystemLog {
 }
 
 const CONFIG_CACHE_TTL_MS = 15_000;
-const FLUSH_INTERVAL_MS = 15_000;
-const FLUSH_BATCH_THRESHOLD = 40;
+const FLUSH_INTERVAL_MS = 120_000;
+const FLUSH_BATCH_THRESHOLD = 200;
 const SLOW_REQUEST_THRESHOLD_MS = 1500;
 
 const dynamicConfigCache = new Map<
@@ -519,7 +519,7 @@ export function recordGatewayTraffic(
     !flushInFlight &&
     (pendingRequestTotal >= FLUSH_BATCH_THRESHOLD ||
       elapsed >= FLUSH_INTERVAL_MS ||
-      (sample.status >= 400 && elapsed >= 2_000))
+      (sample.status >= 500 && elapsed >= 30_000))
   ) {
     context.waitUntil(flushGatewayTraffic(env).catch(() => {}));
   }
@@ -591,6 +591,8 @@ async function probeWorkerService(
   overrideUrl?: string,
 ) {
   const dest = await resolveDownstreamTarget(service, env, overrideUrl);
+  const transport = dest.binding ? ("service_binding" as const) : dest.baseUrl ? ("https" as const) : ("unconfigured" as const);
+  const endpointHost = dest.binding ? null : dest.baseUrl ? dest.baseUrl.host : null;
   if ((!dest.baseUrl && !dest.binding) || !dest.token) {
     return {
       status: "unconfigured" as const,
@@ -598,6 +600,9 @@ async function probeWorkerService(
       database: "unknown",
       appliedMigrations: null,
       runtimeSettings: null,
+      redis: null,
+      transport,
+      endpointHost,
       bootstrap: {
         serviceAuthReady: Boolean(dest.token),
         masterKeyConfigured: false,
@@ -631,6 +636,9 @@ async function probeWorkerService(
         runtimeSettings: isRecord(body.runtimeSettings)
           ? body.runtimeSettings
           : null,
+        redis: isRecord(body.redis) ? body.redis : null,
+        transport,
+        endpointHost,
         bootstrap: isRecord(body.bootstrap) ? body.bootstrap : null,
       };
     }
@@ -640,6 +648,9 @@ async function probeWorkerService(
       database: "unknown",
       appliedMigrations: null,
       runtimeSettings: null,
+      redis: null,
+      transport,
+      endpointHost,
       bootstrap: null,
     };
   } catch {
@@ -649,6 +660,9 @@ async function probeWorkerService(
       database: "unavailable",
       appliedMigrations: null,
       runtimeSettings: null,
+      redis: null,
+      transport,
+      endpointHost,
       bootstrap: null,
     };
   }
@@ -665,6 +679,272 @@ async function probeExternalServices(env: GatewayClusterEnv): Promise<Record<str
     if (!response.ok || !isRecord(body) || !isRecord(body.services)) return {};
     return Object.fromEntries(Object.entries(body.services).filter((entry): entry is [string, Record<string, unknown>] => isRecord(entry[1])));
   } catch { return {}; }
+}
+
+interface TopologyServiceLike {
+  name: string;
+  workerName: string;
+  kind: string;
+  hasDatabase: boolean;
+  databaseName: string | null;
+  placementRegion: string | null;
+  health: Record<string, unknown>;
+  governance?: {
+    maintenance?: boolean;
+    upstreamUrlOverride?: string | null;
+  };
+}
+
+function inferServerProvider(host: string): "cloudflare" | "aliyun" | "local" | "external_server" {
+  const lower = host.toLowerCase();
+  if (lower.startsWith("localhost") || lower.startsWith("127.0.0.1")) return "local";
+  if (lower.endsWith(".workers.dev")) return "cloudflare";
+  if (lower.endsWith(".aliyuncs.com")) return "aliyun";
+  return "external_server";
+}
+
+function workersDevAccountHost(host: string): string {
+  const parts = host.toLowerCase().split(".");
+  if (parts.length >= 4 && parts[parts.length - 2] === "workers" && parts[parts.length - 1] === "dev") {
+    return parts.slice(-3).join(".");
+  }
+  return host.toLowerCase();
+}
+
+function summarizeServerStatus(statuses: string[]): string {
+  if (statuses.length === 0) return "unknown";
+  if (statuses.every((s) => s === "ready")) return "ready";
+  if (statuses.every((s) => s === "unconfigured")) return "unconfigured";
+  if (statuses.some((s) => s === "ready")) return "degraded";
+  if (statuses.some((s) => s === "maintenance")) return "maintenance";
+  if (statuses.some((s) => s === "degraded")) return "degraded";
+  return "unavailable";
+}
+
+function buildTopologyInfrastructure(services: TopologyServiceLike[]) {
+  const serverBuckets = new Map<
+    string,
+    {
+      id: string;
+      kind: "cloudflare_primary" | "cloudflare_account" | "external_server" | "local" | "unconfigured";
+      provider: "cloudflare" | "aliyun" | "local" | "external_server";
+      host: string | null;
+      transport: string;
+      regions: Set<string>;
+      services: Array<{
+        name: string;
+        workerName: string;
+        kind: string;
+        status: string;
+        latencyMs: number | null;
+      }>;
+      databases: Array<{
+        id: string;
+        name: string;
+        engine: string;
+        ownerService: string;
+        status: string;
+        appliedMigrations: number | null;
+      }>;
+      hostMetrics: Record<string, unknown> | null;
+    }
+  >();
+
+  const ensureBucket = (
+    id: string,
+    meta: {
+      kind: "cloudflare_primary" | "cloudflare_account" | "external_server" | "local" | "unconfigured";
+      provider: "cloudflare" | "aliyun" | "local" | "external_server";
+      host: string | null;
+      transport: string;
+    },
+  ) => {
+    let bucket = serverBuckets.get(id);
+    if (!bucket) {
+      bucket = {
+        id,
+        ...meta,
+        regions: new Set<string>(),
+        services: [],
+        databases: [],
+        hostMetrics: null,
+      };
+      serverBuckets.set(id, bucket);
+    }
+    return bucket;
+  };
+
+  const databases: Array<{
+    id: string;
+    name: string;
+    engine: string;
+    ownerService: string;
+    status: string;
+    appliedMigrations: number | null;
+    latencyMs: number | null;
+  }> = [];
+
+  const redis: Array<{
+    id: string;
+    ownerService: string;
+    provider: string;
+    endpointHost: string | null;
+    status: string;
+    latencyMs: number | null;
+    checkedAt: string | null;
+    usage: string[];
+  }> = [];
+
+  for (const svc of services) {
+    const status = typeof svc.health.status === "string" ? svc.health.status : "unknown";
+    const latencyMs = typeof svc.health.latencyMs === "number" ? svc.health.latencyMs : null;
+    const endpointHost = typeof svc.health.endpointHost === "string" && svc.health.endpointHost.trim()
+      ? svc.health.endpointHost.trim()
+      : null;
+    const transport = typeof svc.health.transport === "string" ? svc.health.transport : "unknown";
+
+    let bucket;
+    if (svc.kind === "gateway" || (svc.kind === "worker" && transport === "service_binding")) {
+      bucket = ensureBucket("cloudflare:primary", {
+        kind: "cloudflare_primary",
+        provider: "cloudflare",
+        host: null,
+        transport: "service_binding",
+      });
+    } else if (svc.kind === "worker") {
+      if (endpointHost) {
+        const provider = inferServerProvider(endpointHost);
+        if (provider === "local") {
+          bucket = ensureBucket("local:workers", {
+            kind: "local",
+            provider: "local",
+            host: endpointHost,
+            transport: "https",
+          });
+        } else {
+          const accountHost = endpointHost.toLowerCase().endsWith(".workers.dev")
+            ? workersDevAccountHost(endpointHost)
+            : endpointHost.toLowerCase();
+          bucket = ensureBucket(`cloudflare:${accountHost}`, {
+            kind: "cloudflare_account",
+            provider: "cloudflare",
+            host: accountHost,
+            transport: "https",
+          });
+        }
+      } else {
+        bucket = ensureBucket("cloudflare:primary", {
+          kind: "cloudflare_primary",
+          provider: "cloudflare",
+          host: null,
+          transport,
+        });
+      }
+    } else {
+      if (endpointHost) {
+        const provider = inferServerProvider(endpointHost);
+        bucket = ensureBucket(`server:${endpointHost.toLowerCase()}`, {
+          kind: provider === "local" ? "local" : "external_server",
+          provider,
+          host: endpointHost,
+          transport: "https",
+        });
+      } else {
+        bucket = ensureBucket("server:unconfigured", {
+          kind: "unconfigured",
+          provider: "external_server",
+          host: null,
+          transport: "unconfigured",
+        });
+      }
+    }
+
+    if (svc.placementRegion) {
+      bucket.regions.add(svc.placementRegion);
+    }
+    bucket.services.push({
+      name: svc.name,
+      workerName: svc.workerName,
+      kind: svc.kind,
+      status,
+      latencyMs,
+    });
+
+    if (isRecord(svc.health.hostMetrics) && !bucket.hostMetrics) {
+      bucket.hostMetrics = svc.health.hostMetrics;
+    }
+
+    if (svc.hasDatabase) {
+      const dbStatus = typeof svc.health.database === "string" ? svc.health.database : "unknown";
+      const appliedMigrations = typeof svc.health.appliedMigrations === "number"
+        ? svc.health.appliedMigrations
+        : null;
+      const dbEntry = {
+        id: `db:${svc.name}`,
+        name: svc.databaseName || svc.name,
+        engine: svc.kind === "external" ? (svc.databaseName || "SQLite") : "Cloudflare D1",
+        ownerService: svc.name,
+        status: dbStatus,
+        appliedMigrations,
+        latencyMs,
+      };
+      databases.push(dbEntry);
+      bucket.databases.push({
+        id: dbEntry.id,
+        name: dbEntry.name,
+        engine: dbEntry.engine,
+        ownerService: dbEntry.ownerService,
+        status: dbEntry.status,
+        appliedMigrations: dbEntry.appliedMigrations,
+      });
+    }
+
+    if (isRecord(svc.health.redis)) {
+      const r = svc.health.redis;
+      redis.push({
+        id: `redis:${svc.name}`,
+        ownerService: svc.name,
+        provider: typeof r.provider === "string" ? r.provider : "none",
+        endpointHost: typeof r.endpointHost === "string" ? r.endpointHost : null,
+        status: typeof r.status === "string" ? r.status : "unknown",
+        latencyMs: typeof r.latencyMs === "number" ? r.latencyMs : null,
+        checkedAt: typeof r.checkedAt === "string" ? r.checkedAt : null,
+        usage: Array.isArray(r.usage) ? r.usage.filter((item): item is string => typeof item === "string") : [],
+      });
+    }
+  }
+
+  const servers = [...serverBuckets.values()].map((bucket) => {
+    const latencies = bucket.services
+      .map((s) => s.latencyMs)
+      .filter((v): v is number => typeof v === "number");
+    const avgLatencyMs = latencies.length > 0
+      ? Math.round((latencies.reduce((acc, v) => acc + v, 0) / latencies.length) * 10) / 10
+      : null;
+    const readyCount = bucket.services.filter((s) => s.status === "ready").length;
+    return {
+      id: bucket.id,
+      kind: bucket.kind,
+      provider: bucket.provider,
+      host: bucket.host,
+      transport: bucket.transport,
+      regions: [...bucket.regions],
+      status: summarizeServerStatus(bucket.services.map((s) => s.status)),
+      serviceCount: bucket.services.length,
+      readyServiceCount: readyCount,
+      databaseCount: bucket.databases.length,
+      avgLatencyMs,
+      services: bucket.services,
+      databases: bucket.databases,
+      hostMetrics: bucket.hostMetrics,
+    };
+  });
+
+  return {
+    servers,
+    databases,
+    redis,
+  };
 }
 
 export async function handleGatewayTopologyRequest(
@@ -788,6 +1068,7 @@ export async function handleGatewayTopologyRequest(
     (s) => s.health.status === "ready",
   ).length;
   const maintenanceCount = services.filter((s) => s.governance.maintenance).length;
+  const infrastructure = buildTopologyInfrastructure(services);
 
   return adminSuccess({
     generatedAt: new Date().toISOString(),
@@ -799,8 +1080,15 @@ export async function handleGatewayTopologyRequest(
       publicRouteCount: ROUTES.length,
       sharedRevision: Number(sharedRes.data?.revision ?? 0),
       gatewayRevision: dynamicConfig.revision,
+      totalServers: infrastructure.servers.length,
+      readyServers: infrastructure.servers.filter((s) => s.status === "ready").length,
+      totalDatabases: infrastructure.databases.length,
+      readyDatabases: infrastructure.databases.filter((d) => d.status === "ok").length,
+      totalRedis: infrastructure.redis.length,
+      readyRedis: infrastructure.redis.filter((r) => r.status === "ready").length,
     },
     services,
+    infrastructure,
   });
 }
 
@@ -1019,6 +1307,7 @@ const CANONICAL_SERVICE_DEFAULTS: Record<DownstreamServiceName, Record<string, s
     AGENT_MEDIA_PUBLIC_BASE_URL: "https://api.xiaodongding.dpdns.org/api/public/blog/media",
     AGENT_MCP_CLIENT_ENABLED: "false",
     PPT_RENDERER_URL: "https://api-ppt.dsircity.top",
+    CODE_SANDBOX_URL: "https://api-ppt.dsircity.top",
     STORAGE_SERVICE_ENABLED: "true",
   },
   payment: {
@@ -1079,7 +1368,7 @@ const CANONICAL_REGISTRY_SERVICES = [
     owner: "dinqor-cluster",
     description: "API Gateway Edge Worker (auto-registered)",
     healthUrl: "https://api.xiaodongding.dpdns.org/healthz",
-    intervalSeconds: 60,
+    intervalSeconds: 1800,
     failureThreshold: 3,
   },
   {
@@ -1088,7 +1377,7 @@ const CANONICAL_REGISTRY_SERVICES = [
     owner: "dinqor-cluster",
     description: "Core Identity, Billing & Config Center Worker (auto-registered)",
     healthUrl: "https://dinqor-core.dinqor.workers.dev/healthz",
-    intervalSeconds: 60,
+    intervalSeconds: 1800,
     failureThreshold: 3,
   },
   {
@@ -1097,7 +1386,7 @@ const CANONICAL_REGISTRY_SERVICES = [
     owner: "dinqor-cluster",
     description: "AI Agent & Presentation Worker (auto-registered)",
     healthUrl: "https://dinqor-agent.dinqor.workers.dev/healthz",
-    intervalSeconds: 60,
+    intervalSeconds: 1800,
     failureThreshold: 3,
   },
   {
@@ -1106,7 +1395,7 @@ const CANONICAL_REGISTRY_SERVICES = [
     owner: "dinqor-cluster",
     description: "Payment & Reconciliation Worker (auto-registered)",
     healthUrl: "https://dinqor-payment.dinqor.workers.dev/healthz",
-    intervalSeconds: 60,
+    intervalSeconds: 1800,
     failureThreshold: 3,
   },
   {
@@ -1115,7 +1404,7 @@ const CANONICAL_REGISTRY_SERVICES = [
     owner: "dinqor-cluster",
     description: "Platform & Mail Integration Worker (auto-registered)",
     healthUrl: "https://dinqor-platform-integration.dinqor.workers.dev/healthz",
-    intervalSeconds: 60,
+    intervalSeconds: 1800,
     failureThreshold: 3,
   },
   {
@@ -1124,7 +1413,7 @@ const CANONICAL_REGISTRY_SERVICES = [
     owner: "dinqor-cluster",
     description: "Content & Scheduled Automation Worker (auto-registered)",
     healthUrl: "https://dinqor-content-automation.dinqor.workers.dev/healthz",
-    intervalSeconds: 60,
+    intervalSeconds: 1800,
     failureThreshold: 3,
   },
   {
@@ -1133,7 +1422,7 @@ const CANONICAL_REGISTRY_SERVICES = [
     owner: "dinqor-cluster",
     description: "BlogHTML Sandbox Preview Worker (auto-registered)",
     healthUrl: "https://dinqor-bloghtml-preview.dinqor.workers.dev/healthz",
-    intervalSeconds: 60,
+    intervalSeconds: 1800,
     failureThreshold: 3,
   },
   {
@@ -1142,7 +1431,7 @@ const CANONICAL_REGISTRY_SERVICES = [
     owner: "dinqor-cluster",
     description: "OSS Storage Center Container via Agent Authenticated Probe (auto-registered)",
     healthUrl: "https://dinqor-agent.dinqor.workers.dev/internal/admin/external-diagnostics/storage",
-    intervalSeconds: 60,
+    intervalSeconds: 1800,
     failureThreshold: 3,
   },
   {
@@ -1151,7 +1440,7 @@ const CANONICAL_REGISTRY_SERVICES = [
     owner: "dinqor-cluster",
     description: "PPT Container Renderer via Agent Authenticated Probe (auto-registered)",
     healthUrl: "https://dinqor-agent.dinqor.workers.dev/internal/admin/external-diagnostics/ppt-renderer",
-    intervalSeconds: 60,
+    intervalSeconds: 1800,
     failureThreshold: 3,
   },
   {
@@ -1160,7 +1449,16 @@ const CANONICAL_REGISTRY_SERVICES = [
     owner: "dinqor-cluster",
     description: "Document Converter Container via Agent Authenticated Probe (auto-registered)",
     healthUrl: "https://dinqor-agent.dinqor.workers.dev/internal/admin/external-diagnostics/document-converter",
-    intervalSeconds: 60,
+    intervalSeconds: 1800,
+    failureThreshold: 3,
+  },
+  {
+    name: "dinqor-code-sandbox",
+    environment: "production",
+    owner: "dinqor-cluster",
+    description: "Python Code Sandbox Container via Agent Authenticated Probe (auto-registered)",
+    healthUrl: "https://dinqor-agent.dinqor.workers.dev/internal/admin/external-diagnostics/code-sandbox",
+    intervalSeconds: 1800,
     failureThreshold: 3,
   },
 ] as const;
@@ -1324,4 +1622,77 @@ export function updateCachedGatewayConfigFromView(
     refreshing: false,
     config: next,
   });
+}
+
+const REVEAL_OWNERS = new Set([
+  "shared",
+  "gateway",
+  "core",
+  "agent",
+  "payment",
+  "content-automation",
+  "platform-integration",
+  "bloghtml-preview",
+]);
+
+export async function handleRuntimeSettingReveal(
+  owner: string,
+  userId: number,
+  request: Request,
+  env: GatewayClusterEnv,
+): Promise<Response> {
+  if (!REVEAL_OWNERS.has(owner)) {
+    return apiError(400, "Invalid runtime settings owner");
+  }
+  const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
+  const key = typeof body?.key === "string" ? body.key.trim() : "";
+  const password = typeof body?.password === "string" ? body.password : "";
+  if (!key) return apiError(400, "请选择要查看的密钥字段");
+  if (!password) return apiError(400, "请输入登录密码");
+  if (!Number.isSafeInteger(userId) || userId <= 0) {
+    return apiError(401, "未登录或登录已过期");
+  }
+
+  const verifyRes = await fetchCoreInternalJson(
+    "/internal/auth/verify-password",
+    env,
+    { method: "POST", body: JSON.stringify({ userId, password }) },
+  );
+  if (!verifyRes.ok || !verifyRes.data) {
+    return apiError(503, "身份服务暂不可用");
+  }
+  if (!verifyRes.data.valid) {
+    return apiError(403, "管理员密码验证失败");
+  }
+
+  const isCluster = owner === "shared" || owner === "gateway";
+  const targetService: DownstreamServiceName = isCluster ? "core" : (owner as DownstreamServiceName);
+  const targetPath = isCluster
+    ? `/internal/admin/reveal-cluster-setting/${owner}`
+    : "/internal/admin/reveal-runtime-setting";
+  const dest = await resolveDownstreamTarget(targetService, env);
+  if ((!dest.baseUrl && !dest.binding) || !dest.token) {
+    return apiError(503, "集群配置中心暂不可用");
+  }
+  try {
+    const endpoint = new URL(targetPath, dest.baseUrl ?? `https://${targetService}.internal`);
+    const response = await fetchWithServiceBinding(dest.binding, endpoint, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-dinqor-service-token": dest.token,
+      },
+      body: JSON.stringify({ key }),
+    });
+    const text = await response.text();
+    return new Response(text, {
+      status: response.status,
+      headers: {
+        "content-type": "application/json; charset=utf-8",
+        "cache-control": "no-store",
+      },
+    });
+  } catch {
+    return apiError(503, "集群配置中心暂不可用");
+  }
 }

@@ -34,6 +34,14 @@ export class AgentConversationService {
     return row ? this.get(userId, row.id) : null;
   }
 
+  async rewind(userId: number, conversationId: number, messageId: number) {
+    if (!this.repository.rewind) return { status: "not_found" as const, detail: null };
+    const status = await this.repository.rewind(userId, conversationId, messageId);
+    if (status !== "ok") return { status, detail: null };
+    const detail = await this.get(userId, conversationId);
+    return { status: detail ? ("ok" as const) : ("not_found" as const), detail };
+  }
+
   async list(
     userId: number,
     page: number,

@@ -1,12 +1,13 @@
 import type { D1Binding } from "@dinqor/worker-runtime";
 import type { BlogPlan, BlogPlanRepository, BlogPlanRun, BlogPlanStatus } from "../interfaces/blog-plan-repository.js";
 
-interface PlanRow extends Omit<BlogPlan, "triggerTimes" | "topics" | "autoPublish" | "syncCsdn" | "syncJuejin" | "runOnce"> {
+interface PlanRow extends Omit<BlogPlan, "triggerTimes" | "topics" | "autoPublish" | "syncCsdn" | "syncJuejin" | "syncWechatMp" | "runOnce"> {
   triggerTimesJson: string;
   topicsJson: string;
   autoPublish: number;
   syncCsdn: number;
   syncJuejin: number;
+  syncWechatMp?: number;
   runOnce: number;
 }
 
@@ -20,7 +21,7 @@ const PLAN_SELECT = `
          knowledge_material_id AS knowledgeMaterialId, auto_publish AS autoPublish,
          timezone, trigger_time AS triggerTime, trigger_times_json AS triggerTimesJson,
          topics_json AS topicsJson, next_topic_index AS nextTopicIndex,
-         sync_csdn AS syncCsdn, sync_juejin AS syncJuejin, run_once AS runOnce,
+         sync_csdn AS syncCsdn, sync_juejin AS syncJuejin, sync_wechat_mp AS syncWechatMp, run_once AS runOnce,
          plan_series_id AS planSeriesId, series_day AS seriesDay,
          (SELECT publish_mode FROM blog_plan_series WHERE id = blog_content_plan.plan_series_id) AS seriesPublishMode,
          next_run_at AS nextRunAt, last_run_at AS lastRunAt,
@@ -39,7 +40,10 @@ const RUN_SELECT = `
          csdn_external_id AS csdnExternalId, csdn_url AS csdnUrl,
          juejin_status AS juejinStatus, juejin_error_code AS juejinErrorCode,
          juejin_error_message AS juejinErrorMessage, juejin_external_id AS juejinExternalId,
-         juejin_url AS juejinUrl, started_at AS startedAt, finished_at AS finishedAt,
+         juejin_url AS juejinUrl, wechat_mp_status AS wechatMpStatus,
+         wechat_mp_error_code AS wechatMpErrorCode, wechat_mp_error_message AS wechatMpErrorMessage,
+         wechat_mp_external_id AS wechatMpExternalId, wechat_mp_url AS wechatMpUrl,
+         started_at AS startedAt, finished_at AS finishedAt,
          created_at AS createdAt
   FROM blog_plan_run
 `;
@@ -61,6 +65,7 @@ function mapPlan(row: PlanRow): BlogPlan {
     autoPublish: row.autoPublish !== 0,
     syncCsdn: row.syncCsdn !== 0,
     syncJuejin: row.syncJuejin !== 0,
+    syncWechatMp: Boolean(row.syncWechatMp),
     runOnce: row.runOnce !== 0,
   };
 }
@@ -77,16 +82,16 @@ export class D1BlogPlanMapper implements BlogPlanRepository {
       INSERT INTO blog_content_plan
         (user_id, client_request_id, topic, audience, tone, schedule_type, scheduled_date,
          ai_option, knowledge_material_id, auto_publish, timezone, trigger_time,
-         trigger_times_json, topics_json, next_topic_index, sync_csdn, sync_juejin,
+         trigger_times_json, topics_json, next_topic_index, sync_csdn, sync_juejin, sync_wechat_mp,
          run_once, next_run_at, last_run_at, status, error_message, plan_series_id, series_day)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       RETURNING id
     `).bind(
       plan.userId, plan.clientRequestId, plan.topic, plan.audience, plan.tone,
       plan.scheduleType, plan.scheduledDate, plan.aiOption, plan.knowledgeMaterialId,
       Number(plan.autoPublish), plan.timezone, plan.triggerTime,
       JSON.stringify(plan.triggerTimes), JSON.stringify(plan.topics), plan.nextTopicIndex,
-      Number(plan.syncCsdn), Number(plan.syncJuejin), Number(plan.runOnce),
+      Number(plan.syncCsdn), Number(plan.syncJuejin), Number(Boolean(plan.syncWechatMp)), Number(plan.runOnce),
       plan.nextRunAt, plan.lastRunAt, plan.status, plan.errorMessage,
       plan.planSeriesId ?? null, plan.seriesDay ?? null,
     );
@@ -231,15 +236,16 @@ export class D1BlogPlanMapper implements BlogPlanRepository {
   async createScheduledRun(plan: BlogPlan, scheduledAt: string, token: string): Promise<number | null> {
     const row = await this.db.prepare(`
       INSERT INTO blog_plan_run (
-        plan_id, scheduled_at, trigger_type, status, csdn_status, juejin_status,
+        plan_id, scheduled_at, trigger_type, status, csdn_status, juejin_status, wechat_mp_status,
         processing_token, claimed_at, started_at
-      ) VALUES (?, ?, 'SCHEDULED', 'GENERATING', ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, 'SCHEDULED', 'GENERATING', ?, ?, ?, ?, ?, ?)
       ON CONFLICT(plan_id, scheduled_at) DO NOTHING
       RETURNING id
     `).bind(
       plan.id, scheduledAt,
       plan.syncCsdn ? "PENDING" : "UNSET",
       plan.syncJuejin ? "PENDING" : "UNSET",
+      plan.syncWechatMp ? "PENDING" : "UNSET",
       token, scheduledAt, scheduledAt,
     ).first<{ id: number }>();
     return row?.id ?? null;
@@ -248,12 +254,13 @@ export class D1BlogPlanMapper implements BlogPlanRepository {
   async createManualRun(userId: number, planId: number, scheduledAt: string, token: string): Promise<number | null> {
     const row = await this.db.prepare(`
       INSERT INTO blog_plan_run (
-        plan_id, scheduled_at, trigger_type, status, csdn_status, juejin_status,
+        plan_id, scheduled_at, trigger_type, status, csdn_status, juejin_status, wechat_mp_status,
         processing_token, claimed_at, started_at
       )
       SELECT p.id, ?, 'MANUAL', 'GENERATING',
              CASE WHEN p.sync_csdn = 1 THEN 'PENDING' ELSE 'UNSET' END,
              CASE WHEN p.sync_juejin = 1 THEN 'PENDING' ELSE 'UNSET' END,
+             CASE WHEN p.sync_wechat_mp = 1 THEN 'PENDING' ELSE 'UNSET' END,
              ?, ?, ?
       FROM blog_content_plan p
       WHERE p.id = ? AND p.user_id = ? AND p.deleted_at IS NULL
@@ -290,7 +297,9 @@ export class D1BlogPlanMapper implements BlogPlanRepository {
       csdnErrorMessage: "csdn_error_message", csdnExternalId: "csdn_external_id", csdnUrl: "csdn_url",
       juejinStatus: "juejin_status", juejinErrorCode: "juejin_error_code",
       juejinErrorMessage: "juejin_error_message", juejinExternalId: "juejin_external_id",
-      juejinUrl: "juejin_url", startedAt: "started_at", finishedAt: "finished_at",
+      juejinUrl: "juejin_url", wechatMpStatus: "wechat_mp_status", wechatMpErrorCode: "wechat_mp_error_code",
+      wechatMpErrorMessage: "wechat_mp_error_message", wechatMpExternalId: "wechat_mp_external_id",
+      wechatMpUrl: "wechat_mp_url", startedAt: "started_at", finishedAt: "finished_at",
     };
     const assignments: string[] = [];
     const values: Array<string | number | null> = [];
@@ -329,14 +338,14 @@ export class D1BlogPlanMapper implements BlogPlanRepository {
       UPDATE blog_content_plan SET topic = ?, audience = ?, tone = ?, schedule_type = ?,
         scheduled_date = ?, ai_option = ?, knowledge_material_id = ?, auto_publish = ?,
         timezone = ?, trigger_time = ?, trigger_times_json = ?, topics_json = ?,
-        next_topic_index = ?, sync_csdn = ?, sync_juejin = ?, run_once = ?,
+        next_topic_index = ?, sync_csdn = ?, sync_juejin = ?, sync_wechat_mp = ?, run_once = ?,
         next_run_at = ?, updated_at = ?
       WHERE id = ? AND user_id = ? AND status = ? AND deleted_at IS NULL
     `).bind(
       plan.topic, plan.audience, plan.tone, plan.scheduleType, plan.scheduledDate,
       plan.aiOption, plan.knowledgeMaterialId, Number(plan.autoPublish), plan.timezone,
       plan.triggerTime, JSON.stringify(plan.triggerTimes), JSON.stringify(plan.topics),
-      plan.nextTopicIndex, Number(plan.syncCsdn), Number(plan.syncJuejin), Number(plan.runOnce),
+      plan.nextTopicIndex, Number(plan.syncCsdn), Number(plan.syncJuejin), Number(Boolean(plan.syncWechatMp)), Number(plan.runOnce),
       plan.nextRunAt, new Date().toISOString(), plan.id, plan.userId, expectedStatus,
     ).run();
     return result.meta.changes === 1;

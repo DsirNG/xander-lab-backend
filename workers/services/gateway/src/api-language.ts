@@ -217,6 +217,21 @@ const chineseNotices: Record<string, string> = {
   "PLUS、PRO、ULTRA 商品配置格式不正确": "Invalid product configurations for PLUS, PRO or ULTRA",
   "递归删除包含 OSS 文件的批量清理流程尚未迁移": "Recursive deletion of folders containing OSS files is not available yet",
   "当前 Worker runtime 不支持 WebSocket": "This Worker runtime does not support WebSocket",
+  "请求体必须是合法 JSON": "Request body must be valid JSON",
+  "miniappChatEnabled 必须为布尔值": "miniappChatEnabled must be a boolean",
+  "管理员已关闭小程序对话功能": "Mini-program chat has been disabled by the administrator",
+  "Cloudflare 账号目录尚未初始化，请先应用数据库迁移": "Cloudflare account catalog is not initialized; apply database migrations first",
+  "请求体格式无效": "Invalid request body format",
+  "请填写账号标签（如 主后端 / 前端）": "Please enter an account label (e.g. Primary Backend / Frontend)",
+  "请填写有效的 Cloudflare 只读 API Token": "Please enter a valid read-only Cloudflare API token",
+  "未找到该 Cloudflare 账号": "Cloudflare account not found",
+  "无法解密该账号的 API Token，请重新录入": "Unable to decrypt the stored API token; please re-enter it",
+  "新 API Token 格式无效": "Invalid new API token format",
+  "Account ID 格式无效（需为 32 位十六进制字符串）": "Invalid Account ID format (32-character hex string required)",
+  "未能解析 Cloudflare Account ID": "Unable to resolve Cloudflare Account ID",
+  "未配置 32 字节加密主密钥，无法安全存储 Cloudflare Token": "32-byte master encryption key is not configured to store the Cloudflare token securely",
+  "Cloudflare Token 密文格式无效": "Invalid encrypted Cloudflare token format",
+  "Cloudflare Token 密文损坏": "Encrypted Cloudflare token is corrupted",
 };
 
 // Repeated validation/service notices use a bounded subject dictionary, never arbitrary text substitution.

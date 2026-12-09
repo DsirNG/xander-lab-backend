@@ -34,10 +34,29 @@ function createEnv(db) {
   };
 }
 
-function configRequest(method = "GET", withAuth = true) {
+function configRequest(method = "GET", userId = "42") {
   const headers = { "x-dinqor-service-token": serviceToken };
-  if (withAuth) headers.authorization = `Bearer ${signToken()}`;
+  if (userId) {
+    headers.authorization = `Bearer ${signToken(userId)}`;
+    headers["x-dinqor-authenticated-user-id"] = String(userId);
+  }
   return new Request("https://agent.test/api/agent/config", { method, headers });
+}
+
+function preferenceRequest(body, userId = "42", method = "PUT") {
+  const headers = {
+    "x-dinqor-service-token": serviceToken,
+    "content-type": "application/json",
+  };
+  if (userId) {
+    headers.authorization = `Bearer ${signToken(userId)}`;
+    headers["x-dinqor-authenticated-user-id"] = String(userId);
+  }
+  return new Request("https://agent.test/api/agent/config/preferences", {
+    method,
+    headers,
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
 }
 
 function adminRuntimePut(body) {
@@ -53,10 +72,10 @@ function adminRuntimePut(body) {
   });
 }
 
-test("GET /api/agent/config is publicly readable without authentication", async () => {
+test("GET /api/agent/config is publicly readable without authentication and defaults miniapp chat to off", async () => {
   const db = testD1(new URL("../migrations/", import.meta.url));
   try {
-    const response = await agentWorker.fetch(configRequest("GET", false), createEnv(db));
+    const response = await agentWorker.fetch(configRequest("GET", null), createEnv(db));
     assert.equal(response.status, 200);
     assert.equal(response.headers.get("cache-control"), "no-store");
     const body = await response.json();
@@ -64,7 +83,32 @@ test("GET /api/agent/config is publicly readable without authentication", async 
       chatEnabled: false,
       webChatEnabled: false,
       miniappChatEnabled: false,
+      miniappChatAdminEnabled: true,
+      userMiniappChatEnabled: false,
     });
+  } finally {
+    db.close();
+  }
+});
+
+test("GET /api/agent/config degrades invalid tokens to unauthenticated defaults instead of 401", async () => {
+  const db = testD1(new URL("../migrations/", import.meta.url));
+  try {
+    const response = await agentWorker.fetch(
+      new Request("https://agent.test/api/agent/config", {
+        method: "GET",
+        headers: {
+          "x-dinqor-service-token": serviceToken,
+          authorization: "Bearer invalid.token.value",
+        },
+      }),
+      createEnv(db),
+    );
+    assert.equal(response.status, 200);
+    const body = await response.json();
+    assert.equal(body.data.miniappChatEnabled, false);
+    assert.equal(body.data.miniappChatAdminEnabled, true);
+    assert.equal(body.data.userMiniappChatEnabled, false);
   } finally {
     db.close();
   }
@@ -73,7 +117,7 @@ test("GET /api/agent/config is publicly readable without authentication", async 
 test("POST /api/agent/config returns 405", async () => {
   const db = testD1(new URL("../migrations/", import.meta.url));
   try {
-    const response = await agentWorker.fetch(configRequest("POST", true), createEnv(db));
+    const response = await agentWorker.fetch(configRequest("POST", "42"), createEnv(db));
     assert.equal(response.status, 405);
     assert.equal(response.headers.get("cache-control"), "no-store");
   } finally {
@@ -81,25 +125,80 @@ test("POST /api/agent/config returns 405", async () => {
   }
 });
 
-test("AGENT_CHAT_ENABLED (web) and AGENT_MINIAPP_CHAT_ENABLED (miniapp) toggle independently", async () => {
+test("PUT /api/agent/config/preferences requires auth and validates boolean payload", async () => {
+  const db = testD1(new URL("../migrations/", import.meta.url));
+  try {
+    const env = createEnv(db);
+    const unauth = await agentWorker.fetch(preferenceRequest({ miniappChatEnabled: true }, null), env);
+    assert.equal(unauth.status, 401);
+
+    const invalid = await agentWorker.fetch(preferenceRequest({ miniappChatEnabled: "yes" }, "42"), env);
+    assert.equal(invalid.status, 400);
+  } finally {
+    db.close();
+  }
+});
+
+test("User miniapp chat preference is per-user, defaults to off, and is gated by admin master switch", async () => {
   const db = testD1(new URL("../migrations/", import.meta.url));
   try {
     const env = createEnv(db);
 
-    const enableWebRes = await agentWorker.fetch(
-      adminRuntimePut({ revision: 0, values: { AGENT_CHAT_ENABLED: "true" }, reset: [] }),
+    // Default for logged-in user 42: admin switch is on by default, user switch is off by default.
+    let body = await (await agentWorker.fetch(configRequest("GET", "42"), env)).json();
+    assert.deepEqual(body.data, {
+      chatEnabled: false,
+      webChatEnabled: false,
+      miniappChatEnabled: false,
+      miniappChatAdminEnabled: true,
+      userMiniappChatEnabled: false,
+    });
+
+    // User 42 turns on miniapp chat preference.
+    const enableRes = await agentWorker.fetch(preferenceRequest({ miniappChatEnabled: true }, "42"), env);
+    assert.equal(enableRes.status, 200);
+    body = await enableRes.json();
+    assert.deepEqual(body.data, {
+      chatEnabled: false,
+      webChatEnabled: false,
+      miniappChatEnabled: true,
+      miniappChatAdminEnabled: true,
+      userMiniappChatEnabled: true,
+    });
+
+    // User 42 sees it enabled, user 99 still sees it disabled, anonymous sees it disabled.
+    const u42 = await (await agentWorker.fetch(configRequest("GET", "42"), env)).json();
+    const u99 = await (await agentWorker.fetch(configRequest("GET", "99"), env)).json();
+    const anon = await (await agentWorker.fetch(configRequest("GET", null), env)).json();
+    assert.equal(u42.data.miniappChatEnabled, true);
+    assert.equal(u99.data.miniappChatEnabled, false);
+    assert.equal(anon.data.miniappChatEnabled, false);
+
+    // Admin turns off AGENT_MINIAPP_CHAT_ENABLED -> forces off for everyone and blocks user toggle.
+    const disableAdminRes = await agentWorker.fetch(
+      adminRuntimePut({
+        revision: 0,
+        values: { AGENT_CHAT_ENABLED: "true", AGENT_MINIAPP_CHAT_ENABLED: "false" },
+        reset: [],
+      }),
       env,
     );
-    assert.equal(enableWebRes.status, 200);
+    assert.equal(disableAdminRes.status, 200);
 
-    let body = await (await agentWorker.fetch(configRequest(), env)).json();
+    body = await (await agentWorker.fetch(configRequest("GET", "42"), env)).json();
     assert.deepEqual(body.data, {
       chatEnabled: true,
       webChatEnabled: true,
       miniappChatEnabled: false,
+      miniappChatAdminEnabled: false,
+      userMiniappChatEnabled: true,
     });
 
-    const enableMiniappRes = await agentWorker.fetch(
+    const blockedPut = await agentWorker.fetch(preferenceRequest({ miniappChatEnabled: false }, "42"), env);
+    assert.equal(blockedPut.status, 403);
+
+    // Admin re-enables AGENT_MINIAPP_CHAT_ENABLED -> user 42's preference applies again and can be toggled off.
+    const reenableAdminRes = await agentWorker.fetch(
       adminRuntimePut({
         revision: 1,
         values: { AGENT_CHAT_ENABLED: "false", AGENT_MINIAPP_CHAT_ENABLED: "true" },
@@ -107,14 +206,16 @@ test("AGENT_CHAT_ENABLED (web) and AGENT_MINIAPP_CHAT_ENABLED (miniapp) toggle i
       }),
       env,
     );
-    assert.equal(enableMiniappRes.status, 200);
+    assert.equal(reenableAdminRes.status, 200);
 
-    body = await (await agentWorker.fetch(configRequest(), env)).json();
-    assert.deepEqual(body.data, {
-      chatEnabled: false,
-      webChatEnabled: false,
-      miniappChatEnabled: true,
-    });
+    body = await (await agentWorker.fetch(configRequest("GET", "42"), env)).json();
+    assert.equal(body.data.miniappChatEnabled, true);
+
+    const disableUserRes = await agentWorker.fetch(preferenceRequest({ miniappChatEnabled: false }, "42"), env);
+    assert.equal(disableUserRes.status, 200);
+    body = await disableUserRes.json();
+    assert.equal(body.data.miniappChatEnabled, false);
+    assert.equal(body.data.userMiniappChatEnabled, false);
   } finally {
     db.close();
   }

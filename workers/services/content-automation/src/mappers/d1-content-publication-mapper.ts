@@ -106,7 +106,9 @@ export class D1ContentPublicationMapper implements ContentPublicationRepository 
     attemptToken: string;
     now: string;
     leaseUntil: string;
+    allowSucceeded?: boolean;
   }): Promise<boolean> {
+    const succeededGuard = input.allowSucceeded ? "" : "AND blog_publish_record.status <> 'SUCCEEDED'";
     const result = await this.db.prepare(`
       INSERT INTO blog_publish_record
         (task_id, user_id, platform, status, attempts, attempt_token, lease_until,
@@ -121,7 +123,7 @@ export class D1ContentPublicationMapper implements ContentPublicationRepository 
         error_message = NULL,
         updated_at = excluded.updated_at
       WHERE blog_publish_record.user_id = excluded.user_id
-        AND blog_publish_record.status <> 'SUCCEEDED'
+        ${succeededGuard}
         AND (blog_publish_record.status <> 'PENDING'
           OR blog_publish_record.lease_until IS NULL
           OR blog_publish_record.lease_until <= ?)

@@ -26,6 +26,8 @@ const SELECT_COLUMNS = `
   FROM blog_notification
 `;
 
+const STREAM_LEASE_MS = 30 * 60_000;
+
 function map(row: NotificationRow): ContentNotification {
   return { ...row, isRead: row.isRead !== 0 };
 }
@@ -126,7 +128,7 @@ export class D1ContentNotificationMapper implements ContentNotificationRepositor
         (connection_id, owner_id, last_seen_at_ms, lease_until_ms, last_broadcast_id)
       VALUES (?, ?, ?, ?, (SELECT COALESCE(MAX(id), 0) FROM content_notification_broadcast))
       RETURNING last_broadcast_id AS lastBroadcastId
-      `).bind(connectionId, ownerId, nowMs, nowMs + 45_000),
+      `).bind(connectionId, ownerId, nowMs, nowMs + STREAM_LEASE_MS),
     ]);
     const lastNotificationId = Number(notificationCursor.results?.[0]?.lastNotificationId ?? 0);
     const lastBroadcastId = Number(stream.results?.[0]?.lastBroadcastId);
@@ -142,7 +144,7 @@ export class D1ContentNotificationMapper implements ContentNotificationRepositor
       UPDATE content_notification_stream
       SET last_seen_at_ms = ?, lease_until_ms = ?
       WHERE connection_id = ?
-    `).bind(nowMs, nowMs + 45_000, connectionId).run();
+    `).bind(nowMs, nowMs + STREAM_LEASE_MS, connectionId).run();
   }
 
   async closeStream(connectionId: string): Promise<void> {

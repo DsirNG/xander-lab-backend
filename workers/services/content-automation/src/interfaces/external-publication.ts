@@ -1,4 +1,4 @@
-export type ExternalPublicationPlatform = "csdn" | "juejin";
+export type ExternalPublicationPlatform = "csdn" | "juejin" | "wechat_mp";
 
 export class ArticleContentTooLargeError extends Error {
   constructor() {
@@ -11,6 +11,9 @@ export interface BlogSyncResult {
   platform: ExternalPublicationPlatform;
   externalId: string;
   url: string | null;
+  /** Per-attempt receipt details (not persisted): which image became the cover, draft updated vs created. */
+  coverSource?: "post_cover" | "inline_image" | "fallback";
+  draftAction?: "updated" | "created";
 }
 
 export interface OwnedBlogPost {
@@ -38,6 +41,8 @@ export interface ContentPublicationRepository {
     attemptToken: string;
     now: string;
     leaseUntil: string;
+    /** Allows re-claiming an already SUCCEEDED record for an explicit in-place update. */
+    allowSucceeded?: boolean;
   }): Promise<boolean>;
   markSucceeded(input: {
     userId: number;
@@ -62,6 +67,26 @@ export interface ArticleContentReader {
   read(objectKey: string): Promise<string>;
 }
 
+export interface PlatformConnectionsSnapshot {
+  csdn: {
+    status: string;
+    nickname: string | null;
+  };
+  juejin: {
+    status: string;
+    nickname: string | null;
+  };
+  wechat_mp: {
+    status: string;
+    configured: boolean;
+    accountNickname: string | null;
+    accountType: "personal" | "verified";
+    publishAction: "draft" | "freepublish";
+    integrationMode: "publish_only" | "publish_and_reply";
+    aiReplyEnabled: boolean;
+  };
+}
+
 export interface PlatformPublicationPort {
   publish(input: {
     userId: number;
@@ -69,6 +94,8 @@ export interface PlatformPublicationPort {
     platform: ExternalPublicationPlatform;
     juejinCategoryId?: string | null;
     juejinTagIds?: string[] | null;
+    /** Earlier external ID to update in place (WeChat draft media_id). */
+    existingExternalId?: string | null;
     post: {
       id: number;
       title: string;
@@ -80,4 +107,5 @@ export interface PlatformPublicationPort {
       tags: string[];
     };
   }): Promise<BlogSyncResult>;
+  getPlatformConnections?(userId: number): Promise<PlatformConnectionsSnapshot>;
 }

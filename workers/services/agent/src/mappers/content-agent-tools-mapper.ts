@@ -1,8 +1,30 @@
-import { AgentContentContractError, type AgentContentQueryResult, type AgentContentToolsPort } from "../interfaces/agent-content-tools-port.js";
+import { AgentContentContractError, type AgentContentQueryResult, type AgentContentToolsPort, type AgentPostSummary } from "../interfaces/agent-content-tools-port.js";
 import type { AgentEnvironment } from "../interfaces/agent-environment.js";
 
 const PAGE_SIZE = 50;
 const MAX_SCAN_PAGES = 10;
+const VALID_BLOG_CATEGORIES = new Set(["frontend", "backend", "devops", "architecture", "career"]);
+
+function normalizeBlogCategoryId(raw: unknown): string {
+  const candidate = text(raw).toLowerCase();
+  if (VALID_BLOG_CATEGORIES.has(candidate)) return candidate;
+  return "career";
+}
+
+function normalizeBlogCoverImage(raw: unknown): string | undefined {
+  const value = text(raw);
+  if (!value) return undefined;
+  try {
+    const parsed = new URL(value);
+    if (parsed.protocol === "https:" && parsed.searchParams.has("x-oss-signature")) {
+      parsed.search = "";
+      return parsed.toString().slice(0, 2000);
+    }
+  } catch {
+    // Keep non-URL or relative paths within the length bound.
+  }
+  return value.length <= 2000 ? value : undefined;
+}
 
 function object(value: unknown): Record<string, unknown> | null {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
@@ -25,10 +47,13 @@ function dateValue(value: unknown): string { return typeof value === "string" ? 
 function postRecord(value: unknown) {
   const row = object(value) ?? {};
   const id = typeof row.id === "number" && Number.isSafeInteger(row.id) ? row.id : 0;
+  const coverImage = text(row.coverImage);
   return {
     id, title: text(row.title), summary: text(row.summary), status: postStatus(row.status),
     date: dateValue(row.date), category: text(row.categoryName ?? row.category),
+    coverImage: coverImage || null, hasCover: Boolean(coverImage),
     url: `/blog/${id}/`, juejinSynced: row.juejinSynced === true, csdnSynced: row.csdnSynced === true,
+    wechatMpSynced: row.wechatMpSynced === true,
     tags: Array.isArray(row.tags) ? row.tags.filter((tag): tag is string => typeof tag === "string") : [],
   };
 }
@@ -41,7 +66,7 @@ function listEnvelope(value: unknown): { records: unknown[]; hasMore: boolean } 
 }
 
 function briefPosts(posts: ReturnType<typeof postRecord>[], total: number, prefix: string) {
-  const lines = posts.map((post) => `- #${post.id} ${post.title || "未命名文章"}（${post.status}，${post.date || "日期未知"}；CSDN ${post.csdnSynced ? "已同步" : "未同步"}，掘金 ${post.juejinSynced ? "已同步" : "未同步"}）`);
+  const lines = posts.map((post) => `- #${post.id} ${post.title || "未命名文章"}（${post.status}，${post.date || "日期未知"}；封面：${post.hasCover ? "已配置" : "未配置"}；CSDN ${post.csdnSynced ? "已同步" : "未同步"}，掘金 ${post.juejinSynced ? "已同步" : "未同步"}，公众号 ${post.wechatMpSynced ? "已同步" : "未同步"}）`);
   return { ok: true, total, posts, hint: lines.length ? `${prefix}：共 ${total} 篇。\n${lines.join("\n")}` : `${prefix}：没有找到文章。` };
 }
 
@@ -59,11 +84,121 @@ function briefReminders(reminders: Record<string, unknown>[], total: number) {
 export class ContentAgentToolsMapper implements AgentContentToolsPort {
   constructor(private readonly env: AgentEnvironment) {}
 
+  async getBlogPost(userId: number, args: Record<string, unknown>): Promise<AgentContentQueryResult> {
+    const postId = safeInt(args.postId, 0, Number.MAX_SAFE_INTEGER);
+    if (!postId) throw new AgentContentContractError(400, "文章 ID 无效");
+    const response = await this.call(`/api/blog/posts/mine/${postId}`, userId, "GET", undefined, 10_000);
+    const post = mutationData(response, "文章详情查询失败");
+    const summaryRow = postRecord(post);
+    const content = typeof post.content === "string" ? post.content : "";
+    const answer = `已读取文章 #${summaryRow.id}《${summaryRow.title || "未命名文章"}》（状态：${summaryRow.status}；正文 ${content.length} 字；封面：${summaryRow.hasCover ? "已配置" : "未配置"}）。`;
+    return {
+      data: {
+        ok: true,
+        postId: summaryRow.id,
+        draft: {
+          ...summaryRow,
+          categoryId: text(post.category),
+          content,
+        },
+        posts: [summaryRow],
+      },
+      answer,
+    };
+  }
+
+  async queryMediaAssets(userId: number, args: Record<string, unknown>): Promise<AgentContentQueryResult> {
+    const rawScope = text(args.scope).toLowerCase();
+    const scope = rawScope === "all" || rawScope === "gif" || rawScope === "recent" ? rawScope : "agent_generated";
+    const keyword = typeof args.keyword === "string" ? args.keyword.trim().slice(0, 120) : "";
+    const limit = safeInt(args.limit, 12, 30);
+
+    if (scope === "agent_generated") {
+      const envelope = listEnvelope(await this.call("/api/blog/media/images/agent?page=1&size=60", userId, "GET", undefined, 10_000));
+      const needle = keyword.toLowerCase();
+      const matched = envelope.records
+        .map((raw) => object(raw) ?? {})
+        .filter((row) => {
+          if (!needle) return true;
+          const haystack = `${text(row.title)}\n${text(row.prompt)}`.toLowerCase();
+          return haystack.includes(needle);
+        })
+        .slice(0, limit)
+        .map((row) => {
+          const assetId = typeof row.id === "number" && Number.isSafeInteger(row.id) ? row.id : 0;
+          const permanentUrl = text(row.publicUrl) || text(row.url);
+          const prompt = text(row.prompt);
+          return {
+            assetId,
+            title: text(row.title) || `图片 #${assetId}`,
+            ...(prompt ? { prompt: prompt.slice(0, 240) } : {}),
+            url: permanentUrl,
+            width: typeof row.width === "number" ? row.width : null,
+            height: typeof row.height === "number" ? row.height : null,
+            createdAt: text(row.createdAt),
+          };
+        })
+        .filter((item) => item.assetId > 0 && Boolean(item.url));
+      const lines = matched.map((item) =>
+        `- assetId=${item.assetId}《${item.title}》${item.width && item.height ? `（${item.width}×${item.height}）` : ""}${item.prompt ? `｜画面：${item.prompt.slice(0, 90)}` : ""}｜url=${item.url}`);
+      const answer = lines.length
+        ? `找到 ${matched.length} 张历史生成图片素材：\n${lines.join("\n")}`
+        : "没有找到符合条件的历史生成图片素材。";
+      return { data: { ok: true, scope, total: matched.length, assets: matched }, answer };
+    }
+
+    const query = new URLSearchParams({ scope, page: "1", size: String(limit) });
+    if (keyword) query.set("keyword", keyword);
+    const envelope = listEnvelope(await this.call(`/api/blog/media/images?${query}`, userId, "GET", undefined, 10_000));
+    const assets = envelope.records
+      .map((raw) => object(raw) ?? {})
+      .slice(0, limit)
+      .map((row) => {
+        const assetId = typeof row.id === "number" && Number.isSafeInteger(row.id) ? row.id : 0;
+        const permanentUrl = text(row.publicUrl) || text(row.url);
+        return {
+          assetId,
+          title: text(row.originalName) || `素材 #${assetId}`,
+          url: permanentUrl,
+          contentType: text(row.contentType),
+          sourceType: text(row.sourceType),
+          width: typeof row.width === "number" ? row.width : null,
+          height: typeof row.height === "number" ? row.height : null,
+          createdAt: text(row.createdAt),
+        };
+      })
+      .filter((item) => item.assetId > 0 && Boolean(item.url));
+    const lines = assets.map((item) =>
+      `- assetId=${item.assetId}《${item.title}》（${item.contentType || "image"}）｜url=${item.url}`);
+    const answer = lines.length
+      ? `找到 ${assets.length} 张媒体图片素材：\n${lines.join("\n")}`
+      : "没有找到符合条件的媒体图片素材。";
+    return { data: { ok: true, scope, total: assets.length, assets }, answer };
+  }
+  async getPostSummary(userId: number, postId: number): Promise<AgentPostSummary | null> {
+    if (!Number.isSafeInteger(postId) || postId < 1) return null;
+    try {
+      const root = object(await this.call(`/api/blog/posts/mine/${postId}`, userId));
+      const data = object(root?.data) ?? root;
+      const title = text(data?.title);
+      if (!title) return null;
+      return {
+        id: postId,
+        title,
+        status: postStatus(data?.status),
+        hasCover: Boolean(text(data?.coverImage)),
+      };
+    } catch {
+      return null;
+    }
+  }
+
   async queryPosts(userId: number, args: Record<string, unknown>): Promise<AgentContentQueryResult> {
     const status = statusCode(args.status);
     const search = typeof args.search === "string" ? args.search.trim().slice(0, 300) : "";
     const juejinSynced = typeof args.juejinSynced === "boolean" ? args.juejinSynced : null;
     const csdnSynced = typeof args.csdnSynced === "boolean" ? args.csdnSynced : null;
+    const wechatMpSynced = typeof args.wechatMpSynced === "boolean" ? args.wechatMpSynced : null;
     const limit = safeInt(args.limit, 0, 50) || null;
     const page = safeInt(args.page, 1, 100_000);
     const size = safeInt(args.size, 10, 50);
@@ -82,7 +217,8 @@ export class ContentAgentToolsMapper implements AgentContentToolsPort {
     }
     gathered.sort((left, right) => right.date.localeCompare(left.date) || right.id - left.id);
     const filtered = gathered.filter((post) => (juejinSynced === null || post.juejinSynced === juejinSynced)
-      && (csdnSynced === null || post.csdnSynced === csdnSynced));
+      && (csdnSynced === null || post.csdnSynced === csdnSynced)
+      && (wechatMpSynced === null || post.wechatMpSynced === wechatMpSynced));
     let selected: ReturnType<typeof postRecord>[];
     let total: number;
     if (limit !== null) {
@@ -157,29 +293,112 @@ export class ContentAgentToolsMapper implements AgentContentToolsPort {
   }
 
   async queryUnsyncedPosts(userId: number, args: Record<string, unknown>): Promise<AgentContentQueryResult> {
-    const platform = text(args.platform).toLowerCase() === "csdn" ? "csdn" : "juejin";
+    const rawPlatform = text(args.platform).toLowerCase();
+    const platform = rawPlatform === "csdn" ? "csdn" : rawPlatform === "wechat_mp" ? "wechat_mp" : "juejin";
+    const syncKey = platform === "csdn" ? "csdnSynced" : platform === "wechat_mp" ? "wechatMpSynced" : "juejinSynced";
+    const platformLabel = platform === "csdn" ? "CSDN" : platform === "wechat_mp" ? "微信公众号草稿箱" : "掘金";
     const delegated = await this.queryPosts(userId, {
-      status: args.status, search: args.search, [platform === "csdn" ? "csdnSynced" : "juejinSynced"]: false,
+      status: args.status, search: args.search, [syncKey]: false,
       limit: 50,
     });
     const data: Record<string, unknown> = { ...delegated.data, platform };
     const posts = Array.isArray(data.posts) ? data.posts as ReturnType<typeof postRecord>[] : [];
     const lines = posts.map((post) => `- #${post.id} ${post.title || "未命名文章"}（${post.status}，${post.date || "日期未知"}）`);
-    const answer = lines.length ? `${platform === "csdn" ? "CSDN" : "掘金"}未同步文章共 ${posts.length} 篇。\n${lines.join("\n")}`
-      : `当前没有未同步到${platform === "csdn" ? "CSDN" : "掘金"}的文章。`;
+    const answer = lines.length ? `${platformLabel}未同步文章共 ${posts.length} 篇。\n${lines.join("\n")}`
+      : `当前没有未同步到${platformLabel}的文章。`;
     return { data, answer };
   }
 
+  async queryPlatformConnections(userId: number): Promise<AgentContentQueryResult> {
+    const result = object(await this.call("/internal/agent/platform-connections", userId));
+    const data = object(result?.data);
+    if (result?.code !== 200 || !data) {
+      throw new AgentContentContractError(503, "查询发布平台连接状态失败");
+    }
+    const statusLabel = (raw: unknown): string => {
+      const value = text(raw).toUpperCase();
+      if (value === "AUTHORIZED") return "已连接（有效）";
+      if (value === "EXPIRED") return "授权已过期（需重新配置）";
+      return "未连接";
+    };
+    const csdn = object(data.csdn) ?? {};
+    const juejin = object(data.juejin) ?? {};
+    const wechat = object(data.wechat_mp) ?? {};
+    const wechatType = wechat.accountType === "verified" ? "认证号" : "个人订阅号";
+    const wechatAction = wechat.publishAction === "freepublish" ? "草稿后直发（freepublish）" : "同步至草稿箱（需在订阅号助手确认发表）";
+    const wechatMode = wechat.integrationMode === "publish_and_reply"
+      ? (wechat.aiReplyEnabled === true ? "内容同步 + AI 粉丝私信智能回复" : "内容同步 + 消息自动回复")
+      : "仅内容同步（保留微信底部菜单）";
+    const wechatLine = wechat.configured === true || text(wechat.status).toUpperCase() === "AUTHORIZED"
+      ? `- 微信公众号：${statusLabel(wechat.status)}${text(wechat.accountNickname) ? `（${text(wechat.accountNickname)}）` : ""}｜${wechatType}｜默认动作：${wechatAction}｜模式：${wechatMode}`
+      : `- 微信公众号：${statusLabel(wechat.status)}`;
+    const lines = [
+      `- CSDN：${statusLabel(csdn.status)}${text(csdn.nickname) ? `（${text(csdn.nickname)}）` : ""}`,
+      `- 掘金：${statusLabel(juejin.status)}${text(juejin.nickname) ? `（${text(juejin.nickname)}）` : ""}`,
+      wechatLine,
+    ];
+    const answer = `当前云端发布平台连接状态：\n${lines.join("\n")}\n\n另外，知乎（zhihu）、小红书（xiaohongshu）、抖音（douyin）、今日头条（toutiao）、百家号（baijiahao）、微博（weibo）、哔哩哔哩（bilibili）、博客园（cnblogs）、51CTO（51cto）、简书（jianshu）、SegmentFault（segmentfault）、开源中国（oschina）、腾讯云开发者社区（tencent_dev）、阿里云开发者社区（aliyun_dev）共 14 个平台采用浏览器扩展本地直发（登录态仅保存在用户本地浏览器，不上传云端）。\n\n如需向上述任意平台发文，可先调用 create_blog_draft 保存站内草稿，再调用 publish_post 经用户审批后完成云端同步或浏览器扩展本地投递。`;
+    return { data: { ok: true, ...data }, answer };
+  }
+
   async createBlogDraft(userId: number, args: Record<string, unknown>, requestId: string): Promise<AgentContentQueryResult> {
-    const title = text(args.title); const content = text(args.content);
+    const title = text(args.title).slice(0, 300); const content = text(args.content);
     if (!title || !content) throw new AgentContentContractError(400, "博客草稿需要标题和正文；当前只有文件名，无法保存草稿");
+    const rawTags = Array.isArray(args.tags)
+      ? args.tags
+        .filter((tag): tag is string => typeof tag === "string")
+        .map((tag) => tag.trim().slice(0, 100))
+        .filter(Boolean)
+        .slice(0, 8)
+      : undefined;
     const response = await this.call("/api/blog/posts", userId, "POST", {
-      title, content, summary: text(args.summary) || undefined, categoryId: text(args.categoryId) || "career",
-      tags: Array.isArray(args.tags) ? args.tags.filter((tag): tag is string => typeof tag === "string") : undefined,
-      coverImage: text(args.coverImage) || undefined, publish: false,
-    });
+      title,
+      content,
+      summary: text(args.summary).slice(0, 2000) || undefined,
+      categoryId: normalizeBlogCategoryId(args.categoryId),
+      tags: rawTags?.length ? rawTags : undefined,
+      coverImage: normalizeBlogCoverImage(args.coverImage),
+      publish: false,
+    }, 15_000);
     const post = mutationData(response, "博客草稿保存失败");
     return { data: { ok: true, draft: post, postId: post.id, status: "draft" }, answer: `博客草稿已保存：${post.title || title}（文章 #${post.id}）。` };
+  }
+
+  async updateBlogDraft(userId: number, args: Record<string, unknown>): Promise<AgentContentQueryResult> {
+    const postId = safeInt(args.postId, 0, Number.MAX_SAFE_INTEGER);
+    if (!postId) throw new AgentContentContractError(400, "文章 ID 无效");
+    const payload: Record<string, unknown> = {};
+    if (typeof args.title === "string" && args.title.trim()) {
+      payload.title = args.title.trim().slice(0, 300);
+    }
+    if (typeof args.summary === "string") {
+      payload.summary = args.summary.trim().slice(0, 2000);
+    }
+    if (typeof args.content === "string" && args.content.trim()) {
+      payload.content = args.content.trim();
+    }
+    if (args.categoryId !== undefined) {
+      payload.categoryId = normalizeBlogCategoryId(args.categoryId);
+    }
+    if (Array.isArray(args.tags)) {
+      payload.tags = args.tags
+        .filter((tag): tag is string => typeof tag === "string")
+        .map((tag) => tag.trim().slice(0, 100))
+        .filter(Boolean)
+        .slice(0, 8);
+    }
+    if (args.coverImage !== undefined) {
+      payload.coverImage = normalizeBlogCoverImage(args.coverImage) ?? "";
+    }
+    if (Object.keys(payload).length === 0) {
+      throw new AgentContentContractError(400, "更新博客草稿时至少提供一个修改字段");
+    }
+    const response = await this.call(`/api/blog/posts/${postId}`, userId, "PUT", payload, 15_000);
+    const post = mutationData(response, "博客草稿更新失败");
+    return {
+      data: { ok: true, draft: post, postId: post.id, status: postStatus(post.status) },
+      answer: `博客草稿已原地更新：${text(post.title) || text(args.title)}（文章 #${post.id}）。`,
+    };
   }
 
   async createPlan(userId: number, args: Record<string, unknown>, requestId: string): Promise<AgentContentQueryResult> {
@@ -197,6 +416,7 @@ export class ContentAgentToolsMapper implements AgentContentToolsPort {
       tone: text(args.tone),
       syncCsdn: typeof args.syncCsdn === "boolean" ? args.syncCsdn : false,
       syncJuejin: typeof args.syncJuejin === "boolean" ? args.syncJuejin : false,
+      syncWechatMp: typeof args.syncWechatMp === "boolean" ? args.syncWechatMp : false,
       autoPublish: true,
     });
     const data = mutationData(result, "Content plan creation failed");
@@ -264,7 +484,7 @@ export class ContentAgentToolsMapper implements AgentContentToolsPort {
       for (const key of ["topic", "topics", "triggerTime", "triggerTimes", "timezone", "audience", "tone"] as const) {
         if (Object.hasOwn(args, key)) patch[key] = args[key];
       }
-      for (const key of ["syncCsdn", "syncJuejin"] as const) {
+      for (const key of ["syncCsdn", "syncJuejin", "syncWechatMp"] as const) {
         if (typeof args[key] === "boolean") patch[key] = args[key];
       }
       if (!Object.keys(patch).length) throw new AgentContentContractError(400, "编辑计划时至少提供一个新值");
@@ -359,7 +579,19 @@ export class ContentAgentToolsMapper implements AgentContentToolsPort {
     const root = object(value);
     const status = typeof root?.code === "number" ? root.code : response.status;
     if (!response.ok || (status !== 200 && root?.code !== undefined)) {
-      throw new AgentContentContractError(status >= 400 && status <= 599 ? status : 503, "内容服务请求失败");
+      const normalizedStatus = status >= 400 && status <= 599 ? status : 503;
+      const upstreamMessage = typeof root?.message === "string"
+        ? root.message.trim().slice(0, 200)
+        : typeof root?.error === "string"
+          ? root.error.trim().slice(0, 200)
+          : "";
+      const safePath = path.split("?")[0] || path;
+      console.warn("agent.content_tools.http_error", { path: safePath, method, status: normalizedStatus, message: upstreamMessage || "内容服务请求失败" });
+      const detail = upstreamMessage ? `${normalizedStatus}：${upstreamMessage}` : `HTTP ${normalizedStatus}`;
+      throw new AgentContentContractError(
+        normalizedStatus,
+        `内容服务请求失败（${method} ${safePath} -> ${detail}）`,
+      );
     }
     return value;
   }

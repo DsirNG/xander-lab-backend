@@ -41,6 +41,9 @@ export class WechatLoginQrMapper implements WechatLoginQrRepository {
   async createPaymentQr(ticket: string): Promise<string | null> {
     return this.createQr(ticket, "pages/scan-payment/index");
   }
+  async createPaymentScheme(ticket: string): Promise<string | null> {
+    return this.createUrlScheme("pages/scan-payment/index", `ticket=${ticket}`);
+  }
   async createTrialEntryQr(page = "pages/main/index"): Promise<string | null> {
     return this.createQr("entry=trial", page, false, { envVersion: "trial", width: 320 });
   }
@@ -116,6 +119,80 @@ export class WechatLoginQrMapper implements WechatLoginQrRepository {
         return null;
       }
       return `data:${jpeg ? "image/jpeg" : "image/png"};base64,${encodeBase64(image)}`;
+    } catch (error) {
+      logQrFailure(context, stage, failureReason(error), { status, ...errorMetadata(error) });
+      return null;
+    }
+  }
+
+  private async createUrlScheme(
+    page: string,
+    query: string,
+    refreshToken = false,
+  ): Promise<string | null> {
+    const context: QrLogContext = {
+      traceId: this.traceId && /^[A-Za-z0-9_-]{1,128}$/.test(this.traceId) ? this.traceId : crypto.randomUUID(),
+      page: /^[A-Za-z0-9_/-]{1,128}$/.test(page) ? page : "invalid_page",
+    };
+    let stage = "credential";
+    let status: number | undefined;
+    try {
+      const credential = await this.credentials.resolve(
+        this.env.WECHAT_MINIAPP_APP_ID, this.env.WECHAT_MINIAPP_APP_SECRET,
+        this.env.WECHAT_CREDENTIAL_ENCRYPTION_KEY,
+      );
+      if (credential.kind !== "configured") {
+        logQrFailure(context, stage, credential.reason ?? credential.kind);
+        return null;
+      }
+      context.envVersion = credential.envVersion ?? "release";
+      const accessToken = await this.getAccessToken(credential.appId, credential.appSecret, context, refreshToken);
+      if (!accessToken) return null;
+      stage = "scheme_request";
+      const endpoint = new URL("https://api.weixin.qq.com/wxa/generatescheme");
+      endpoint.searchParams.set("access_token", accessToken);
+      const response = await fetch(endpoint, {
+        method: "POST",
+        headers: { "content-type": "application/json", accept: "application/json" },
+        body: JSON.stringify({
+          jump_wxa: {
+            path: page,
+            query,
+            env_version: context.envVersion,
+          },
+          is_expire: true,
+          expire_type: 0,
+          expire_time: Math.floor(Date.now() / 1000) + 600,
+        }),
+        signal: AbortSignal.timeout(10_000),
+      });
+      stage = "scheme_response";
+      status = response.status;
+      if (!response.ok) {
+        await logWechatFailure(context, stage, response);
+        return null;
+      }
+      const bytes = await readBoundedResponse(response, 16_384);
+      const payload: unknown = JSON.parse(new TextDecoder().decode(bytes));
+      if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+        logQrFailure(context, stage, "invalid_response", { status: response.status });
+        return null;
+      }
+      const body = payload as Record<string, unknown>;
+      const wechatCode = safeWechatCode(body.errcode);
+      if (wechatCode !== undefined && wechatCode !== 0) {
+        if (!refreshToken && [40001, 40014, 42001].includes(wechatCode)) {
+          console.warn(JSON.stringify({ event: "wechat_scheme_token_refresh", ...context, stage, status: response.status, wechatCode }));
+          return this.createUrlScheme(page, query, true);
+        }
+        logQrFailure(context, stage, "wechat_rejected", { status: response.status, wechatCode });
+        return null;
+      }
+      if (typeof body.openlink !== "string" || !body.openlink.startsWith("weixin://")) {
+        logQrFailure(context, stage, "invalid_scheme_response", { status: response.status, wechatCode });
+        return null;
+      }
+      return body.openlink;
     } catch (error) {
       logQrFailure(context, stage, failureReason(error), { status, ...errorMetadata(error) });
       return null;

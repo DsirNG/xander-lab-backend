@@ -5,11 +5,19 @@ import { PlatformCredentialError, type PlatformCredentialService } from "./platf
 
 /** Checks the owner's saved credential against the platform's authenticated account API. */
 export class PlatformConnectionService {
-  constructor(private readonly credentials: PlatformCredentialService, private readonly accounts: PlatformAccountPort) {}
+  constructor(
+    private readonly credentials: PlatformCredentialService,
+    private readonly accounts: PlatformAccountPort,
+    private readonly wechatVerifier?: { verifyDeveloperCredential(userId: number): Promise<unknown> },
+  ) {}
 
   async testConnection(userId: number, platform: "csdn" | "juejin" | "wechat_mp" = "csdn",
     wechatProfile?: { nickname: string | null; avatarUrl: string | null }) {
     if (platform === "wechat_mp") {
+      if (!wechatProfile && this.wechatVerifier) {
+        const verified = await this.wechatVerifier.verifyDeveloperCredential(userId);
+        if (verified) return verified;
+      }
       if (wechatProfile) return this.credentials.saveWechatAccountProfile(userId, { username: null, ...wechatProfile });
       const connection = await this.credentials.status(userId, platform);
       if (connection.status !== "AUTHORIZED") {

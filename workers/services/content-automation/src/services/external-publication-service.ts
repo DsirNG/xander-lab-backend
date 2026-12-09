@@ -9,7 +9,12 @@ import type {
 import { PlatformPublicationError } from "../mappers/platform-integration-publication-mapper.js";
 
 export class ExternalPublicationError extends Error {
-  constructor(readonly status: number, message: string, readonly code: string) {
+  constructor(
+    readonly status: number,
+    message: string,
+    readonly code: string,
+    readonly outcomeUnknown = false,
+  ) {
     super(message);
     this.name = "ExternalPublicationError";
   }
@@ -21,6 +26,10 @@ export class ExternalPublicationService {
     private readonly contentReader: ArticleContentReader,
     private readonly platform: PlatformPublicationPort,
     private readonly now: () => Date = () => new Date(),
+    private readonly mediaSigner?: {
+      signUrl: (url: string) => Promise<string>;
+      signContent: (content: string) => Promise<string>;
+    },
   ) {}
 
   async findSucceeded(userId: number, postId: number, platform: ExternalPublicationPlatform): Promise<BlogSyncResult | null> {
@@ -28,15 +37,37 @@ export class ExternalPublicationService {
     return this.repository.findSucceeded(userId, postId, platform);
   }
 
+  async getPlatformConnections(userId: number) {
+    if (!Number.isSafeInteger(userId) || userId < 1) {
+      throw new ExternalPublicationError(400, "站外同步请求参数非法", "INVALID_PUBLICATION_REQUEST");
+    }
+    if (!this.platform.getPlatformConnections) {
+      throw new ExternalPublicationError(503, "发布平台状态服务尚未配置", "PLATFORM_STATUS_UNAVAILABLE");
+    }
+    try {
+      return await this.platform.getPlatformConnections(userId);
+    } catch (error) {
+      if (error instanceof PlatformPublicationError) {
+        throw new ExternalPublicationError(error.status, error.message, "PLATFORM_STATUS_FAILED");
+      }
+      throw new ExternalPublicationError(503, "查询发布平台连接状态失败", "PLATFORM_STATUS_FAILED");
+    }
+  }
+
   async sync(
     userId: number,
     postId: number,
     platform: ExternalPublicationPlatform,
     juejinOptions: { categoryId?: string | null; tagIds?: string[] | null } = {},
+    options: { force?: boolean } = {},
   ): Promise<BlogSyncResult> {
     this.validate(userId, postId, platform);
+    const force = options.force === true;
+    if (force && platform !== "wechat_mp") {
+      throw new ExternalPublicationError(400, "仅微信公众号支持更新已同步的草稿；CSDN 与掘金重复同步会产生重复文章", "FORCE_SYNC_UNSUPPORTED");
+    }
     const existing = await this.repository.findSucceeded(userId, postId, platform);
-    if (existing) return existing;
+    if (existing && !force) return existing;
 
     const post = await this.repository.findOwnedPost(userId, postId);
     if (!post) throw new ExternalPublicationError(404, "文章不存在", "POST_NOT_FOUND");
@@ -58,19 +89,36 @@ export class ExternalPublicationService {
     const attemptToken = crypto.randomUUID();
     const leaseUntil = new Date(now.getTime() + 2 * 60_000).toISOString();
     const claimed = await this.repository.claimAttempt({
-      userId, postId, platform, attemptToken, now: nowText, leaseUntil,
+      userId, postId, platform, attemptToken, now: nowText, leaseUntil, allowSucceeded: force,
     });
     if (!claimed) {
-      const completed = await this.repository.findSucceeded(userId, postId, platform);
-      if (completed) return completed;
-      throw new ExternalPublicationError(409, "站外发布正在处理中", "PUBLICATION_IN_PROGRESS");
+      if (!force) {
+        const completed = await this.repository.findSucceeded(userId, postId, platform);
+        if (completed) return completed;
+      }
+      throw new ExternalPublicationError(409, "站外发布正在处理中", "PUBLICATION_IN_PROGRESS", true);
     }
 
     try {
-      const content = post.contentInline ?? (post.contentObjectKey
+      let content = post.contentInline ?? (post.contentObjectKey
         ? await this.contentReader.read(post.contentObjectKey)
         : null);
-      if (content === null) throw new ExternalPublicationError(422, "文章正文不可用", "POST_CONTENT_MISSING");
+      if (content === null) throw new ExternalPublicationError(422, "文章正文不可用", "POST_CONTENT_MISSING", false);
+      let coverImage = post.coverImage;
+      if (this.mediaSigner) {
+        if (coverImage) {
+          try {
+            coverImage = await this.mediaSigner.signUrl(coverImage);
+          } catch {
+            // Keep stored cover URL if signing is unavailable.
+          }
+        }
+        try {
+          content = await this.mediaSigner.signContent(content);
+        } catch {
+          // Keep stored content if signing is unavailable.
+        }
+      }
       const result = await this.platform.publish({
         userId,
         postId,
@@ -79,6 +127,7 @@ export class ExternalPublicationService {
           juejinCategoryId: juejinOptions.categoryId,
           juejinTagIds: juejinOptions.tagIds,
         } : {}),
+        ...(force && existing ? { existingExternalId: existing.externalId } : {}),
         post: {
           id: post.id,
           title: post.title,
@@ -86,12 +135,12 @@ export class ExternalPublicationService {
           content,
           category: post.category,
           categoryName: post.categoryName,
-          coverImage: post.coverImage,
+          coverImage,
           tags: post.tags,
         },
       });
       if (result.platform !== platform || !result.externalId.trim()) {
-        throw new ExternalPublicationError(502, "站外同步服务返回了无效结果", "INVALID_PLATFORM_RESULT");
+        throw new ExternalPublicationError(502, "站外同步服务返回了无效结果", "INVALID_PLATFORM_RESULT", true);
       }
       const saved = await this.repository.markSucceeded({
         userId, postId, platform, attemptToken, result, publishedAt: this.now().toISOString(),
@@ -99,27 +148,34 @@ export class ExternalPublicationService {
       if (!saved) {
         const completed = await this.repository.findSucceeded(userId, postId, platform);
         if (completed) return completed;
-        throw new ExternalPublicationError(409, "站外发布记录已被其他请求接管", "PUBLICATION_ATTEMPT_EXPIRED");
+        throw new ExternalPublicationError(409, "站外发布记录已被其他请求接管", "PUBLICATION_ATTEMPT_EXPIRED", true);
       }
       return result;
     } catch (error) {
       const typed = error instanceof ExternalPublicationError
         ? error
         : error instanceof ArticleContentTooLargeError
-          ? new ExternalPublicationError(413, "文章正文超过 Worker 传输限制", "POST_CONTENT_TOO_LARGE")
+          ? new ExternalPublicationError(413, "文章正文超过 Worker 传输限制", "POST_CONTENT_TOO_LARGE", false)
         : error instanceof PlatformPublicationError
-          ? new ExternalPublicationError(error.status, error.message, "PLATFORM_PUBLICATION_FAILED")
-          : new ExternalPublicationError(503, "站外同步暂时不可用", "PUBLICATION_FAILED");
+          ? new ExternalPublicationError(error.status, error.message, "PLATFORM_PUBLICATION_FAILED", error.outcomeUnknown)
+          : new ExternalPublicationError(503, "站外同步暂时不可用", "PUBLICATION_FAILED", true);
       try {
-        await this.repository.markFailed({
-          userId,
-          postId,
-          platform,
-          attemptToken,
-          errorCode: typed.code,
-          errorMessage: typed.message,
-          updatedAt: this.now().toISOString(),
-        });
+        if (force && existing) {
+          // A failed update must not erase the earlier successful sync record.
+          await this.repository.markSucceeded({
+            userId, postId, platform, attemptToken, result: existing, publishedAt: this.now().toISOString(),
+          });
+        } else {
+          await this.repository.markFailed({
+            userId,
+            postId,
+            platform,
+            attemptToken,
+            errorCode: typed.code,
+            errorMessage: typed.message,
+            updatedAt: this.now().toISOString(),
+          });
+        }
       } catch {
         // Keep the original failure; an expired lease must not mask the platform error.
       }
@@ -129,7 +185,7 @@ export class ExternalPublicationService {
 
   private validate(userId: number, postId: number, platform: string): asserts platform is ExternalPublicationPlatform {
     if (!Number.isSafeInteger(userId) || userId < 1 || !Number.isSafeInteger(postId) || postId < 1
-      || (platform !== "csdn" && platform !== "juejin")) {
+      || (platform !== "csdn" && platform !== "juejin" && platform !== "wechat_mp")) {
       throw new ExternalPublicationError(400, "站外同步请求参数非法", "INVALID_PUBLICATION_REQUEST");
     }
   }

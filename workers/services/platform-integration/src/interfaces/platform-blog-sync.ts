@@ -1,11 +1,13 @@
+export type SyncableBlogPlatform = "csdn" | "juejin" | "wechat_mp";
+
 export interface PlatformBlogSyncPort {
   sync(input: {
     userId: number;
     postId: number;
-    platform: "csdn" | "juejin";
+    platform: SyncableBlogPlatform;
     juejinCategoryId?: string | null;
     juejinTagIds?: string[] | null;
-  }): Promise<{ platform: "csdn" | "juejin"; externalId: string; url: string | null }>;
+  }): Promise<{ platform: SyncableBlogPlatform; externalId: string; url: string | null }>;
 }
 
 export class PlatformBlogSyncError extends Error {

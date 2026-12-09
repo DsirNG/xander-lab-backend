@@ -192,11 +192,11 @@ test("all service business settings ignore deployment values, including when man
     const db = testD1(new URL(`../../${owner}/migrations/`, import.meta.url));
     try {
       const env = { DB: db.binding, JWT_SECRET: "retained-trust-root", RUNTIME_SETTINGS_ENABLED: "true", RUNTIME_SETTINGS_ENCRYPTION_KEY: key,
-        ...Object.fromEntries(fields.map(field => [field.key, field.type === "boolean" ? "true" : "deployment-value"])) };
+        ...Object.fromEntries(fields.map(field => [field.key, field.type === "boolean" ? (field.defaultValue === "true" ? "false" : "true") : "deployment-value"])) };
       for (const enabled of ["true", "false"]) {
         const resolved = await resolveRuntimeSettings({ ...env, RUNTIME_SETTINGS_ENABLED: enabled }, owner);
         assert.equal(resolved.JWT_SECRET, "retained-trust-root");
-        for (const field of fields) assert.equal(resolved[field.key], field.type === "boolean" ? "false" : "", `${owner}:${field.key}`);
+        for (const field of fields) assert.equal(resolved[field.key], field.defaultValue ?? (field.type === "boolean" ? "false" : ""), `${owner}:${field.key}`);
       }
     } finally { db.close(); }
   }

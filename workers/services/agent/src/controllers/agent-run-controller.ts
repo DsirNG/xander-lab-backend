@@ -103,29 +103,44 @@ function streamResponse(
   const stream = new ReadableStream<Uint8Array>({
     start(controller) {
       const encoder = new TextEncoder();
+      const safeEnqueue = (chunk: string): boolean => {
+        if (!open) return false;
+        try {
+          controller.enqueue(encoder.encode(chunk));
+          return true;
+        } catch {
+          open = false;
+          stopHeartbeat();
+          return false;
+        }
+      };
+      const safeClose = () => {
+        if (!open) return;
+        open = false;
+        stopHeartbeat();
+        try {
+          controller.close();
+        } catch {
+          // Client stream already closed or errored; durable D1 events remain queryable via /events.
+        }
+      };
       // Acknowledge the claimed turn before model setup or the first persisted model event.
-      controller.enqueue(encoder.encode(sseFrame(null, "accepted", { runVersion })));
+      safeEnqueue(sseFrame(null, "accepted", { runVersion }));
       heartbeat = setInterval(() => {
-        if (open) controller.enqueue(encoder.encode(": heartbeat\n\n"));
+        safeEnqueue(": heartbeat\n\n");
       }, 15_000);
       const execution = run((id, eventType, data) => {
-        if (!open) return;
-        controller.enqueue(encoder.encode(sseFrame(id, eventType, data)));
+        if (!safeEnqueue(sseFrame(id, eventType, data))) return;
         // Billing and cleanup stay in waitUntil, while clients can finish on
         // the durable terminal event without waiting for those network calls.
         if (eventType === "complete" || eventType === "error") {
-          open = false;
-          stopHeartbeat();
-          controller.close();
+          safeClose();
         }
       }).catch(() => {
-        if (open) controller.enqueue(encoder.encode(sseFrame(null, "error", "智能体服务暂不可用")));
+        safeEnqueue(sseFrame(null, "error", "智能体服务暂不可用"));
       }).finally(() => {
         stopHeartbeat();
-        if (open) {
-          open = false;
-          controller.close();
-        }
+        safeClose();
       });
       context?.waitUntil(execution);
     },

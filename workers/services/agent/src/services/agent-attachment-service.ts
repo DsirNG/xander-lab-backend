@@ -134,6 +134,26 @@ export class AgentAttachmentService {
     return { bytes, name: row.name, contentType: row.contentType };
   }
 
+  /** Reads owner-verified bytes for any attachment (documents, PDFs, spreadsheets, or images) for isolated sandbox execution. */
+  async readOwnedBytes(userId: number, attachmentId: number, signal?: AbortSignal) {
+    signal?.throwIfAborted();
+    const row = await this.repository.findOwned(userId, attachmentId);
+    if (!row) throw new AgentAttachmentError("附件不存在或不属于当前用户", 404);
+    if (row.size <= 0 || row.size > MAX_BYTES) throw new AgentAttachmentError("附件大小无效", 413);
+    if (!row.objectKey.startsWith("content-media/")) {
+      const bytes = await this.storage.read(row.objectKey, row.size);
+      if (bytes.byteLength !== row.size) throw new AgentAttachmentError("附件内容不完整", 502);
+      return { bytes, name: row.name, contentType: row.contentType };
+    }
+    const ref = await this.reference(row, userId);
+    const fetchSignal = signal ? AbortSignal.any([signal, AbortSignal.timeout(20_000)]) : AbortSignal.timeout(20_000);
+    const res = await fetch(ref.url, { redirect: "follow", signal: fetchSignal });
+    if (!res.ok || !res.body) throw new AgentAttachmentError("附件内容不完整", 502);
+    const buf = new Uint8Array(await res.arrayBuffer());
+    if (buf.byteLength === 0 || buf.byteLength > MAX_BYTES) throw new AgentAttachmentError("附件大小无效", 413);
+    return { bytes: buf, name: row.name, contentType: row.contentType };
+  }
+
   /** Resolve metadata before reading or converting; converter caches by original content hash. */
   async previewOwned(userId: number, attachmentId: number) {
     const row = await this.repository.findOwned(userId, attachmentId);

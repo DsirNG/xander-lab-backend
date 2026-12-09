@@ -1,6 +1,7 @@
 export interface AgentImageAsset {
   id: number;
   url: string;
+  publicUrl?: string;
   width: number | null;
   height: number | null;
   contentType: string;

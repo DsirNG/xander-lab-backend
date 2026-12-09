@@ -26,6 +26,7 @@ export interface Field {
   type: FieldType;
   max?: number;
   min?: number;
+  defaultValue?: string;
 }
 const field = (
   key: string,
@@ -131,12 +132,14 @@ export const SETTINGS_FIELDS: Record<SettingsOwner, Field[]> = {
     field("PPT_RENDERER_TOKEN", "secret"),
     field("DOCUMENT_CONVERTER_URL", "url"),
     field("DOCUMENT_CONVERTER_TOKEN", "secret"),
+    field("CODE_SANDBOX_URL", "url"),
+    field("CODE_SANDBOX_TOKEN", "secret"),
     field("STORAGE_SERVICE_URL", "url"),
     field("STORAGE_SERVICE_TOKEN", "secret"),
     field("STORAGE_ADMIN_TOKEN", "secret"),
     field("STORAGE_SERVICE_ENABLED", "boolean"),
     field("AGENT_CHAT_ENABLED", "boolean"),
-    field("AGENT_MINIAPP_CHAT_ENABLED", "boolean"),
+    { ...field("AGENT_MINIAPP_CHAT_ENABLED", "boolean"), defaultValue: "true" },
     field("AGENT_MCP_CLIENT_ENABLED", "boolean"),
     field("AGENT_WEB_SEARCH_ENABLED", "boolean"),
     field("TAVILY_API_KEY", "secret"),
@@ -199,6 +202,10 @@ export const SETTINGS_FIELDS: Record<SettingsOwner, Field[]> = {
     field("JUEJIN_API_BASE_URL", "url"),
     field("JUEJIN_DEFAULT_AID"),
     field("JUEJIN_CATALOG_FRESHNESS_HOURS", "integer", 8760, 1),
+    field("WECHAT_MP_API_BASE_URL", "url"),
+    field("WECHAT_MP_PROXY_TOKEN", "secret"),
+    field("WECHAT_MP_EGRESS_IP"),
+    field("WECHAT_MP_PUBLIC_WEBHOOK_BASE_URL", "url"),
   ],
   "bloghtml-preview": [
     ...oss,
@@ -239,6 +246,7 @@ const RUNTIME_SETTING_KEYS = new Set([
   "GATEWAY_MAINTENANCE_MESSAGE", "STORAGE_SERVICE_URL", "STORAGE_SERVICE_TOKEN",
   "STORAGE_SERVICE_ENABLED", "STORAGE_ADMIN_TOKEN", "PPT_RENDERER_URL",
   "PPT_RENDERER_TOKEN", "DOCUMENT_CONVERTER_URL", "DOCUMENT_CONVERTER_TOKEN",
+  "CODE_SANDBOX_URL", "CODE_SANDBOX_TOKEN",
   "AGENT_CHAT_ENABLED", "AGENT_MINIAPP_CHAT_ENABLED", "AGENT_MCP_CLIENT_ENABLED", "WEATHER_USER_AGENT", "WEATHER_GEOCODING_URL",
   "WEATHER_FORECAST_URL", "RECITATION_ENABLED", "RECITATION_MAX_AUDIO_BYTES",
   "RECITATION_WORKER_BATCH_SIZE", "RECITATION_STALE_CLAIM_SECONDS",
@@ -260,7 +268,7 @@ export function settingsSection(key: string): SettingsSection {
   if (key.includes("OSS") || key === "AGENT_MEDIA_PUBLIC_BASE_URL" || key === "CONTENT_MEDIA_PUBLIC_BASE_URL" || key === "PLATFORM_FILE_ACCESS_URL" || key === "BLOG_HTML_PREVIEW_STORAGE_MODE") return "storage";
   if (key.startsWith("AGENT_MODEL_") || key.startsWith("AGENT_IMAGE_MODEL_") || key === "ADMIN_MODEL_GATEWAY_ENABLED") return "models";
   if (key === "TAVILY_API_KEY" || key.includes("WEB_SEARCH_ENABLED")) return "search";
-  if ((key.startsWith("PLATFORM_CSDN_") && !key.endsWith("TIMEOUT_SECONDS")) || key.startsWith("MCP_") || key === "JUEJIN_DEFAULT_AID") return "platform";
+  if ((key.startsWith("PLATFORM_CSDN_") && !key.endsWith("TIMEOUT_SECONDS")) || key.startsWith("MCP_") || key === "JUEJIN_DEFAULT_AID" || key.startsWith("WECHAT_MP_")) return "platform";
   throw new Error(`Setting requires an explicit editing owner: ${key}`);
 }
 
@@ -660,6 +668,36 @@ class RuntimeSettingsService {
   async overrides() {
     return this.read(await this.repository.find());
   }
+  async revealSecret(key: string): Promise<{ key: string; value: string }> {
+    if (!isRuntimeEnabled(this.env))
+      throw new RuntimeSettingsError(503, "Runtime settings are not enabled");
+    const spec = fieldsFor(this.owner).find((f) => f.key === key && f.type === "secret");
+    if (!spec)
+      throw new RuntimeSettingsError(400, "Invalid secret setting key");
+    const [row, sharedRow] = await Promise.all([
+      this.repository.find(),
+      this.repository.findShared(),
+    ]);
+    const [values, sharedValues] = await Promise.all([
+      this.read(row),
+      this.readShared(sharedRow),
+    ]);
+    const localStorage = storageConnectionIsLocal(values);
+    const canInheritShared = !(
+      localStorage && storageConnectionKeys.some((k) => k === key)
+    );
+    const rawEnv = this.env as unknown as Record<string, unknown>;
+    const envValue = typeof rawEnv[key] === "string" ? (rawEnv[key] as string) : "";
+    const resolved =
+      (Object.hasOwn(values, key) && values[key] !== "" ? values[key] : undefined) ??
+      (canInheritShared && Object.hasOwn(sharedValues, key) && sharedValues[key] !== ""
+        ? sharedValues[key]
+        : undefined) ??
+      (envValue !== "" ? envValue : undefined);
+    if (!resolved)
+      throw new RuntimeSettingsError(404, "Secret is not configured");
+    return { key, value: resolved };
+  }
   async view(section?: SettingsSectionFilter) {
     const [row, sharedRow, ready] = await Promise.all([
       this.repository.find(),
@@ -1037,6 +1075,7 @@ const clusterService = (
 
 /** Only persisted administration values may populate editable business fields. */
 function unconfiguredValue(spec: Field): string {
+  if (spec.defaultValue !== undefined) return spec.defaultValue;
   return spec.type === "boolean" ? "false" : "";
 }
 
@@ -1184,6 +1223,22 @@ export async function handleRuntimeSettings(
     }
   }
 
+  if (pathname === "/internal/admin/reveal-runtime-setting") {
+    if (request.method !== "POST") return apiError(405, "Method not allowed");
+    const payload = await readSettingsBody(request);
+    if (payload instanceof Response) return payload;
+    if (typeof payload.key !== "string" || !payload.key.trim()) {
+      return apiError(400, "Invalid secret setting key");
+    }
+    try {
+      return adminSuccess(await service(env, owner).revealSecret(payload.key.trim()));
+    } catch (error) {
+      return error instanceof RuntimeSettingsError
+        ? apiError(error.status, error.message)
+        : apiError(503, "Runtime settings are unavailable");
+    }
+  }
+
   const section = publicSection(pathname, owner);
   if (!section) return null;
   const admin = await authorize();
@@ -1243,6 +1298,26 @@ export async function handleControlPlaneSettings(
         await service(env, "core").applySharedPush(result.revision, rawValues);
       }
       return adminSuccess({ ...result, values: rawValues });
+    } catch (error) {
+      return error instanceof RuntimeSettingsError
+        ? apiError(error.status, error.message)
+        : apiError(503, "Runtime settings are unavailable");
+    }
+  }
+
+  const revealMatch = pathname.match(
+    /^\/internal\/admin\/reveal-cluster-setting\/(shared|gateway)$/,
+  );
+  if (revealMatch) {
+    if (request.method !== "POST") return apiError(405, "Method not allowed");
+    const scope = revealMatch[1] as ControlPlaneOwner;
+    const payload = await readSettingsBody(request);
+    if (payload instanceof Response) return payload;
+    if (typeof payload.key !== "string" || !payload.key.trim()) {
+      return apiError(400, "Invalid secret setting key");
+    }
+    try {
+      return adminSuccess(await clusterService(env, scope).revealSecret(payload.key.trim()));
     } catch (error) {
       return error instanceof RuntimeSettingsError
         ? apiError(error.status, error.message)

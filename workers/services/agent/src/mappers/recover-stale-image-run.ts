@@ -74,32 +74,46 @@ export async function recoverStaleImageRun(
 
   if (row.status !== "running") return false;
   const startedMs = Date.parse(row.runStartedAt ?? row.updatedAt);
-  if (!(startedMs < now - GENERAL_STALE_MS)) return false;
+  const updatedMs = Date.parse(row.updatedAt ?? row.runStartedAt ?? "");
+  if (!(startedMs < now - GENERAL_STALE_MS) || (Number.isFinite(updatedMs) && updatedMs >= now - GENERAL_STALE_MS)) return false;
 
-  if (startedMs < now - IMAGE_STALE_MS) {
+  if (startedMs < now - IMAGE_STALE_MS && (!Number.isFinite(updatedMs) || updatedMs < now - IMAGE_STALE_MS)) {
     const imageCutoff = new Date(now - IMAGE_STALE_MS).toISOString();
-    const imagePredicate = `id = ? AND user_id = ? AND run_version = ? AND status = 'running'
+    const imagePredicate = `id = ? AND user_id = ? AND run_version = ? AND status = 'running' AND updated_at < ?
       AND EXISTS (SELECT 1 FROM agent_event e WHERE e.conversation_id = agent_conversation.id
         AND e.run_version = agent_conversation.run_version AND e.event_type = 'tool_start'
         AND json_valid(e.data_content)
         AND json_extract(e.data_content, '$.tool') IN ('image_generate', 'prepare_presentation_image'))
       AND NOT EXISTS (SELECT 1 FROM agent_event e WHERE e.conversation_id = agent_conversation.id
         AND e.run_version = agent_conversation.run_version AND e.event_type <> 'error' AND e.created_at >= ?)`;
-    const imageParams = [row.id, row.userId, row.runVersion, imageCutoff];
-    const imageResults = await db.batch([
+    const imageParams = [row.id, row.userId, row.runVersion, imageCutoff, imageCutoff];
+    const imageStatements = [];
+    if (await hasApprovalTables(db)) {
+      imageStatements.push(
+        db.prepare(`UPDATE agent_tool_invocation
+          SET status = 'FAILED', error_message = ?,
+              completed_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
+              updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+          WHERE conversation_id = ? AND run_version = ? AND status = 'RUNNING'
+            AND EXISTS (SELECT 1 FROM agent_conversation WHERE ${imagePredicate})`)
+          .bind(IMAGE_MESSAGE, row.id, row.runVersion, ...imageParams),
+      );
+    }
+    imageStatements.push(
       db.prepare(`INSERT INTO agent_event (conversation_id, run_version, event_type, data_content)
         SELECT id, run_version, 'error', ? FROM agent_conversation WHERE ${imagePredicate}`)
         .bind(JSON.stringify(IMAGE_MESSAGE), ...imageParams),
       db.prepare(`UPDATE agent_conversation SET status = 'failed', error_message = ?, cancel_requested = 0,
         last_completed_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
         updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE ${imagePredicate}`).bind(IMAGE_MESSAGE, ...imageParams),
-    ]);
-    if (imageResults[1].meta.changes === 1) return true;
+    );
+    const imageResults = await db.batch(imageStatements);
+    if (imageResults.at(-1)?.meta.changes === 1) return true;
   }
 
   const imageWindowCutoff = new Date(now - IMAGE_STALE_MS).toISOString();
   const generalCutoff = new Date(now - GENERAL_STALE_MS).toISOString();
-  const generalPredicate = `id = ? AND user_id = ? AND run_version = ? AND status = 'running'
+  const generalPredicate = `id = ? AND user_id = ? AND run_version = ? AND status = 'running' AND updated_at < ?
     AND NOT EXISTS (
       SELECT 1 FROM agent_event s WHERE s.conversation_id = agent_conversation.id
         AND s.run_version = agent_conversation.run_version AND s.event_type = 'tool_start'
@@ -114,14 +128,27 @@ export async function recoverStaleImageRun(
     )
     AND NOT EXISTS (SELECT 1 FROM agent_event e WHERE e.conversation_id = agent_conversation.id
       AND e.run_version = agent_conversation.run_version AND e.event_type <> 'error' AND e.created_at >= ?)`;
-  const generalParams = [row.id, row.userId, row.runVersion, imageWindowCutoff, generalCutoff];
-  const generalResults = await db.batch([
+  const generalParams = [row.id, row.userId, row.runVersion, generalCutoff, imageWindowCutoff, generalCutoff];
+  const generalStatements = [];
+  if (await hasApprovalTables(db)) {
+    generalStatements.push(
+      db.prepare(`UPDATE agent_tool_invocation
+        SET status = 'FAILED', error_message = ?,
+            completed_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
+            updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+        WHERE conversation_id = ? AND run_version = ? AND status = 'RUNNING'
+          AND EXISTS (SELECT 1 FROM agent_conversation WHERE ${generalPredicate})`)
+        .bind(GENERAL_MESSAGE, row.id, row.runVersion, ...generalParams),
+    );
+  }
+  generalStatements.push(
     db.prepare(`INSERT INTO agent_event (conversation_id, run_version, event_type, data_content)
       SELECT id, run_version, 'error', ? FROM agent_conversation WHERE ${generalPredicate}`)
       .bind(JSON.stringify(GENERAL_MESSAGE), ...generalParams),
     db.prepare(`UPDATE agent_conversation SET status = 'failed', error_message = ?, cancel_requested = 0,
       last_completed_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
       updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE ${generalPredicate}`).bind(GENERAL_MESSAGE, ...generalParams),
-  ]);
-  return generalResults[1].meta.changes === 1;
+  );
+  const generalResults = await db.batch(generalStatements);
+  return generalResults.at(-1)?.meta.changes === 1;
 }

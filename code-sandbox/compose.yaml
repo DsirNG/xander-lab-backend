@@ -1,0 +1,20 @@
+services:
+  code-sandbox:
+    build: .
+    restart: unless-stopped
+    environment:
+      CODE_SANDBOX_TOKEN: ${CODE_SANDBOX_TOKEN:?Set a random service credential}
+      SANDBOX_MAX_CONCURRENCY: ${SANDBOX_MAX_CONCURRENCY:-1}
+    read_only: true
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,size=192m,mode=1777
+    mem_limit: 512m
+    cpus: 1.5
+    pids_limit: 128
+    cap_drop: [ALL]
+    cap_add: [SETUID, SETGID]
+    networks: [sandbox]
+
+networks:
+  sandbox:
+    internal: true

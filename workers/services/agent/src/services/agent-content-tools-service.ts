@@ -12,8 +12,9 @@ const EMAIL_REMINDER_FREQUENCIES = new Set(["ONCE", "DAILY", "WEEKLY", "MONTHLY"
 
 const MUTATION_FIELDS: Record<string, readonly string[]> = {
   create_blog_draft: ["title", "summary", "content", "categoryId", "tags", "coverImage"],
-  schedule_plan: ["topic", "topics", "triggerTimes", "triggerTime", "timezone", "audience", "tone", "syncCsdn", "syncJuejin"],
-  update_plan: ["planId", "action", "topic", "topics", "triggerTimes", "triggerTime", "timezone", "audience", "tone", "syncCsdn", "syncJuejin"],
+  update_blog_draft: ["postId", "title", "summary", "content", "categoryId", "tags", "coverImage"],
+  schedule_plan: ["topic", "topics", "triggerTimes", "triggerTime", "timezone", "audience", "tone", "syncCsdn", "syncJuejin", "syncWechatMp"],
+  update_plan: ["planId", "action", "topic", "topics", "triggerTimes", "triggerTime", "timezone", "audience", "tone", "syncCsdn", "syncJuejin", "syncWechatMp"],
   create_plan_series: ["title", "topic", "days", "topics", "startDate", "triggerTime", "timezone", "audience", "tone", "platforms", "publishMode", "aiOption"],
   update_plan_series: ["seriesId", "title", "topic", "days", "topics", "startDate", "triggerTime", "timezone", "audience", "tone", "platforms", "publishMode", "aiOption"],
   activate_plan_series: ["seriesId"],
@@ -49,9 +50,19 @@ export class AgentContentToolsService {
     return toolName === "activate_plan_series" || toolName === "retry_plan_series"
       || (toolName === "update_plan" && (
         ["CANCEL", "CANCELLED", "DELETE", "RESUME"].includes(action)
-        || (action === "EDIT" && (args.syncCsdn === true || args.syncJuejin === true))
+        || (action === "EDIT" && (args.syncCsdn === true || args.syncJuejin === true || args.syncWechatMp === true))
       ))
       || (toolName === "update_email_reminder" && action === "DELETE");
+  }
+
+  async getPostSummary(userId: number, postId: number) {
+    safeUser(userId);
+    if (!this.content.getPostSummary) return null;
+    try {
+      return await this.content.getPostSummary(userId, postId);
+    } catch {
+      return null;
+    }
   }
 
   async execute(userId: number, toolName: string, input: unknown): Promise<AgentContentQueryResult> {
@@ -79,13 +90,32 @@ export class AgentContentToolsService {
     try {
       switch (toolName) {
         case "query_posts": return await this.content.queryPosts(userId, args);
+        case "get_blog_post": {
+          if (!this.content.getBlogPost) throw new AgentContentToolsError(503, "文章正文查询服务尚未配置");
+          return await this.content.getBlogPost(userId, args);
+        }
+        case "query_media_assets": {
+          if (!this.content.queryMediaAssets) throw new AgentContentToolsError(503, "媒体素材查询服务尚未配置");
+          return await this.content.queryMediaAssets(userId, args);
+        }
         case "query_plans": return await this.content.queryPlans(userId, args);
         case "query_plan_series": return await this.content.queryPlanSeries(userId, args);
         case "query_email_reminders": return await this.content.queryEmailReminders(userId, args);
         case "query_unsynced_posts": return await this.content.queryUnsyncedPosts(userId, args);
+        case "query_platform_connections": {
+          if (!this.content.queryPlatformConnections) {
+            throw new AgentContentToolsError(503, "平台连接状态查询服务尚未配置");
+          }
+          return await this.content.queryPlatformConnections(userId);
+        }
         case "create_blog_draft": {
           AgentContentToolsService.validateMutationArguments(toolName, args);
           return await this.content.createBlogDraft(userId, args, invocationId || crypto.randomUUID());
+        }
+        case "update_blog_draft": {
+          if (!this.content.updateBlogDraft) throw new AgentContentToolsError(503, "文章更新服务尚未配置");
+          AgentContentToolsService.validateMutationArguments(toolName, args);
+          return await this.content.updateBlogDraft(userId, args);
         }
         case "schedule_plan":
         case "email_reminder":
@@ -150,6 +180,21 @@ function validateMutation(toolName: string, args: Record<string, unknown>): void
   if (toolName === "create_blog_draft" && (typeof args.title !== "string" || !args.title.trim()
     || typeof args.content !== "string" || !args.content.trim())) {
     throw new AgentContentToolsError(400, "博客草稿需要真实的标题和正文；不能只使用文件名或占位提示");
+  }
+  if (toolName === "update_blog_draft") {
+    if (!Number.isSafeInteger(args.postId) || (args.postId as number) < 1) {
+      throw new AgentContentToolsError(400, "更新草稿需要有效的文章 ID（postId）");
+    }
+    const patchKeys = ["title", "summary", "content", "categoryId", "tags", "coverImage"] as const;
+    if (!patchKeys.some((key) => args[key] !== undefined)) {
+      throw new AgentContentToolsError(400, "更新草稿时至少需要提供一个修改字段");
+    }
+    if (args.title !== undefined && (typeof args.title !== "string" || !args.title.trim() || args.title.trim().length > 300)) {
+      throw new AgentContentToolsError(400, "文章标题不能为空且不超过 300 个字符");
+    }
+    if (args.content !== undefined && (typeof args.content !== "string" || !args.content.trim())) {
+      throw new AgentContentToolsError(400, "更新后的文章正文不能为空");
+    }
   }
   if (toolName === "schedule_plan" && (typeof args.topic !== "string" || !args.topic.trim() || args.topic.length > 120)) {
     throw new AgentContentToolsError(400, "文章主题不能为空且不能超过 120 个字符");

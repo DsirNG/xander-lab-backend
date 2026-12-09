@@ -23,7 +23,7 @@ export interface BlogPlanSeries {
   startDate: string;
   triggerTime: string;
   timezone: string;
-  platforms: Array<"local" | "csdn" | "juejin">;
+  platforms: Array<"local" | "csdn" | "juejin" | "wechat_mp">;
   publishMode: BlogPlanSeriesMode;
   status: BlogPlanSeriesStatus;
   totalItems?: number;
