@@ -4,6 +4,7 @@ import { DEFAULT_JUEJIN_TAG_ID } from "./juejin-catalog-service.js";
 import type { PlatformCredentialService } from "./platform-credential-service.js";
 import { PlatformCredentialError } from "./platform-credential-service.js";
 import { JuejinCatalogProviderError } from "../interfaces/juejin-catalog-port.js";
+import { stripWechatHtmlToMarkdown } from "../mappers/wechat-html-utils.js";
 
 export interface JuejinPublicationRequest {
   userId: number;
@@ -53,10 +54,11 @@ export class JuejinPublicationService {
         || null;
       const categoryId = await this.catalog.resolveCategoryId(categoryCandidate);
       const tagIds = await this.resolveTags(request.tagIds ?? request.post.tags ?? []);
+      const cleanMarkdown = stripWechatHtmlToMarkdown(request.post.content);
       const draftId = await this.provider.createDraft(credential, {
         title: request.post.title.trim(),
-        briefContent: this.buildBrief(request.post.summary ?? "", request.post.content),
-        markdownContent: request.post.content,
+        briefContent: this.buildBrief(request.post.summary ?? "", cleanMarkdown),
+        markdownContent: cleanMarkdown,
         categoryId,
         tagIds,
         coverImage: request.post.coverImage?.trim() ?? "",

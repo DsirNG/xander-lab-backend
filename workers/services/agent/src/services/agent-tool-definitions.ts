@@ -391,7 +391,7 @@ export const READ_SKILL_TOOL: AgentFunctionTool = {
 export const CONTENT_MUTATION_TOOLS: AgentFunctionTool[] = [
   {
     name: "create_blog_draft",
-    description: "把全新撰写的完整博客内容首次保存为当前用户的本地博客草稿。注意：如果当前对话已经创建过这篇草稿、或用户要求修改/补充配图/调整已有草稿，必须调用 update_blog_draft 原地更新，严禁反复调用 create_blog_draft 产生多篇同名重复草稿。此工具只创建草稿，不直接公开发布，也不调用外部平台。必须有真实的 title 和 content；如果只有文件名而没有文件正文，先请用户提供正文，不得生成占位文章或把错误提示保存成草稿。content 默认必须使用纯标准 Markdown 撰写（包括公众号文章，站内预览与同步微信公众号草稿箱会自动套用干净的公众号排版，这样同一篇草稿可无缝兼容本站网页、微信公众号、CSDN 与掘金，严禁擅自用 <section style=\"...\"> 或 <p style=\"...\"> 包裹正文）。只有当用户明确提出特殊视觉定制（如要求某句标红、导语斜体变色）时，才可局部使用少量安全的内联 HTML（不要手写 script、事件属性或伪造微信原生的「喜欢作者」赞赏按钮和可点击公众号名片）。",
+    description: "把全新撰写的完整博客内容首次保存为当前用户的本地博客草稿。注意：如果当前对话已经创建过这篇草稿、或用户要求修改/补充配图/调整已有草稿，必须调用 update_blog_draft 原地更新，严禁反复调用 create_blog_draft 产生多篇同名重复草稿。此工具只创建草稿，不直接公开发布，也不调用外部平台。必须有真实的 title 和 content；如果只有文件名而没有文件正文，先请用户提供正文，不得生成占位文章或把错误提示保存成草稿。content 支持「单份稿 + 可剥离微信排版规范」：写普通技术文章用纯标准 Markdown 即可；写微信公众号文章或用户要求自定义视觉、配色、导语、卡片、引用、表格风格时，可自由搭配安全的语义标签（section/div/p/span/strong/em/blockquote/table/h2/h3/br/hr 等）与内联 style（严禁 <style>、class、<script> 和事件属性；底色优先透明或低饱和半透明 rgba(...) 以兼容微信暗色模式；仅微信展示的引导/装饰块统一用 <section data-wechat-only=\"1\">...</section> 包裹，本站网页、CSDN 与掘金会自动隐藏剔除微信专属块并剥离内联样式，无需拆分两份稿）。",
     parameters: { type: "object", properties: {
       title: { type: "string", minLength: 1, maxLength: 300 }, summary: { type: "string", maxLength: 2000 },
       content: { type: "string", minLength: 1, maxLength: 2000000 },
