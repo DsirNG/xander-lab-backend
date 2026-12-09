@@ -3,7 +3,11 @@ import type { CsdnArticleInput, CsdnPublicationPort, CsdnPublicationResult } fro
 import { CsdnProviderError } from "../interfaces/csdn-publication-port.js";
 import type { PlatformEnvironment } from "../interfaces/platform-environment.js";
 import type { PlatformAccountPort, PlatformAccountProfile } from "../interfaces/platform-account-port.js";
-import { normalizeHtmlImagesToMarkdown, stripWechatOnlyBlocks } from "./wechat-html-utils.js";
+import {
+  normalizeHtmlImagesToMarkdown,
+  normalizeHtmlLinksToMarkdown,
+  stripWechatOnlyBlocks,
+} from "./wechat-html-utils.js";
 
 const API_ORIGIN = "https://bizapi.csdn.net";
 const SAVE_PATH = "/blog-console-api/v1/postedit/saveArticle";
@@ -215,7 +219,9 @@ export class CsdnPublicationMapper implements CsdnPublicationPort, PlatformAccou
       return `<img src="${escapeHtml(source)}" alt="${escapeHtml(token.text)}"${title}>`;
     };
     parser = new Marked({ gfm: true, renderer });
-    const converted = parser.parse(normalizeHtmlImagesToMarkdown(stripWechatOnlyBlocks(input.content)));
+    const converted = parser.parse(
+      normalizeHtmlLinksToMarkdown(normalizeHtmlImagesToMarkdown(stripWechatOnlyBlocks(input.content))),
+    );
     if (typeof converted !== "string") throw new CsdnProviderError(false, "文章格式无法转换");
 
     const originalUrl = `https://dinqor.cn/blog/${input.postId}`;

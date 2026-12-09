@@ -92,11 +92,30 @@ export function normalizeHtmlImagesToMarkdown(input: string): string {
 }
 
 /**
+ * Converts inline `<a href="https://...">label</a>` tags outside code fences into
+ * standard Markdown links `[label](href)` so WeChat renders footnotes and CSDN/Juejin
+ * render clean links. Unsafe/non-http(s) links are unwrapped to plain text.
+ */
+export function normalizeHtmlLinksToMarkdown(input: string): string {
+  return transformOutsideCodeFences(input, (chunk) =>
+    chunk.replace(/<a\b([^>]*)>([\s\S]*?)<\/a>/gi, (_full, rawAttrs: string, inner: string) => {
+      const href = extractHtmlAttr(rawAttrs || "", "href").trim();
+      const label = inner.replace(/<[^>]+>/g, "").replace(/\s+/g, " ").trim();
+      if (!/^https?:\/\//i.test(href)) return label;
+      const safeLabel = (label || href).replace(/[\r\n\[\]]+/g, " ");
+      return `[${safeLabel}](${href})`;
+    }),
+  );
+}
+
+/**
  * Converts WeChat-authored safe inline HTML back into clean standard Markdown for
  * Markdown-native platforms such as Juejin, while stripping `data-wechat-only` blocks.
  */
 export function stripWechatHtmlToMarkdown(input: string): string {
-  const withoutWechatOnly = normalizeHtmlImagesToMarkdown(stripWechatOnlyBlocks(input));
+  const withoutWechatOnly = normalizeHtmlLinksToMarkdown(
+    normalizeHtmlImagesToMarkdown(stripWechatOnlyBlocks(input)),
+  );
   return transformOutsideCodeFences(withoutWechatOnly, (chunk) => {
     const converted = chunk.replace(
       /<(\/?)([a-zA-Z][a-zA-Z0-9-]*)(\s[^<>]*)?(\/?)>/g,

@@ -225,7 +225,35 @@ export function renderWechatMpHtml(markdown: string, imageMap: ReadonlyMap<strin
   const referenceIndex = new Map<string, number>();
   let sectionIndex = 0;
 
-  renderer.html = ({ text }: Tokens.HTML | Tokens.Tag) => sanitizeWechatInlineHtml(text, imageMap);
+  const formatWechatLink = (labelHtml: string, rawHref: string): string => {
+    const safe = safeRemoteUrl(rawHref);
+    if (!safe) return labelHtml;
+    try {
+      const parsed = new URL(safe);
+      if (parsed.hostname === "mp.weixin.qq.com") {
+        return `<a href="${escapeHtml(safe)}" style="color:#2563eb;text-decoration:none;">${labelHtml}</a>`;
+      }
+    } catch { /* Fall through to footnote rendering. */ }
+    let idx = referenceIndex.get(safe);
+    if (!idx) {
+      idx = references.length + 1;
+      referenceIndex.set(safe, idx);
+      references.push({ label: labelHtml.replace(/<[^>]+>/g, "").trim() || safe, href: safe });
+    }
+    return `<span style="color:#0f172a;border-bottom:1px dashed #64748b;">${labelHtml}<sup style="color:#64748b;font-size:11px;">[${idx}]</sup></span>`;
+  };
+
+  renderer.html = ({ text }: Tokens.HTML | Tokens.Tag) => {
+    const withFootnotes = text.replace(
+      /<a\b([^>]*)>([\s\S]*?)<\/a>/gi,
+      (_full, rawAttrs: string, inner: string) => {
+        const href = extractAttr(rawAttrs || "", "href").trim();
+        const safeInner = sanitizeWechatInlineHtml(inner, imageMap);
+        return formatWechatLink(safeInner, href);
+      },
+    );
+    return sanitizeWechatInlineHtml(withFootnotes, imageMap);
+  };
   renderer.heading = function ({ tokens, depth }: Tokens.Heading) {
     const inner = this.parser.parseInline(tokens);
     if (depth === 1) {
@@ -294,22 +322,7 @@ export function renderWechatMpHtml(markdown: string, imageMap: ReadonlyMap<strin
     return `<section style="margin:22px 0;text-align:center;"><img src="${escapeHtml(wechatUrl)}" alt="${escapeHtml(showCaption ? trimmedAlt : "")}" style="display:block;margin:0 auto;max-width:100%;height:auto;border-radius:10px;border:1px solid #e2e8f0;" />${caption}</section>`;
   };
   renderer.link = function ({ href, tokens }: Tokens.Link) {
-    const label = this.parser.parseInline(tokens);
-    const safe = safeRemoteUrl(href);
-    if (!safe) return label;
-    try {
-      const parsed = new URL(safe);
-      if (parsed.hostname === "mp.weixin.qq.com") {
-        return `<a href="${escapeHtml(safe)}" style="color:#2563eb;text-decoration:none;">${label}</a>`;
-      }
-    } catch { /* Fall through to footnote rendering. */ }
-    let idx = referenceIndex.get(safe);
-    if (!idx) {
-      idx = references.length + 1;
-      referenceIndex.set(safe, idx);
-      references.push({ label: label.replace(/<[^>]+>/g, "").trim() || safe, href: safe });
-    }
-    return `<span style="color:#0f172a;border-bottom:1px dashed #64748b;">${label}<sup style="color:#64748b;font-size:11px;">[${idx}]</sup></span>`;
+    return formatWechatLink(this.parser.parseInline(tokens), href);
   };
 
   const body = String(new Marked({ renderer, gfm: true }).parse(markdown));
