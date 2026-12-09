@@ -91,8 +91,10 @@ export class WechatMpService {
     const webhookBase = this.resolveWebhookBase(requestOrigin);
 
     if (!dev) {
-      const rememberedAppId = statusView.accountName && /^wx[0-9a-fA-F]{16}$/.test(statusView.accountName)
-        ? statusView.accountName
+      const binding = this.webhooks.findByUser ? await this.webhooks.findByUser(userId) : null;
+      const rememberedCandidate = binding?.appId || statusView.profile?.username || statusView.accountName || "";
+      const rememberedAppId = /^wx[0-9a-fA-F]{16}$/.test(rememberedCandidate)
+        ? rememberedCandidate
         : "";
       return {
         configured: false,

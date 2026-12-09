@@ -226,31 +226,30 @@ export function renderWechatMpHtml(markdown: string, imageMap: ReadonlyMap<strin
       const titleHtml = numberedMatch ? numberedMatch[2] : inner;
       return `<section style="margin:28px 0 14px;padding-bottom:8px;border-bottom:1px solid #f1f5f9;"><span style="display:inline-block;margin-right:8px;padding:1px 7px;background:#0f172a;color:#ffffff;border-radius:4px;font-size:12px;font-weight:700;line-height:1.5;vertical-align:middle;letter-spacing:0.5px;">${badge}</span><span style="font-size:17px;line-height:1.5;font-weight:700;color:#0f172a;vertical-align:middle;">${titleHtml}</span></section>`;
     }
-    return `<h3 style="margin:20px 0 10px;padding-left:9px;border-left:3px solid #2563eb;font-size:15.5px;line-height:1.5;font-weight:600;color:#0f172a;">${inner}</h3>`;
+    return `<h3 style="margin:20px 0 10px;padding-left:10px;border-left:3px solid #71717a;font-size:15.5px;line-height:1.5;font-weight:600;color:#18181b;">${inner}</h3>`;
   };
   renderer.paragraph = function ({ tokens }: Tokens.Paragraph) {
     return `<p style="margin:0 0 16px;font-size:15px;line-height:1.85;letter-spacing:0.4px;color:#27272a;word-break:break-word;text-align:justify;">${this.parser.parseInline(tokens)}</p>`;
   };
   renderer.strong = function ({ tokens }: Tokens.Strong) {
-    return `<strong style="color:#0f172a;font-weight:700;border-bottom:2px solid #93c5fd;padding-bottom:1px;">${this.parser.parseInline(tokens)}</strong>`;
+    return `<strong style="color:#18181b;font-weight:700;">${this.parser.parseInline(tokens)}</strong>`;
   };
   renderer.blockquote = function ({ tokens }: Tokens.Blockquote) {
-    return `<blockquote style="margin:20px 0;padding:14px 16px;background:#f8fafc;border-left:4px solid #2563eb;border-radius:8px;color:#334155;font-size:14.5px;line-height:1.8;">${this.parser.parse(tokens)}</blockquote>`;
+    return `<blockquote style="margin:20px 0;padding:4px 0 4px 14px;border-left:3px solid #a1a1aa;color:#52525b;font-size:14.5px;line-height:1.85;">${this.parser.parse(tokens)}</blockquote>`;
   };
   renderer.table = function (token: Tokens.Table) {
     const headCells = token.header.map((cell) => {
       const align = cell.align ? `text-align:${cell.align};` : "text-align:left;";
-      return `<th style="padding:10px 12px;background:#f1f5f9;color:#0f172a;font-weight:600;border:1px solid #e2e8f0;${align}">${this.parser.parseInline(cell.tokens)}</th>`;
+      return `<th style="padding:10px 12px;color:#18181b;font-weight:600;border-bottom:1.5px solid #d4d4d8;${align}">${this.parser.parseInline(cell.tokens)}</th>`;
     }).join("");
-    const bodyRows = token.rows.map((row, rowIndex) => {
-      const bg = rowIndex % 2 === 1 ? "background:#f8fafc;" : "background:#ffffff;";
+    const bodyRows = token.rows.map((row) => {
       const cells = row.map((cell) => {
         const align = cell.align ? `text-align:${cell.align};` : "text-align:left;";
-        return `<td style="padding:9px 12px;border:1px solid #e2e8f0;color:#334155;vertical-align:top;${bg}${align}">${this.parser.parseInline(cell.tokens)}</td>`;
+        return `<td style="padding:10px 12px;border-bottom:1px solid #e4e4e7;color:#3f3f46;vertical-align:top;${align}">${this.parser.parseInline(cell.tokens)}</td>`;
       }).join("");
       return `<tr>${cells}</tr>`;
     }).join("");
-    return `<section style="margin:20px 0;overflow-x:auto;"><table style="width:100%;border-collapse:collapse;font-size:13.5px;line-height:1.65;border:1px solid #e2e8f0;"><thead><tr>${headCells}</tr></thead><tbody>${bodyRows}</tbody></table></section>`;
+    return `<section style="margin:20px 0;overflow-x:auto;"><table style="width:100%;border-collapse:collapse;font-size:14px;line-height:1.65;"><thead><tr>${headCells}</tr></thead><tbody>${bodyRows}</tbody></table></section>`;
   };
   renderer.code = ({ text }: Tokens.Code) => {
     const formatted = escapeHtml(text).replaceAll("\t", "  ");
@@ -302,9 +301,15 @@ export function renderWechatMpHtml(markdown: string, imageMap: ReadonlyMap<strin
   };
 
   const body = String(new Marked({ renderer, gfm: true }).parse(markdown));
+  const footnoteMarkerOnly = /^[¹²³⁴⁵⁶⁷⁸⁹⁰\d[\]()]+$/;
   const referencesBlock = references.length > 0
-    ? `<section style="margin-top:26px;padding:14px 16px;background:#f8fafc;border-radius:8px;border:1px solid #e2e8f0;"><h3 style="margin:0 0 8px;font-size:13.5px;font-weight:600;color:#475569;">参考链接</h3>${
-      references.map((item, i) => `<p style="margin:4px 0;font-size:12px;line-height:1.6;color:#64748b;word-break:break-all;">[${i + 1}] ${escapeHtml(item.label)}: ${escapeHtml(item.href)}</p>`).join("")
+    ? `<section style="margin-top:28px;padding-top:14px;border-top:1px solid #e4e4e7;"><h3 style="margin:0 0 8px;font-size:13px;font-weight:600;color:#71717a;">参考链接</h3>${
+      references.map((item, i) => {
+        const trimmedLabel = item.label.trim();
+        const showLabel = trimmedLabel && trimmedLabel !== item.href && !footnoteMarkerOnly.test(trimmedLabel);
+        const text = showLabel ? `${escapeHtml(trimmedLabel)}: ${escapeHtml(item.href)}` : escapeHtml(item.href);
+        return `<p style="margin:4px 0;font-size:12px;line-height:1.65;color:#71717a;word-break:break-all;">[${i + 1}] ${text}</p>`;
+      }).join("")
     }</section>`
     : "";
   return `<section style="padding:4px 2px;font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;font-size:15px;line-height:1.85;letter-spacing:0.4px;color:#27272a;">${body}${referencesBlock}</section>`;

@@ -19,6 +19,22 @@ export class D1WechatMpWebhookMapper implements WechatMpWebhookBindingRepository
     }
   }
 
+  async findByUser(userId: number): Promise<WechatMpWebhookBinding | null> {
+    try {
+      const row = await this.db.prepare(`
+        SELECT app_id AS appId, user_id AS userId, integration_mode AS integrationMode
+          FROM wechat_mp_webhook_binding
+         WHERE user_id = ?
+         ORDER BY updated_at DESC
+         LIMIT 1
+      `).bind(userId).first<WechatMpWebhookBinding>();
+      return row ?? null;
+    } catch (error) {
+      if (error instanceof Error && /no such table/i.test(error.message)) return null;
+      throw error;
+    }
+  }
+
   async save(binding: WechatMpWebhookBinding): Promise<void> {
     try {
       const existing = await this.db.prepare(

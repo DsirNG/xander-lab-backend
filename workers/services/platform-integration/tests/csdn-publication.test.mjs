@@ -108,9 +108,11 @@ test("CSDN Markdown conversion escapes raw HTML and drops active or local URLs",
     const mapper = new CsdnPublicationMapper({ PLATFORM_CSDN_API_KEY: "key", PLATFORM_CSDN_WEB_CONSOLE_SECRET: "secret" });
     await mapper.publish({ cookie: "CSDN=session" }, input({
       postId: 302,
-      content: '<script>alert("x")</script>\n\n[bad](javascript:alert(1))\n\n![local](http://127.0.0.1/private.png)',
+      content: '<section style="color:#303238;"><p style="font-size:19px;" onclick="evil()">导语第一句。<br/>导语第二句。</p></section>\n\n<script>alert("x")</script>\n\n[bad](javascript:alert(1))\n\n![local](http://127.0.0.1/private.png)',
     }));
     assert.equal(calls, 1);
+    assert.match(saveBody.content, /<p>导语第一句。<br \/>导语第二句。<\/p>/);
+    assert.doesNotMatch(saveBody.content, /&lt;section|style=|onclick=/);
     assert.match(saveBody.content, /&lt;script&gt;/);
     assert.doesNotMatch(saveBody.content, /<script|href="javascript:|src="http:\/\/127\.0\.0\.1/);
   } finally {

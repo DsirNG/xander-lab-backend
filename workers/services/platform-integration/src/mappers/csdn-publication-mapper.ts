@@ -181,8 +181,23 @@ export class CsdnPublicationMapper implements CsdnPublicationPort, PlatformAccou
 
     const imageSources: string[] = [];
     let parser: Marked;
+    const CSDN_UNWRAP_TAGS = new Set(["section", "span"]);
+    const CSDN_VOID_TAGS = new Set(["br", "hr"]);
+    const CSDN_SAFE_TAGS = new Set([
+      "div", "p", "strong", "em", "b", "i", "u", "s", "del", "sup", "sub", "blockquote",
+    ]);
+    const sanitizeCsdnHtml = (raw: string): string => raw.replace(
+      /<(\/?)([a-zA-Z][a-zA-Z0-9-]*)(\s[^<>]*)?(\/?)>/g,
+      (full, slash: string, rawTag: string) => {
+        const tag = rawTag.toLowerCase();
+        if (CSDN_UNWRAP_TAGS.has(tag)) return "";
+        if (CSDN_VOID_TAGS.has(tag)) return slash ? "" : `<${tag} />`;
+        if (CSDN_SAFE_TAGS.has(tag)) return `<${slash}${tag}>`;
+        return escapeHtml(full);
+      },
+    );
     const renderer = new Renderer();
-    renderer.html = (token: Tokens.HTML | Tokens.Tag) => escapeHtml(token.text);
+    renderer.html = (token: Tokens.HTML | Tokens.Tag) => sanitizeCsdnHtml(token.text);
     renderer.link = function (this: Renderer, token: Tokens.Link) {
       const body = this.parser.parseInline(token.tokens);
       const href = safeRemoteUrl(token.href, true);

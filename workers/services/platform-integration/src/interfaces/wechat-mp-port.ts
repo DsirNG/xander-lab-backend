@@ -65,6 +65,7 @@ export interface WechatMpWebhookBinding {
 
 export interface WechatMpWebhookBindingRepository {
   findByAppId(appId: string): Promise<WechatMpWebhookBinding | null>;
+  findByUser?(userId: number): Promise<WechatMpWebhookBinding | null>;
   save(binding: WechatMpWebhookBinding): Promise<void>;
   deleteByUser(userId: number): Promise<void>;
 }

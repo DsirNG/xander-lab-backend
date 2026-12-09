@@ -555,6 +555,8 @@ test("renderWechatMpHtml renders numbered section headers, styled tables, highli
     "![AI 生成图片](https://cdn.example.com/generic.png)",
     "",
     "![概念动图，非产品界面](https://cdn.example.com/disclaimer.gif)",
+    "",
+    "参考资料[¹](https://example.com/ref-one)与[官方说明](https://example.com/ref-two)。",
   ].join("\n");
   const html = renderWechatMpHtml(md, new Map([
     ["https://cdn.example.com/flow.png", "https://mmbiz.qpic.cn/flow.png"],
@@ -562,10 +564,14 @@ test("renderWechatMpHtml renders numbered section headers, styled tables, highli
     ["https://cdn.example.com/disclaimer.gif", "https://mmbiz.qpic.cn/disclaimer.gif"],
   ]));
   assert.match(html, />01<\/span>/);
-  assert.match(html, /border-bottom:2px solid #93c5fd/);
+  assert.match(html, /<strong style="color:#18181b;font-weight:700;">视觉节奏<\/strong>/);
+  assert.doesNotMatch(html, /border-bottom:2px solid #93c5fd/);
+  assert.doesNotMatch(html, /background:#f8fafc/);
   assert.match(html, /<table style=/);
   assert.match(html, /核心流程对比图/);
   assert.match(html, /https:\/\/mmbiz\.qpic\.cn\/flow\.png/);
+  assert.match(html, /\[1\] https:\/\/example\.com\/ref-one</);
+  assert.match(html, /\[2\] 官方说明: https:\/\/example\.com\/ref-two</);
   assert.doesNotMatch(html, /DinQorAI|— END —/);
   assert.doesNotMatch(html, /AI 生成图片/);
   assert.doesNotMatch(html, /概念动图，非产品界面/);
@@ -792,7 +798,7 @@ test("WechatMpPublicationMapper classifies pre-draft vs in-flight outcomeUnknown
 });
 
 test("Rotated encryption key marks unreadable WeChat MP credential as EXPIRED with remembered AppID and outcomeUnknown=false on publish", async (context) => {
-  const { db, service } = await createFixture(context);
+  const { env, service } = await createFixture(context);
   await service.saveConfig(9, {
     appId: "wx8fb8630b51eada61",
     appSecret: "abcdef0123456789abcdef0123456789",
@@ -801,18 +807,12 @@ test("Rotated encryption key marks unreadable WeChat MP credential as EXPIRED wi
   }, "https://platform.test");
 
   // Simulate MASTER_ENCRYPTION_KEY rotation on the Worker by instantiating with a different 32-byte key.
-  const { PlatformCredentialService } = await import("../.test-build/services/platform-credential-service.js");
-  const { D1PlatformCredentialMapper } = await import("../.test-build/mappers/d1-platform-credential-mapper.js");
-  const { WechatMpService } = await import("../.test-build/services/wechat-mp-service.js");
-  const { WechatMpPublicationMapper } = await import("../.test-build/mappers/wechat-mp-publication-mapper.js");
-  const { D1WechatMpWebhookMapper } = await import("../.test-build/mappers/d1-wechat-mp-webhook-mapper.js");
-
   const rotatedKey = Buffer.alloc(32, 99).toString("base64");
-  const rotatedCreds = new PlatformCredentialService(new D1PlatformCredentialMapper(db), rotatedKey);
+  const rotatedCreds = new PlatformCredentialService(new D1PlatformCredentialMapper(env.DB), rotatedKey);
   const rotatedService = new WechatMpService(
     rotatedCreds,
     new WechatMpPublicationMapper({}),
-    new D1WechatMpWebhookMapper(db),
+    new D1WechatMpWebhookMapper(env.DB),
     {},
   );
 

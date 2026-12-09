@@ -391,7 +391,7 @@ export const READ_SKILL_TOOL: AgentFunctionTool = {
 export const CONTENT_MUTATION_TOOLS: AgentFunctionTool[] = [
   {
     name: "create_blog_draft",
-    description: "把全新撰写的完整博客内容首次保存为当前用户的本地博客草稿。注意：如果当前对话已经创建过这篇草稿、或用户要求修改/补充配图/调整已有草稿，必须调用 update_blog_draft 原地更新，严禁反复调用 create_blog_draft 产生多篇同名重复草稿。此工具只创建草稿，不直接公开发布，也不调用外部平台。必须有真实的 title 和 content；如果只有文件名而没有文件正文，先请用户提供正文，不得生成占位文章或把错误提示保存成草稿。面向微信公众号排版或用户要求调整颜色、斜体导语、标题装饰时，可在 content 中自主搭配安全的内联 HTML 样式（支持 section/div/p/span/strong/em/blockquote 等标签及 color/background/font-size/font-weight/font-style/border/border-radius/padding/margin 等内联 style，站内公众号样式预览与同步微信草稿箱均会保留；不要手写 script、事件属性或伪造微信原生的「喜欢作者」赞赏按钮和可点击公众号名片）。用户未提特殊风格时直接写标准 Markdown 即可。",
+    description: "把全新撰写的完整博客内容首次保存为当前用户的本地博客草稿。注意：如果当前对话已经创建过这篇草稿、或用户要求修改/补充配图/调整已有草稿，必须调用 update_blog_draft 原地更新，严禁反复调用 create_blog_draft 产生多篇同名重复草稿。此工具只创建草稿，不直接公开发布，也不调用外部平台。必须有真实的 title 和 content；如果只有文件名而没有文件正文，先请用户提供正文，不得生成占位文章或把错误提示保存成草稿。content 默认必须使用纯标准 Markdown 撰写（包括公众号文章，站内预览与同步微信公众号草稿箱会自动套用干净的公众号排版，这样同一篇草稿可无缝兼容本站网页、微信公众号、CSDN 与掘金，严禁擅自用 <section style=\"...\"> 或 <p style=\"...\"> 包裹正文）。只有当用户明确提出特殊视觉定制（如要求某句标红、导语斜体变色）时，才可局部使用少量安全的内联 HTML（不要手写 script、事件属性或伪造微信原生的「喜欢作者」赞赏按钮和可点击公众号名片）。",
     parameters: { type: "object", properties: {
       title: { type: "string", minLength: 1, maxLength: 300 }, summary: { type: "string", maxLength: 2000 },
       content: { type: "string", minLength: 1, maxLength: 2000000 },
