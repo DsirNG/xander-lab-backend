@@ -35,7 +35,7 @@ export class PlatformCredentialError extends Error {
   constructor(
     readonly status: number,
     message: string,
-    readonly outcomeUnknown: boolean = status >= 500,
+    readonly outcomeUnknown = false,
   ) {
     super(message);
     this.name = "PlatformCredentialError";
@@ -50,9 +50,10 @@ export class PlatformCredentialService {
 
   async status(userId: number, platform: ConnectablePlatform) {
     const record = await this.credentials.find(userId, platform);
-    const status = this.statusFor(record);
+    const status = await this.effectiveStatusFor(record);
     return { status, qrCodeDataUrl: null, expiresInSeconds: null, queuePosition: null, estimatedWaitSeconds: null,
       authorizedAt: record?.authorizedAt ?? null,
+      accountName: record?.accountName ?? null,
       profile: status === "AUTHORIZED" && record?.accountProfile
         ? { ...record.accountProfile, verifiedAt: record.lastValidatedAt ?? null } : null,
     };
@@ -64,7 +65,7 @@ export class PlatformCredentialService {
     ) as Record<ConnectablePlatform, string>;
     const profiles: Partial<Record<ConnectablePlatform, PlatformAccountProfile & { verifiedAt: string | null }>> = {};
     for (const record of await this.credentials.list(userId)) {
-      connections[record.platform] = this.statusFor(record);
+      connections[record.platform] = await this.effectiveStatusFor(record);
       if (connections[record.platform] === "AUTHORIZED" && record.accountProfile) {
         profiles[record.platform] = { ...record.accountProfile, verifiedAt: record.lastValidatedAt ?? null };
       }
@@ -74,7 +75,7 @@ export class PlatformCredentialService {
 
   async isAuthorized(userId: number, platform: ConnectablePlatform): Promise<boolean> {
     const record = await this.credentials.find(userId, platform);
-    return this.statusFor(record) === "AUTHORIZED";
+    return (await this.effectiveStatusFor(record)) === "AUTHORIZED";
   }
 
   async save(userId: number, platform: ConnectablePlatform, credential: unknown, accountName: string | null,
@@ -150,6 +151,22 @@ export class PlatformCredentialService {
     if (record.status === "EXPIRED") return "EXPIRED" as const;
     if (record.status !== "ACTIVE" || !record.encryptedCredential) return "NOT_AUTHORIZED" as const;
     return "AUTHORIZED" as const;
+  }
+
+  private async effectiveStatusFor(record: PlatformCredentialRecord | null) {
+    const base = this.statusFor(record);
+    if (base !== "AUTHORIZED" || !record || !this.encryptionKey?.trim()) return base;
+    try {
+      await this.decryptOpaque(
+        record.userId,
+        record.platform,
+        record.encryptedCredential,
+        `platform-credential:v1:${record.platform}:${record.userId}`,
+      );
+      return "AUTHORIZED" as const;
+    } catch {
+      return "EXPIRED" as const;
+    }
   }
 
   private validateCredential(platform: ConnectablePlatform, value: unknown, accountName: string | null): Record<string, string> {

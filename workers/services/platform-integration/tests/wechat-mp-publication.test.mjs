@@ -790,3 +790,48 @@ test("WechatMpPublicationMapper classifies pre-draft vs in-flight outcomeUnknown
   assert.equal(succeeded.externalId, "draft-after-fallback");
   assert.equal(coverUploadAttempts, 2);
 });
+
+test("Rotated encryption key marks unreadable WeChat MP credential as EXPIRED with remembered AppID and outcomeUnknown=false on publish", async (context) => {
+  const { db, service } = await createFixture(context);
+  await service.saveConfig(9, {
+    appId: "wx8fb8630b51eada61",
+    appSecret: "abcdef0123456789abcdef0123456789",
+    accountNickname: "因可-DinQor",
+    accountType: "personal",
+  }, "https://platform.test");
+
+  // Simulate MASTER_ENCRYPTION_KEY rotation on the Worker by instantiating with a different 32-byte key.
+  const { PlatformCredentialService } = await import("../.test-build/services/platform-credential-service.js");
+  const { D1PlatformCredentialMapper } = await import("../.test-build/mappers/d1-platform-credential-mapper.js");
+  const { WechatMpService } = await import("../.test-build/services/wechat-mp-service.js");
+  const { WechatMpPublicationMapper } = await import("../.test-build/mappers/wechat-mp-publication-mapper.js");
+  const { D1WechatMpWebhookMapper } = await import("../.test-build/mappers/d1-wechat-mp-webhook-mapper.js");
+
+  const rotatedKey = Buffer.alloc(32, 99).toString("base64");
+  const rotatedCreds = new PlatformCredentialService(new D1PlatformCredentialMapper(db), rotatedKey);
+  const rotatedService = new WechatMpService(
+    rotatedCreds,
+    new WechatMpPublicationMapper({}),
+    new D1WechatMpWebhookMapper(db),
+    {},
+  );
+
+  const cfg = await rotatedService.getConfig(9, "https://platform.test");
+  assert.equal(cfg.configured, false);
+  assert.equal(cfg.status, "EXPIRED");
+  assert.equal(cfg.appId, "wx8fb8630b51eada61");
+
+  await assert.rejects(
+    rotatedService.publish({
+      userId: 9,
+      postId: 140,
+      title: "AI 可以替我干活，但别替我做主",
+      summary: "摘要",
+      content: "正文",
+      coverImage: null,
+      category: null,
+      tags: [],
+    }),
+    (err) => err.status === 503 && err.outcomeUnknown === false && /平台凭证无法读取/.test(err.message),
+  );
+});
