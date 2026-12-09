@@ -248,7 +248,7 @@ export const IMAGE_RESEND_TOOLS: AgentFunctionTool[] = [{
 export const CONTENT_QUERY_TOOLS: AgentFunctionTool[] = [
   {
     name: "query_posts",
-    description: "查询当前用户自己的博客文章列表（不含完整正文），按草稿、已发布、回收站、标题关键词和平台同步状态筛选。用户询问已有文章、草稿或同步情况时使用；若需查看或基于某篇已有草稿继续修改正文，先拿到 postId 再调用 get_blog_post。",
+    description: "查询当前用户自己的博客文章列表（不含完整正文），按草稿、已发布、回收站、标题关键词和平台同步状态筛选。仅当用户明确要查看文章列表、或当前会话尚未定位到具体 postId 时使用；如果当前会话历史工具结果中已有正在操作的文章 postId（如刚创建、修改、读取或发布的草稿），用户说“同步/发布/改标题/润色这篇”时必须直接复用该 postId 调用 publish_post / get_blog_post / update_blog_draft，严禁重复调用 query_posts 拉整份列表刷屏。",
     parameters: {
       type: "object", properties: {
         status: { type: "string", enum: ["draft", "published", "trashed"] },
