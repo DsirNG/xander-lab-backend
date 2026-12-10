@@ -157,6 +157,10 @@ export class PlatformIntegrationPublicationMapper implements PlatformPublication
         ...(data.coverSource === "post_cover" || data.coverSource === "inline_image" || data.coverSource === "fallback"
           ? { coverSource: data.coverSource } : {}),
         ...(data.draftAction === "updated" || data.draftAction === "created" ? { draftAction: data.draftAction } : {}),
+        ...(typeof data.inlineImageCount === "number" && Number.isSafeInteger(data.inlineImageCount) && data.inlineImageCount >= 0
+          ? { inlineImageCount: data.inlineImageCount } : {}),
+        ...(typeof data.inlineImageUploadedCount === "number" && Number.isSafeInteger(data.inlineImageUploadedCount) && data.inlineImageUploadedCount >= 0
+          ? { inlineImageUploadedCount: data.inlineImageUploadedCount } : {}),
       };
     } catch {
       throw new PlatformPublicationError(502, "站外同步服务返回了无效结果");

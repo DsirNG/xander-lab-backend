@@ -11,9 +11,9 @@ export interface PlatformMcpBlogPort {
 
 export interface PlatformMcpPublicationPort {
   sync(input: {
-    userId: number; postId: number; platform: "csdn" | "juejin";
-    categoryId?: string | null; tagIds?: string[] | null;
-  }): Promise<{ platform: "csdn" | "juejin"; externalId: string; url: string | null }>;
+    userId: number; postId: number; platform: "csdn" | "juejin" | "wechat_mp";
+    categoryId?: string | null; tagIds?: string[] | null; force?: boolean;
+  }): Promise<{ platform: "csdn" | "juejin" | "wechat_mp"; externalId: string; url: string | null }>;
 }
 
 export interface PlatformMcpBillingPort {

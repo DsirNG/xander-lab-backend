@@ -16,17 +16,20 @@
     "MCP_CSDN_ENABLED": "false",
     "MCP_DUAL_ENABLED": "false",
     "MCP_JUEJIN_ENABLED": "false",
+    "MCP_WECHAT_MP_ENABLED": "false",
     "MCP_OAUTH_ENABLED": "false",
-    "MCP_OAUTH_PUBLIC_BASE_URL": "http://localhost:8790",
+    "MCP_OAUTH_PUBLIC_BASE_URL": "https://api.xiaodongding.dpdns.org",
     "ALIYUN_OSS_BUCKET": "dinqor",
     "ALIYUN_OSS_ENDPOINT": "oss-cn-beijing.aliyuncs.com",
     "ALIYUN_OSS_REGION": "cn-beijing",
     "ALIYUN_OSS_LEGACY_BUCKET": "",
     "PLATFORM_OSS_PREFIX": "platform-files",
-    "PLATFORM_FILE_ACCESS_URL": "/api/download"
+    "PLATFORM_FILE_ACCESS_URL": "/api/download",
+    "PLATFORM_PUBLIC_BASE_URL": "https://api.xiaodongding.dpdns.org",
+    // Hosted on dinqor-web (profile: aural-target); core lives on the dinqor account.
+    "CORE_SERVICE_URL": "https://dinqor-core.dinqor.workers.dev"
   },
   "services": [
-    { "binding": "CORE_SERVICE", "service": "dinqor-core" },
     { "binding": "CONTENT_AUTOMATION_SERVICE", "service": "dinqor-content-automation" }
   ],
   "d1_databases": [{

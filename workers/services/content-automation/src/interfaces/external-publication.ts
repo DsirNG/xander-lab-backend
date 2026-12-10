@@ -11,9 +11,11 @@ export interface BlogSyncResult {
   platform: ExternalPublicationPlatform;
   externalId: string;
   url: string | null;
-  /** Per-attempt receipt details (not persisted): which image became the cover, draft updated vs created. */
+  /** Per-attempt receipt details (not persisted): cover source, draft action, and inline image upload counts. */
   coverSource?: "post_cover" | "inline_image" | "fallback";
   draftAction?: "updated" | "created";
+  inlineImageCount?: number;
+  inlineImageUploadedCount?: number;
 }
 
 export interface OwnedBlogPost {

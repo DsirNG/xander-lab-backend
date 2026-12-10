@@ -281,3 +281,38 @@ test("private downloads enforce ownership", async () => {
   assert.equal(response.status, 200);
   assert.equal(response.headers.get("cache-control"), "private, no-store");
 });
+
+
+test("upload responses never leak workers.dev origin and honor PLATFORM_PUBLIC_BASE_URL", async () => {
+  const f = fileFixture();
+  const form = new FormData();
+  form.set("file", createFile("logo.png", "image/png", "png-bytes"));
+  const proxiedReq = new Request(
+    "https://dinqor-platform-integration.dinqor-web.workers.dev/api/upload/oss",
+    { method: "POST", headers: { "x-user-id": "42" }, body: form },
+  );
+  const resDefault = await handlePlatformFileRequest(
+    proxiedReq,
+    { INTERNAL_SERVICE_TOKEN: "platform-token" },
+    f.service,
+  );
+  assert.equal(resDefault.status, 200);
+  const bodyDefault = await resDefault.json();
+  assert.ok(bodyDefault.data.url.startsWith("https://api.xiaodongding.dpdns.org/api/public/files/"));
+  assert.ok(!bodyDefault.data.url.includes(".workers.dev"));
+
+  const form2 = new FormData();
+  form2.set("file", createFile("logo2.png", "image/png", "png-bytes-2"));
+  const proxiedReq2 = new Request(
+    "https://dinqor-platform-integration.dinqor-web.workers.dev/api/upload/oss",
+    { method: "POST", headers: { "x-user-id": "42" }, body: form2 },
+  );
+  const resConfigured = await handlePlatformFileRequest(
+    proxiedReq2,
+    { INTERNAL_SERVICE_TOKEN: "platform-token", PLATFORM_PUBLIC_BASE_URL: "https://api.dinqor.cn" },
+    f.service,
+  );
+  assert.equal(resConfigured.status, 200);
+  const bodyConfigured = await resConfigured.json();
+  assert.ok(bodyConfigured.data.url.startsWith("https://api.dinqor.cn/api/public/files/"));
+});

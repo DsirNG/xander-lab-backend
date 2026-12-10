@@ -12,6 +12,8 @@ import {
 const DEFAULT_WECHAT_ORIGIN = "https://api.weixin.qq.com";
 const MAX_JSON_BYTES = 512 * 1024;
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+const MAX_WECHAT_UPLOADIMG_BYTES = 1 * 1024 * 1024;
+const WECHAT_MEDIA_UPLOAD_TIMEOUT_MS = 30_000;
 const MAX_INLINE_IMAGES = 15;
 const MAX_WECHAT_CONTENT_CHARS = 19_500;
 const WECHAT_UPLOADIMG_TYPES = new Set(["image/png", "image/jpeg", "image/jpg"]);
@@ -440,9 +442,14 @@ export class WechatMpPublicationMapper implements WechatMpPort {
     input: WechatMpArticleInput,
   ): Promise<WechatMpPublicationResult> {
     let token = await this.fetchStableToken(credential.appId, credential.appSecret, false);
+    const refreshAccessToken = async () => {
+      token = await this.fetchStableToken(credential.appId, credential.appSecret, true);
+      return token;
+    };
     const inlineUrls = collectMarkdownImages(input.content);
     const imageMap = new Map<string, string>();
     const downloadedCache = new Map<string, { bytes: Uint8Array; contentType: string; fileName: string }>();
+    const uploadedMaterialIds = new Map<string, string>();
     const dedupeKeyFor = (rawUrl: string): string => {
       try {
         return this.stripOssAuthQuery(new URL(rawUrl)).toString();
@@ -451,32 +458,62 @@ export class WechatMpPublicationMapper implements WechatMpPort {
       }
     };
 
-    const INLINE_CONCURRENCY = 4;
+    // Download inline images concurrently from OSS/origin, then upload sequentially through
+    // the WeChat proxy so multi-MB images do not saturate the proxy egress pipe and time out.
+    const INLINE_DOWNLOAD_CONCURRENCY = 4;
+    const downloadedInline = new Array<{ bytes: Uint8Array; contentType: string; fileName: string } | null>(inlineUrls.length).fill(null);
     let cursor = 0;
-    const workerCount = Math.min(INLINE_CONCURRENCY, inlineUrls.length);
+    const workerCount = Math.min(INLINE_DOWNLOAD_CONCURRENCY, inlineUrls.length);
     await Promise.all(Array.from({ length: workerCount }, async () => {
       while (cursor < inlineUrls.length) {
-        const remoteUrl = inlineUrls[cursor++]!;
+        const index = cursor++;
+        const remoteUrl = inlineUrls[index]!;
         const downloaded = await this.downloadImage(remoteUrl);
         if (!downloaded) {
           console.warn("wechat_mp.inline_image_skipped", { postId: input.postId, reason: "download_or_unsupported_type" });
           continue;
         }
+        downloadedInline[index] = downloaded;
         downloadedCache.set(dedupeKeyFor(remoteUrl), downloaded);
-        const uploadedUrl = await this.uploadInlineImage(token, downloaded.bytes, downloaded.contentType, downloaded.fileName);
-        if (uploadedUrl) {
-          imageMap.set(remoteUrl, uploadedUrl);
-        } else {
-          console.warn("wechat_mp.inline_image_skipped", { postId: input.postId, reason: "upload_failed" });
-        }
       }
     }));
 
+    for (let index = 0; index < inlineUrls.length; index += 1) {
+      const remoteUrl = inlineUrls[index]!;
+      const downloaded = downloadedInline[index];
+      if (!downloaded) continue;
+      const uploaded = await this.uploadInlineImage(
+        token,
+        downloaded.bytes,
+        downloaded.contentType,
+        downloaded.fileName,
+        refreshAccessToken,
+        input.postId,
+      );
+      if (uploaded) {
+        imageMap.set(remoteUrl, uploaded.url);
+        if (uploaded.mediaId) {
+          uploadedMaterialIds.set(dedupeKeyFor(remoteUrl), uploaded.mediaId);
+        }
+      } else {
+        console.warn("wechat_mp.inline_image_skipped", {
+          postId: input.postId,
+          reason: "upload_failed",
+          bytes: downloaded.bytes.byteLength,
+          contentType: downloaded.contentType,
+        });
+      }
+    }
+
     const postCover = input.coverImage ? safeRemoteUrl(input.coverImage) : null;
     const coverCandidate = postCover ?? inlineUrls[0] ?? null;
-    const cachedCover = coverCandidate ? downloadedCache.get(dedupeKeyFor(coverCandidate)) ?? null : null;
-    const downloadedCover = cachedCover ?? (coverCandidate ? await this.downloadImage(coverCandidate) : null);
-    let coverSource: "post_cover" | "inline_image" | "fallback" = !downloadedCover
+    const coverDedupeKey = coverCandidate ? dedupeKeyFor(coverCandidate) : null;
+    const reusedCoverMediaId = coverDedupeKey ? uploadedMaterialIds.get(coverDedupeKey) ?? null : null;
+    const cachedCover = coverDedupeKey ? downloadedCache.get(coverDedupeKey) ?? null : null;
+    const downloadedCover = reusedCoverMediaId
+      ? null
+      : (cachedCover ?? (coverCandidate ? await this.downloadImage(coverCandidate) : null));
+    let coverSource: "post_cover" | "inline_image" | "fallback" = !reusedCoverMediaId && !downloadedCover
       ? "fallback"
       : coverCandidate === postCover ? "post_cover" : "inline_image";
     if (coverSource === "fallback") {
@@ -486,12 +523,10 @@ export class WechatMpPublicationMapper implements WechatMpPort {
         coverUrlAccepted: Boolean(postCover),
       });
     }
-    const refreshAccessToken = async () => {
-      token = await this.fetchStableToken(credential.appId, credential.appSecret, true);
-      return token;
-    };
     let thumbMediaId: string;
-    if (downloadedCover) {
+    if (reusedCoverMediaId) {
+      thumbMediaId = reusedCoverMediaId;
+    } else if (downloadedCover) {
       try {
         thumbMediaId = await this.uploadCoverMaterial(
           token,
@@ -554,6 +589,8 @@ export class WechatMpPublicationMapper implements WechatMpPort {
         url: "https://mp.weixin.qq.com/",
         coverSource,
         draftAction,
+        inlineImageCount: inlineUrls.length,
+        inlineImageUploadedCount: imageMap.size,
       };
     }
 
@@ -563,6 +600,8 @@ export class WechatMpPublicationMapper implements WechatMpPort {
       url: "https://mp.weixin.qq.com/",
       coverSource,
       draftAction,
+      inlineImageCount: inlineUrls.length,
+      inlineImageUploadedCount: imageMap.size,
     };
   }
 
@@ -768,39 +807,87 @@ export class WechatMpPublicationMapper implements WechatMpPort {
     bytes: Uint8Array,
     contentType: string,
     fileName: string,
-  ): Promise<string | null> {
+    refreshToken: () => Promise<string>,
+    postId: number,
+  ): Promise<{ url: string; mediaId: string | null } | null> {
     const { origin, proxyToken } = this.resolveOrigin();
     const fetcher = this.fetcher;
 
-    const postMultipart = async (endpointPath: string, extraParams: Record<string, string> = {}): Promise<string | null> => {
+    const sendMultipart = async (
+      token: string,
+      endpointPath: string,
+      extraParams: Record<string, string> = {},
+    ): Promise<Record<string, unknown>> => {
       const url = new URL(endpointPath, origin);
-      url.searchParams.set("access_token", accessToken);
+      url.searchParams.set("access_token", token);
       for (const [k, v] of Object.entries(extraParams)) url.searchParams.set(k, v);
       const form = new FormData();
       const copy = new ArrayBuffer(bytes.byteLength);
       new Uint8Array(copy).set(bytes);
       form.set("media", new Blob([copy], { type: contentType }), fileName);
+      const response = await fetcher(url.toString(), {
+        method: "POST",
+        headers: this.proxyHeaders(proxyToken),
+        body: form,
+        redirect: "manual",
+        signal: AbortSignal.timeout(WECHAT_MEDIA_UPLOAD_TIMEOUT_MS),
+      });
+      return this.readWechatJson(response);
+    };
+
+    const postMultipart = async (
+      endpointPath: string,
+      extraParams: Record<string, string> = {},
+    ): Promise<{ url: string; mediaId: string | null } | null> => {
       try {
-        const response = await fetcher(url.toString(), {
-          method: "POST",
-          headers: this.proxyHeaders(proxyToken),
-          body: form,
-          redirect: "manual",
-          signal: AbortSignal.timeout(15_000),
+        let data = await sendMultipart(accessToken, endpointPath, extraParams);
+        const firstCode = Number(data.errcode ?? 0);
+        if (firstCode === 40001 || firstCode === 42001) {
+          accessToken = await refreshToken();
+          data = await sendMultipart(accessToken, endpointPath, extraParams);
+        }
+        const errcode = Number(data.errcode ?? 0);
+        if (errcode !== 0) {
+          console.warn("wechat_mp.inline_image_upload_failed", {
+            postId,
+            endpoint: endpointPath,
+            errcode,
+            bytes: bytes.byteLength,
+            contentType,
+          });
+          return null;
+        }
+        const uploadedUrl = typeof data.url === "string" && data.url.trim() ? data.url.trim() : null;
+        if (!uploadedUrl) {
+          console.warn("wechat_mp.inline_image_upload_failed", {
+            postId,
+            endpoint: endpointPath,
+            reason: "missing_url",
+            bytes: bytes.byteLength,
+            contentType,
+          });
+          return null;
+        }
+        const mediaId = typeof data.media_id === "string" && data.media_id.trim() ? data.media_id.trim() : null;
+        return { url: uploadedUrl, mediaId };
+      } catch (error) {
+        console.warn("wechat_mp.inline_image_upload_failed", {
+          postId,
+          endpoint: endpointPath,
+          errorName: error instanceof Error ? error.name : "UnknownError",
+          bytes: bytes.byteLength,
+          contentType,
         });
-        const data = await this.readWechatJson(response);
-        if (Number(data.errcode ?? 0) !== 0) return null;
-        return typeof data.url === "string" && data.url.trim() ? data.url.trim() : null;
-      } catch {
         return null;
       }
     };
 
     // /cgi-bin/media/uploadimg only accepts jpg/png (<= 1MB) without consuming material quota;
-    // gif/bmp (and larger jpg/png if uploadimg rejects them) use /cgi-bin/material/add_material which returns an embeddable url.
-    if (WECHAT_UPLOADIMG_TYPES.has(contentType)) {
-      const directUrl = await postMultipart("/cgi-bin/media/uploadimg");
-      if (directUrl) return directUrl;
+    // skip it directly for > 1MB files or gif/bmp so large images are not uploaded twice before
+    // falling back to /cgi-bin/material/add_material (which accepts up to 10MB and returns url + media_id).
+    if (WECHAT_UPLOADIMG_TYPES.has(contentType) && bytes.byteLength <= MAX_WECHAT_UPLOADIMG_BYTES) {
+      const directResult = await postMultipart("/cgi-bin/media/uploadimg");
+      if (directResult) return directResult;
     }
     return postMultipart("/cgi-bin/material/add_material", { type: "image" });
   }
@@ -828,7 +915,7 @@ export class WechatMpPublicationMapper implements WechatMpPort {
         headers: this.proxyHeaders(proxyToken),
         body: form,
         redirect: "manual",
-        signal: AbortSignal.timeout(15_000),
+        signal: AbortSignal.timeout(WECHAT_MEDIA_UPLOAD_TIMEOUT_MS),
       });
       return this.readWechatJson(response);
     };

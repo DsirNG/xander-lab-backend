@@ -1,4 +1,5 @@
 import { maskSecret } from "@dinqor/worker-runtime";
+import { resolvePlatformPublicOrigin } from "./public-origin.js";
 import type {
   GitHubWorkflowDispatcher,
   MiniprogramReleaseAction,
@@ -18,6 +19,7 @@ export class MiniprogramReleaseError extends Error {
 
 interface MiniprogramReleaseEnvironment {
   PLATFORM_CREDENTIAL_ENCRYPTION_KEY?: string;
+  PLATFORM_PUBLIC_BASE_URL?: string;
 }
 
 const DEFAULT_APPID = "wx63b2e6732ff75cc8";
@@ -317,7 +319,8 @@ export class MiniprogramReleaseService {
     }
     const callbackBaseUrl =
       settings.callbackBaseUrl ||
-      (requestOrigin ? normalizeCallbackBaseUrl(requestOrigin) ?? "" : "");
+      normalizeCallbackBaseUrl(resolvePlatformPublicOrigin(this.env, requestOrigin)) ||
+      "";
     if (!callbackBaseUrl) {
       throw new MiniprogramReleaseError(400, "请先配置有效的回调 API 地址");
     }

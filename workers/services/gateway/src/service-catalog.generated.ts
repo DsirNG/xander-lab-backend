@@ -15,15 +15,12 @@ export const SERVICE_CATALOG =
     "serviceBindings": [
       "core",
       "agent",
-      "payment",
-      "platform-integration",
-      "content-automation",
-      "bloghtml-preview"
+      "payment"
     ],
     "supportsRuntimeSettings": true,
     "configOwner": "gateway",
     "inheritsSharedSettings": false,
-    "publicRouteCount": 365,
+    "publicRouteCount": 374,
     "routePrefixes": [],
     "sampleRoutes": []
   },
@@ -39,10 +36,7 @@ export const SERVICE_CATALOG =
       "*/1 * * * *"
     ],
     "durableObjects": [],
-    "serviceBindings": [
-      "platform-integration",
-      "content-automation"
-    ],
+    "serviceBindings": [],
     "supportsRuntimeSettings": true,
     "configOwner": "core",
     "inheritsSharedSettings": true,
@@ -132,13 +126,12 @@ export const SERVICE_CATALOG =
       "PRESENTATION_TASKS"
     ],
     "serviceBindings": [
-      "core",
-      "content-automation"
+      "core"
     ],
     "supportsRuntimeSettings": true,
     "configOwner": "agent",
     "inheritsSharedSettings": true,
-    "publicRouteCount": 87,
+    "publicRouteCount": 94,
     "routePrefixes": [
       "/api/admin/agent-conversations",
       "/api/admin/agent-web-search",
@@ -151,6 +144,7 @@ export const SERVICE_CATALOG =
       "/api/admin/settings",
       "/api/admin/storage",
       "/api/agent",
+      "/api/auth",
       "/ws"
     ],
     "sampleRoutes": [
@@ -296,13 +290,12 @@ export const SERVICE_CATALOG =
     ],
     "durableObjects": [],
     "serviceBindings": [
-      "core",
       "content-automation"
     ],
     "supportsRuntimeSettings": true,
     "configOwner": "platform-integration",
     "inheritsSharedSettings": true,
-    "publicRouteCount": 70,
+    "publicRouteCount": 72,
     "routePrefixes": [
       "/.well-known",
       "/api/admin/mail",
@@ -315,6 +308,7 @@ export const SERVICE_CATALOG =
       "/api/mcp",
       "/api/miniprogram-release",
       "/api/platform-connections",
+      "/api/public",
       "/api/publishing",
       "/api/upload",
       "/api/wechat-mp",
@@ -384,7 +378,6 @@ export const SERVICE_CATALOG =
     ],
     "durableObjects": [],
     "serviceBindings": [
-      "core",
       "platform-integration"
     ],
     "supportsRuntimeSettings": true,

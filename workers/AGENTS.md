@@ -32,4 +32,25 @@ do not treat the Java version as authoritative or add parallel Java changes.
 - Run `pnpm check` after Worker changes. Use `pnpm dev` to start the local
   stack; it uses Wrangler's local runtime and local D1 emulation.
 
+## Production split-account topology (do not merge back into one account)
+
+Production Workers are intentionally split across two Cloudflare accounts to
+distribute free-tier quota:
+
+- **`dinqor` account (default Wrangler profile)**:
+  `dinqor-gateway`, `dinqor-core`, `dinqor-agent`, `dinqor-payment` (and their D1s).
+- **`dinqor-web` account (Wrangler `--profile aural-target` + `CF_WEB_ACCOUNT_ID`)**:
+  `dinqor-platform-integration`, `dinqor-content-automation`, `dinqor-bloghtml-preview`
+  (and their D1s), plus the frontend Cloudflare Pages project `xiaod`.
+
+Rules to prevent accidental cross-account drift:
+- Never deploy `platform-integration`, `content-automation`, or `bloghtml-preview`
+  to the `dinqor` account. Always use `pnpm deploy:all` (which routes each service
+  to its designated account) or pass `--profile aural-target` with `CF_WEB_ACCOUNT_ID`.
+- Keep same-account Service Bindings only between Workers on the **same** account
+  (`gateway/agent/payment ↔ core` on `dinqor`; `content-automation ↔ platform-integration`
+  on `dinqor-web`). Cross-account calls must use explicit `*_SERVICE_URL` HTTPS vars
+  (`*.dinqor.workers.dev` / `*.dinqor-web.workers.dev`) authenticated via
+  `CLUSTER_INTERNAL_SECRET`.
+
 The Cloudflare migration plan is in `../docs/migration/cloudflare-workers-d1-plan.md`.

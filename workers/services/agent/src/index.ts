@@ -25,6 +25,7 @@ import { handleAgentApprovalRequest } from "./controllers/agent-approval-control
 import { handleAgentRunRequest } from "./controllers/agent-run-controller.js";
 import { handleAgentWebSocketRequest } from "./controllers/agent-websocket-controller.js";
 import { handleAgentSkillRequest } from "./controllers/agent-skill-controller.js";
+import { handleAgentPluginOAuthCallbackRequest, handleAgentPluginRequest } from "./controllers/agent-plugin-controller.js";
 import { handleAgentMemoryRequest } from "./controllers/agent-memory-controller.js";
 import { handleAgentMcpRequest } from "./controllers/agent-mcp-controller.js";
 import { CoreAuthMapper } from "./mappers/core-auth-mapper.js";
@@ -37,6 +38,9 @@ import { ContentAgentPublicationMapper } from "./mappers/content-agent-publicati
 import { D1AgentToolApprovalMapper } from "./mappers/d1-agent-tool-approval-mapper.js";
 import { D1AgentConversationMapper } from "./mappers/d1-agent-conversation-mapper.js";
 import { D1AgentSkillMapper } from "./mappers/d1-agent-skill-mapper.js";
+import { D1AgentPluginMapper } from "./mappers/d1-agent-plugin-mapper.js";
+import { D1AgentPluginConnectionMapper } from "./mappers/d1-agent-plugin-connection-mapper.js";
+import { HttpAgentPluginOAuthProviderMapper } from "./mappers/http-agent-plugin-oauth-provider-mapper.js";
 import { D1AgentRunMapper } from "./mappers/d1-agent-run-mapper.js";
 import { D1AgentMemoryMapper } from "./mappers/d1-agent-memory-mapper.js";
 import { D1AgentAttachmentMapper } from "./mappers/d1-agent-attachment-mapper.js";
@@ -51,6 +55,9 @@ import type { AgentEnvironment } from "./interfaces/agent-environment.js";
 import { AgentAuthService } from "./services/agent-auth-service.js";
 import { AgentConversationService } from "./services/agent-conversation-service.js";
 import { AgentSkillService } from "./services/agent-skill-service.js";
+import { AgentPluginService } from "./services/agent-plugin-service.js";
+import { AgentPluginOAuthService } from "./services/agent-plugin-oauth-service.js";
+import { AgentPluginCredentialCipher } from "./services/agent-plugin-credential-cipher.js";
 import { AgentRunService } from "./services/agent-run-service.js";
 import { AgentToolApprovalService } from "./services/agent-tool-approval-service.js";
 import { AgentMemoryService } from "./services/agent-memory-service.js";
@@ -131,6 +138,15 @@ const agentService = createBusinessService<AgentEnvironment>("agent", async (req
     weather,
   );
   const modelGateway = new CoreModelGatewayMapper(env);
+  const pluginInstalls = new D1AgentPluginMapper(env.DB);
+  const pluginOAuth = new AgentPluginOAuthService(
+    new D1AgentPluginConnectionMapper(env.DB),
+    pluginInstalls,
+    new HttpAgentPluginOAuthProviderMapper(env),
+    new AgentPluginCredentialCipher(env),
+    { publicApiBase: env.PLUGIN_OAUTH_PUBLIC_API_BASE ?? null, frontendUrl: env.PLUGIN_OAUTH_FRONTEND_URL ?? null },
+  );
+  const pluginService = new AgentPluginService(pluginInstalls, pluginOAuth);
   const skillRepository = new D1AgentSkillMapper(env.DB);
   const skillService = new AgentSkillService(skillRepository);
   const memoryService = new AgentMemoryService(new D1AgentMemoryMapper(env.DB));
@@ -163,9 +179,11 @@ const agentService = createBusinessService<AgentEnvironment>("agent", async (req
     selfLearning,
     audioService,
     codeSandboxService,
+    pluginService,
+    pluginOAuth,
   );
   approvalService.setContinuationRunner((input) => runService.continueAfterApproval(input));
-  const approvalResponse = await handleAgentApprovalRequest(request, approvalService, resolveUser);
+  const approvalResponse = await handleAgentApprovalRequest(request, approvalService, resolveUser, context);
   if (approvalResponse) return approvalResponse;
   const attachmentResponse = await handleAgentAttachmentRequest(request, attachmentService, resolveUser);
   if (attachmentResponse) return attachmentResponse;
@@ -178,6 +196,10 @@ const agentService = createBusinessService<AgentEnvironment>("agent", async (req
 
   const skillResponse = await handleAgentSkillRequest(request, skillService, resolveUser);
   if (skillResponse) return skillResponse;
+  const pluginOAuthCallback = await handleAgentPluginOAuthCallbackRequest(request, pluginService);
+  if (pluginOAuthCallback) return pluginOAuthCallback;
+  const pluginResponse = await handleAgentPluginRequest(request, pluginService, resolveUser);
+  if (pluginResponse) return pluginResponse;
   const memoryResponse = await handleAgentMemoryRequest(request, memoryService, resolveUser);
   if (memoryResponse) return memoryResponse;
 

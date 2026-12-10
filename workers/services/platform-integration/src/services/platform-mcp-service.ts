@@ -1,7 +1,7 @@
 import type { PublishingPlatform } from "../interfaces/platform-credential-repository.js";
 import type { PlatformMcpBillingPort, PlatformMcpBlogPort, PlatformMcpPublicationPort } from "../interfaces/platform-mcp-ports.js";
 import { PlatformMcpPortError } from "../interfaces/platform-mcp-ports.js";
-import type { PlatformAuthorizationService } from "./platform-authorization-service.js";
+import { mcpServerFor, type McpServerKey } from "../interfaces/mcp-platform-catalog.js";
 import type { PlatformCredentialService } from "./platform-credential-service.js";
 
 export interface McpPrincipal {
@@ -28,20 +28,18 @@ export class PlatformMcpService {
     private readonly blog: PlatformMcpBlogPort,
     private readonly publication: PlatformMcpPublicationPort,
     private readonly billing: PlatformMcpBillingPort,
-    private readonly authorization: PlatformAuthorizationService,
     private readonly credentials: PlatformCredentialService,
-    private readonly enabled: Record<"blog" | "csdn" | "dual" | "juejin", boolean>,
+    private readonly enabled: Record<McpServerKey, boolean>,
   ) {}
 
   isEnabled(path: string): boolean {
-    if (path === "/mcp" || path === "/api/mcp") return this.enabled.blog;
-    if (path === "/api/mcp/csdn") return this.enabled.csdn;
-    if (path === "/api/mcp/dual") return this.enabled.dual;
-    if (path === "/api/mcp/juejin") return this.enabled.juejin;
-    return false;
+    const server = mcpServerFor(path);
+    return server ? this.enabled[server.key] : false;
   }
 
   tools(path: string): McpToolDefinition[] {
+    const server = mcpServerFor(path);
+    if (!server) return [];
     const blogRead: McpToolDefinition[] = [
       { name: "list_posts", description: "Lists the authorized user's blog posts for topic deduplication and context selection.", inputSchema: schema({
         page: { type: "integer", minimum: 1 }, size: { type: "integer", minimum: 1, maximum: 10 }, search: { type: "string" },
@@ -61,13 +59,12 @@ export class PlatformMcpService {
         postId: { type: "integer" }, confirm: { type: "boolean" },
       }, ["postId", "confirm"]) },
     ];
-    if (path === "/mcp" || path === "/api/mcp") return [...blogRead, ...blogWrite];
-    if (path === "/api/mcp/csdn") return [
+    if (server.key === "blog") return [...blogRead, ...blogWrite];
+    if (server.key === "csdn") return [
       { name: "get_csdn_auth_status", description: "Returns whether the current user has authorized CSDN sync.", inputSchema: schema({}) },
-      { name: "start_csdn_login", description: "Starts CSDN QR authorization and returns the QR image data URL.", inputSchema: schema({}) },
       { name: "sync_post_to_csdn", description: "Synchronizes one owned blog post to CSDN.", inputSchema: schema({ postId: { type: "integer" } }, ["postId"]) },
     ];
-    if (path === "/api/mcp/juejin") return [
+    if (server.key === "juejin") return [
       { name: "get_juejin_auth_status", description: "Returns whether the current user has an active Juejin account binding.", inputSchema: schema({}) },
       { name: "publish_article_to_juejin", description: "Creates a local draft and publishes it to the bound Juejin account.", inputSchema: schema({
         title: { type: "string" }, content: { type: "string" }, contentBase64: { type: "string" },
@@ -79,8 +76,17 @@ export class PlatformMcpService {
         juejinTagIds: { type: "array", items: { type: "string" } },
       }, ["postId"]) },
     ];
-    if (path === "/api/mcp/dual") return [
-      { name: "start_csdn_login", description: "Starts CSDN QR authorization for the bound DinQorAI user.", inputSchema: schema({}) },
+    if (server.key === "wechat_mp") return [
+      { name: "get_wechat_mp_auth_status", description: "Returns whether the current user has bound a WeChat Official Account and how drafts are delivered.", inputSchema: schema({}) },
+      { name: "sync_post_to_wechat_mp", description: "Synchronizes one owned blog post into the bound WeChat Official Account draft box. Set force=true to update an existing draft instead of skipping.", inputSchema: schema({
+        postId: { type: "integer" }, force: { type: "boolean" },
+      }, ["postId"]) },
+      { name: "publish_article_to_wechat_mp", description: "Creates a local draft and synchronizes it into the bound WeChat Official Account draft box.", inputSchema: schema({
+        title: { type: "string" }, content: { type: "string" }, contentBase64: { type: "string" },
+        summary: { type: "string" }, force: { type: "boolean" },
+      }, ["title"]) },
+    ];
+    if (server.key === "dual") return [
       { name: "publish_to_both", description: "Publishes one article to the local blog and its bound CSDN account.", inputSchema: schema({
         title: { type: "string" }, content: { type: "string" }, contentBase64: { type: "string" },
         summary: { type: "string" }, categoryId: { type: "string" }, tags: { type: "array", items: { type: "string" } },
@@ -91,15 +97,16 @@ export class PlatformMcpService {
 
   async call(path: string, principal: McpPrincipal, callId: string | number, name: string, args: Record<string, unknown>) {
     if (!this.isEnabled(path)) throw new McpToolError("MCP_DISABLED", "This MCP server is disabled");
-    switch (path) {
-      case "/mcp":
-      case "/api/mcp":
+    switch (mcpServerFor(path)?.key) {
+      case "blog":
         return this.callBlog(principal, callId, name, args);
-      case "/api/mcp/csdn":
+      case "csdn":
         return this.callCsdn(principal, callId, name, args);
-      case "/api/mcp/juejin":
+      case "juejin":
         return this.callJuejin(principal, callId, name, args);
-      case "/api/mcp/dual":
+      case "wechat_mp":
+        return this.callWechatMp(principal, callId, name, args);
+      case "dual":
         return this.callDual(principal, callId, name, args);
       default:
         throw new McpToolError("UNKNOWN_SERVER", "Unknown MCP server");
@@ -154,13 +161,8 @@ export class PlatformMcpService {
   private async callCsdn(principal: McpPrincipal, callId: string | number, name: string, args: Record<string, unknown>) {
     if (name === "get_csdn_auth_status") {
       this.requireScope(principal, "csdn:status");
-      const state = await this.authorization.status(principal.userId, "csdn");
-      return result({ ok: true, authorized: state.status === "AUTHORIZED" });
-    }
-    if (name === "start_csdn_login") {
-      this.requireScope(principal, "csdn:authorize");
-      const state = await this.authorization.start(principal.userId, "csdn");
-      return result({ ok: true, status: state.status, qrCodeDataUrl: state.qrCodeDataUrl });
+      const state = await this.credentials.status(principal.userId, "csdn");
+      return result({ ok: true, authorized: state.status === "AUTHORIZED", status: state.status, accountName: state.accountName });
     }
     if (name === "sync_post_to_csdn") {
       this.requireScope(principal, "csdn:publish");
@@ -212,12 +214,56 @@ export class PlatformMcpService {
     throw new McpToolError("UNKNOWN_TOOL", `Unknown Juejin tool: ${name}`);
   }
 
-  private async callDual(principal: McpPrincipal, callId: string | number, name: string, args: Record<string, unknown>) {
-    if (name === "start_csdn_login") {
-      this.requireScope(principal, "csdn:authorize");
-      const state = await this.authorization.start(principal.userId, "csdn");
-      return result({ ok: true, status: state.status, qrCodeDataUrl: state.qrCodeDataUrl });
+  private async callWechatMp(principal: McpPrincipal, callId: string | number, name: string, args: Record<string, unknown>) {
+    if (name === "get_wechat_mp_auth_status") {
+      this.requireScope(principal, "wechat_mp:status");
+      const state = await this.credentials.status(principal.userId, "wechat_mp");
+      const detail: Record<string, unknown> = {
+        ok: true, authorized: state.status === "AUTHORIZED", status: state.status, accountName: state.accountName,
+      };
+      if (state.status === "AUTHORIZED") {
+        try {
+          const saved = await this.credentials.requireForVerification(principal.userId, "wechat_mp");
+          const credential = saved.credential as Record<string, unknown>;
+          detail.accountType = credential.accountType === "verified" ? "verified" : "personal";
+          detail.publishAction = credential.publishAction === "freepublish" ? "freepublish" : "draft";
+        } catch {
+          // Account mode is advisory; the binding status alone decides whether publishing may proceed.
+        }
+      }
+      return result(detail);
     }
+    if (name === "sync_post_to_wechat_mp") {
+      this.requireScope(principal, "wechat_mp:publish");
+      const postId = positiveIntegerArg(args.postId);
+      const publication = await this.publication.sync({
+        userId: principal.userId, postId, platform: "wechat_mp", force: args.force === true,
+      });
+      return result({ ok: true, platform: publication.platform, externalId: publication.externalId, url: publication.url });
+    }
+    if (name === "publish_article_to_wechat_mp") {
+      this.requireScope(principal, "wechat_mp:publish");
+      this.requireScope(principal, "blog:write");
+      const content = readContent(args);
+      const draft = await this.blog.create({
+        userId: principal.userId, idempotencyKey: await this.idempotencyKey(principal, callId),
+        title: stringArg(args.title, "", 300, true), content, summary: optionalString(args.summary, 2_000) ?? null,
+        categoryId: "backend", tags: [], publish: false,
+      });
+      const postId = objectId(draft);
+      try {
+        const publication = await this.publication.sync({
+          userId: principal.userId, postId, platform: "wechat_mp", force: args.force === true,
+        });
+        return result({ ok: true, localPostId: postId, externalId: publication.externalId, url: publication.url });
+      } catch (error) {
+        return result({ ok: false, localPostId: postId, error: safeMessage(error) }, true);
+      }
+    }
+    throw new McpToolError("UNKNOWN_TOOL", `Unknown WeChat Official Account tool: ${name}`);
+  }
+
+  private async callDual(principal: McpPrincipal, callId: string | number, name: string, args: Record<string, unknown>) {
     if (name === "publish_to_both") {
       this.requireScope(principal, "publish:dual");
       this.requireScope(principal, "blog:write");

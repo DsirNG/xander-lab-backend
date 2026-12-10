@@ -1,5 +1,6 @@
 import { McpOAuthError, McpOAuthService } from "../services/mcp-oauth-service.js";
 import { McpToolError, PlatformMcpService } from "../services/platform-mcp-service.js";
+import { isMcpServerPath, mcpServerFor } from "../interfaces/mcp-platform-catalog.js";
 
 const MAX_REQUEST_BYTES = 2 * 1024 * 1024 + 64 * 1024;
 
@@ -136,11 +137,8 @@ function isObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 function isMcpPath(value: string): boolean {
-  return ["/mcp", "/api/mcp", "/api/mcp/csdn", "/api/mcp/dual", "/api/mcp/juejin"].includes(value);
+  return isMcpServerPath(value);
 }
 function serverInfo(path: string) {
-  const name = path === "/api/mcp/csdn" ? "xander-csdn"
-    : path === "/api/mcp/juejin" ? "xander-juejin"
-      : path === "/api/mcp/dual" ? "xander-dual-publish" : "xander-blog";
-  return { name, version: "1.0.0" };
+  return { name: mcpServerFor(path)?.serverName ?? "xander-blog", version: "1.0.0" };
 }

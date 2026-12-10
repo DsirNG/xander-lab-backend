@@ -156,7 +156,7 @@ export const ACCESS_POLICY =
       "access": "excluded",
       "identity_mode": "none",
       "token_location": "n/a",
-      "note": "MCP 入站传输（Streamable HTTP），走 OAuth + PKCE + Scope，不套业务 JWT。含 /api/mcp、/api/mcp/csdn、/api/mcp/dual、/api/mcp/juejin。"
+      "note": "MCP 入站传输（Streamable HTTP），走 OAuth + PKCE + Scope，不套业务 JWT。含 /api/mcp、/api/mcp/csdn、/api/mcp/dual、/api/mcp/juejin、/api/mcp/wechat_mp。"
     },
     {
       "id": "excluded-mcp-root-transport",
@@ -488,12 +488,42 @@ export const ACCESS_POLICY =
       "note": "读取智能体对话显示开关；未登录返回默认关闭，已登录结合管理端总开关与用户偏好计算小程序对话开关。"
     },
     {
+      "id": "agent-plugin-oauth-callback-github",
+      "match": {
+        "method": "GET",
+        "path": "/api/auth/github/callback"
+      },
+      "owner": "agent",
+      "access": "public",
+      "identity_mode": "none"
+    },
+    {
+      "id": "agent-plugin-oauth-callback-google",
+      "match": {
+        "method": "GET",
+        "path": "/api/auth/google/callback"
+      },
+      "owner": "agent",
+      "access": "public",
+      "identity_mode": "none"
+    },
+    {
       "id": "blog-media-public-image",
       "match": {
         "method": "GET",
         "path_prefix": "/api/public/blog/media/"
       },
       "owner": "publishing",
+      "access": "public",
+      "identity_mode": "none"
+    },
+    {
+      "id": "platform-file-public-image",
+      "match": {
+        "method": "GET",
+        "path_prefix": "/api/public/files/"
+      },
+      "owner": "integration",
       "access": "public",
       "identity_mode": "none"
     },
@@ -1153,6 +1183,46 @@ export const ACCESS_POLICY =
       "owner": "agent"
     },
     {
+      "id": "agent-plugins-list",
+      "match": {
+        "method": "GET",
+        "path": "/api/agent/plugins"
+      },
+      "owner": "agent"
+    },
+    {
+      "id": "agent-plugins-oauth-complete",
+      "match": {
+        "method": "POST",
+        "path": "/api/agent/plugins/oauth/complete"
+      },
+      "owner": "agent"
+    },
+    {
+      "id": "agent-plugins-install",
+      "match": {
+        "method": "POST",
+        "path_pattern": "/api/agent/plugins/*/install"
+      },
+      "owner": "agent"
+    },
+    {
+      "id": "agent-plugins-update",
+      "match": {
+        "method": "PUT",
+        "path_pattern": "/api/agent/plugins/*"
+      },
+      "owner": "agent"
+    },
+    {
+      "id": "agent-plugins-uninstall",
+      "match": {
+        "method": "DELETE",
+        "path_pattern": "/api/agent/plugins/*"
+      },
+      "owner": "agent"
+    },
+    {
       "id": "agent-memories-list",
       "match": {
         "method": "GET",
@@ -1558,7 +1628,7 @@ export const ACCESS_POLICY =
         "path": "/api/publishing/csdn/authorization/start"
       },
       "owner": "integration",
-      "note": "Platform 接管公开入口；兼容期通过唯一 Core 内部授权执行桥启动 Selenium，会话与凭证状态仍由 Core 执行端维护。"
+      "note": "Platform 接管公开入口；签发一次性授权任务，由浏览器扩展在用户本机读取平台会话后回传，服务端不驱动浏览器。"
     },
     {
       "id": "csdn-authorization-cancel",
@@ -1593,7 +1663,7 @@ export const ACCESS_POLICY =
         "path": "/api/publishing/juejin/authorization/start"
       },
       "owner": "integration",
-      "note": "Platform 接管公开入口；兼容期通过唯一 Core 内部授权执行桥启动 Selenium，会话与凭证状态仍由 Core 执行端维护。"
+      "note": "Platform 接管公开入口；签发一次性授权任务，由浏览器扩展在用户本机读取平台会话后回传，服务端不驱动浏览器。"
     },
     {
       "id": "juejin-authorization-cancel",

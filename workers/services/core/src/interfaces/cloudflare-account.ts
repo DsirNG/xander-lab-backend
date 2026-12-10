@@ -6,6 +6,13 @@ export interface CloudflareWorkerItem {
   modifiedOn: string | null;
 }
 
+export interface CloudflareWorkerDomainItem {
+  hostname: string;
+  service: string;
+  environment: string | null;
+  zoneName: string | null;
+}
+
 export interface CloudflarePagesItem {
   name: string;
   subdomain: string | null;
@@ -41,7 +48,9 @@ export interface CloudflareAccountSnapshot {
   syncedAt: string;
   accountId: string;
   accountName: string;
+  workersSubdomain?: string | null;
   workers: CloudflareWorkerItem[];
+  workerDomains?: CloudflareWorkerDomainItem[];
   pages: CloudflarePagesItem[];
   d1Databases: CloudflareD1Item[];
   quota: CloudflareQuotaSnapshot;

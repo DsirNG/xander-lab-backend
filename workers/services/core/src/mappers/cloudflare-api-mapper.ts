@@ -2,6 +2,7 @@ import type {
   CloudflareAccountSnapshot,
   CloudflareD1Item,
   CloudflarePagesItem,
+  CloudflareWorkerDomainItem,
   CloudflareWorkerItem,
 } from "../interfaces/cloudflare-account.js";
 
@@ -131,9 +132,11 @@ export async function syncCloudflareAccountSnapshot(
     }
   `;
 
-  const [acctRes, workersRes, pagesRes, d1Res, gqlRes] = await Promise.all([
+  const [acctRes, workersRes, workerDomainsRes, subdomainRes, pagesRes, d1Res, gqlRes] = await Promise.all([
     cfJson(`/accounts/${accountId}`, apiToken, { method: "GET" }, fetcher),
     cfJson(`/accounts/${accountId}/workers/scripts`, apiToken, { method: "GET" }, fetcher),
+    cfJson(`/accounts/${accountId}/workers/domains/records`, apiToken, { method: "GET" }, fetcher),
+    cfJson(`/accounts/${accountId}/workers/subdomain`, apiToken, { method: "GET" }, fetcher),
     cfJson(`/accounts/${accountId}/pages/projects`, apiToken, { method: "GET" }, fetcher),
     cfJson(`/accounts/${accountId}/d1/database?per_page=100`, apiToken, { method: "GET" }, fetcher),
     cfJson(
@@ -174,6 +177,27 @@ export async function syncCloudflareAccountSnapshot(
     }
   } else if (!workersRes.ok) {
     warnings.push(`Workers: ${workersRes.error || "permission denied"}`);
+  }
+
+  const workersSubdomain =
+    subdomainRes.ok &&
+    subdomainRes.data &&
+    isRecord(subdomainRes.data.result) &&
+    typeof subdomainRes.data.result.subdomain === "string"
+      ? subdomainRes.data.result.subdomain
+      : null;
+
+  const workerDomains: CloudflareWorkerDomainItem[] = [];
+  if (workerDomainsRes.ok && workerDomainsRes.data && Array.isArray(workerDomainsRes.data.result)) {
+    for (const row of workerDomainsRes.data.result) {
+      if (!isRecord(row) || typeof row.hostname !== "string" || typeof row.service !== "string") continue;
+      workerDomains.push({
+        hostname: row.hostname,
+        service: row.service,
+        environment: typeof row.environment === "string" ? row.environment : null,
+        zoneName: typeof row.zone_name === "string" ? row.zone_name : null,
+      });
+    }
   }
 
   const pages: CloudflarePagesItem[] = [];
@@ -284,7 +308,9 @@ export async function syncCloudflareAccountSnapshot(
     syncedAt,
     accountId,
     accountName,
+    workersSubdomain,
     workers,
+    workerDomains,
     pages,
     d1Databases,
     quota: {

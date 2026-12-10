@@ -340,10 +340,9 @@ async function localConfigFor(service) {
       ...config.vars,
       MCP_OAUTH_PUBLIC_BASE_URL: "http://127.0.0.1:8787",
       ...(process.env.MCP_OAUTH_ENABLED ? { MCP_OAUTH_ENABLED: process.env.MCP_OAUTH_ENABLED } : {}),
-      ...(process.env.PLATFORM_SELENIUM_URL ? { PLATFORM_SELENIUM_URL: process.env.PLATFORM_SELENIUM_URL } : {}),
       CONTENT_AUTOMATION_SERVICE_URL: `http://127.0.0.1:${services.find((target) => target.name === "content-automation").port}`,
       CORE_SERVICE_URL: `http://127.0.0.1:${services.find((target) => target.name === "core").port}`,
-      ...Object.fromEntries(["MCP_BLOG_ENABLED", "MCP_CSDN_ENABLED", "MCP_DUAL_ENABLED", "MCP_JUEJIN_ENABLED"]
+      ...Object.fromEntries(["MCP_BLOG_ENABLED", "MCP_CSDN_ENABLED", "MCP_DUAL_ENABLED", "MCP_JUEJIN_ENABLED", "MCP_WECHAT_MP_ENABLED"]
         .flatMap((key) => process.env[key] ? [[key, process.env[key]]] : [])),
     };
     needsLocalConfig = true;

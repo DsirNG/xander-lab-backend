@@ -51,7 +51,7 @@ export class PlatformCredentialService {
   async status(userId: number, platform: ConnectablePlatform) {
     const record = await this.credentials.find(userId, platform);
     const status = await this.effectiveStatusFor(record);
-    return { status, qrCodeDataUrl: null, expiresInSeconds: null, queuePosition: null, estimatedWaitSeconds: null,
+    return { status,
       authorizedAt: record?.authorizedAt ?? null,
       accountName: record?.accountName ?? null,
       profile: status === "AUTHORIZED" && record?.accountProfile
@@ -131,19 +131,6 @@ export class PlatformCredentialService {
 
   markExpired(userId: number, platform: ConnectablePlatform): Promise<void> {
     return this.credentials.markExpired(userId, platform);
-  }
-
-  async protectAuthorizationSession(userId: number, platform: PublishingPlatform, sessionId: string): Promise<string> {
-    return this.encryptOpaque(userId, platform, sessionId, `platform-authorization-session:v1:${platform}:${userId}`);
-  }
-
-  async revealAuthorizationSession(userId: number, platform: PublishingPlatform, encrypted: string): Promise<string> {
-    const plaintext = await this.decryptOpaque(
-      userId, platform, encrypted, `platform-authorization-session:v1:${platform}:${userId}`,
-    );
-    const sessionId = decoder.decode(plaintext);
-    if (!/^[A-Za-z0-9._-]{1,128}$/.test(sessionId)) throw new PlatformCredentialError(503, "平台授权会话无法读取");
-    return sessionId;
   }
 
   private statusFor(record: PlatformCredentialRecord | null) {

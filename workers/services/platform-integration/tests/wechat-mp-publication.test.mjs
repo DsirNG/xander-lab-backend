@@ -218,6 +218,8 @@ test("personal account sync uploads inline images, generates fallback cover, and
     url: "https://mp.weixin.qq.com/",
     coverSource: "inline_image",
     draftAction: "created",
+    inlineImageCount: 1,
+    inlineImageUploadedCount: 1,
   });
   assert.equal(wechatCalls.some((item) => item.pathname === "/cgi-bin/freepublish/submit"), false);
 });
@@ -257,6 +259,8 @@ test("verified account with freepublish enabled submits the created draft for pu
     url: "https://mp.weixin.qq.com/",
     coverSource: "fallback",
     draftAction: "created",
+    inlineImageCount: 0,
+    inlineImageUploadedCount: 0,
   });
   assert.deepEqual(paths, [
     "/cgi-bin/stable_token",
@@ -843,4 +847,88 @@ test("Rotated encryption key marks unreadable WeChat MP credential as EXPIRED wi
     }),
     (err) => err.status === 503 && err.outcomeUnknown === false && /平台凭证无法读取/.test(err.message),
   );
+});
+
+test("WechatMpPublicationMapper skips uploadimg for >1MB PNGs, uploads sequentially, reuses cover media_id, and reports inline image counts", async (context) => {
+  const largePng = new Uint8Array(1024 * 1024 + 512);
+  largePng.set([137, 80, 78, 71, 13, 10, 26, 10], 0);
+  let activeWechatUploads = 0;
+  let maxConcurrentWechatUploads = 0;
+  let uploadimgCalls = 0;
+  let addMaterialCalls = 0;
+  let draftPayload = null;
+
+  const { service } = await createFixture(context, {}, async (input, init = {}) => {
+    const url = new URL(typeof input === "string" ? input : input.url);
+    if (url.hostname === "cdn.example.com") {
+      return new Response(largePng, { status: 200, headers: { "content-type": "image/png" } });
+    }
+    if (url.pathname === "/cgi-bin/stable_token") {
+      return Response.json({ access_token: "tok-large-png" });
+    }
+    if (url.pathname === "/cgi-bin/media/uploadimg") {
+      uploadimgCalls += 1;
+      return Response.json({ errcode: 45001, errmsg: "media size out of limit" });
+    }
+    if (url.pathname === "/cgi-bin/material/add_material") {
+      activeWechatUploads += 1;
+      maxConcurrentWechatUploads = Math.max(maxConcurrentWechatUploads, activeWechatUploads);
+      addMaterialCalls += 1;
+      const callIndex = addMaterialCalls;
+      await new Promise((resolve) => setTimeout(resolve, 15));
+      activeWechatUploads -= 1;
+      if (callIndex === 2) {
+        return Response.json({ errcode: 45009, errmsg: "reach max api daily quota limit" });
+      }
+      return Response.json({
+        media_id: `mat-large-${callIndex}`,
+        url: `https://mmbiz.qpic.cn/mmbiz_png/large_${callIndex}/0`,
+      });
+    }
+    if (url.pathname === "/cgi-bin/draft/add") {
+      draftPayload = JSON.parse(String(init.body || "{}"));
+      return Response.json({ media_id: "draft-large-1" });
+    }
+    throw new Error(`Unexpected fetch: ${url.href}`);
+  });
+
+  await service.saveConfig(7, {
+    appId: "wx1122334455667788",
+    appSecret: "abcdef0123456789abcdef0123456789",
+    accountNickname: "测试号",
+    accountType: "personal",
+  }, "https://platform.test");
+
+  const result = await service.publish({
+    userId: 7,
+    postId: 142,
+    title: "大图正文同步回归测试",
+    summary: "验证 >1MB PNG 跳过 uploadimg、串行上传与封面复用",
+    content: [
+      "![](https://cdn.example.com/img1.png)",
+      "",
+      "![](https://cdn.example.com/img2.png)",
+      "",
+      "![](https://cdn.example.com/img3.png)",
+    ].join("\n"),
+    coverImage: "https://cdn.example.com/img1.png",
+    category: null,
+    tags: [],
+  });
+
+  assert.equal(uploadimgCalls, 0, ">1MB PNGs must skip /cgi-bin/media/uploadimg");
+  assert.equal(maxConcurrentWechatUploads, 1, "WeChat media uploads must run sequentially to avoid proxy congestion");
+  assert.equal(addMaterialCalls, 3, "Cover matching an already uploaded inline image must reuse its media_id");
+  assert.equal(draftPayload.articles[0].thumb_media_id, "mat-large-1");
+  assert.match(draftPayload.articles[0].content, /large_1/);
+  assert.match(draftPayload.articles[0].content, /large_3/);
+  assert.deepEqual(result, {
+    platform: "wechat_mp",
+    externalId: "draft-large-1",
+    url: "https://mp.weixin.qq.com/",
+    coverSource: "post_cover",
+    draftAction: "created",
+    inlineImageCount: 3,
+    inlineImageUploadedCount: 2,
+  });
 });

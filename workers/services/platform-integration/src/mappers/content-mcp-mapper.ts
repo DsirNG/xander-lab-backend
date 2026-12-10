@@ -25,14 +25,16 @@ export class ContentMcpMapper implements PlatformMcpBlogPort, PlatformMcpPublica
   }
 
   async sync(input: {
-    userId: number; postId: number; platform: "csdn" | "juejin"; categoryId?: string | null; tagIds?: string[] | null;
-  }): Promise<{ platform: "csdn" | "juejin"; externalId: string; url: string | null }> {
+    userId: number; postId: number; platform: "csdn" | "juejin" | "wechat_mp";
+    categoryId?: string | null; tagIds?: string[] | null; force?: boolean;
+  }): Promise<{ platform: "csdn" | "juejin" | "wechat_mp"; externalId: string; url: string | null }> {
     const body = await this.post(
       `/internal/agent/publications/${input.postId}/sync/${input.platform}`,
       {
         userId: input.userId,
         postId: input.postId,
         ...(input.platform === "juejin" ? { juejinCategoryId: input.categoryId, juejinTagIds: input.tagIds } : {}),
+        ...(input.force === true ? { force: true } : {}),
       },
       30_000,
     );

@@ -123,7 +123,7 @@ test("Platform credential endpoints enforce service and user identity and never 
   ), env);
   const ownBody = await ownStatus.json();
   assert.equal(ownBody.data.status, "AUTHORIZED");
-  assert.equal(ownBody.data.qrCodeDataUrl, null);
+  assert.equal("qrCodeDataUrl" in ownBody.data, false, "the status payload no longer carries a QR handoff");
   assert.doesNotMatch(JSON.stringify(ownBody), /secret-cookie/);
 
   const connections = await integrationWorker.fetch(workerRequest("/api/platform-connections", { userId: 42 }), env);

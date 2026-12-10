@@ -1,4 +1,4 @@
-import type { AgentPublicationPort } from "../interfaces/agent-publication-port.js";
+import type { AgentPublicationPlatform, AgentPublicationPort } from "../interfaces/agent-publication-port.js";
 import type {
   AgentApprovalRecord,
   AgentToolApprovalRepository,
@@ -91,6 +91,12 @@ function publicApproval(record: AgentApprovalRecord) {
   };
 }
 
+export interface ApprovedPublishScope {
+  postId: number;
+  platform: AgentPublicationPlatform;
+  force?: boolean;
+}
+
 export interface ApprovedTurnContinuationInput {
   userId: number;
   conversationId: number;
@@ -99,6 +105,8 @@ export interface ApprovedTurnContinuationInput {
   invocationId: string;
   result: unknown;
   defaultAnswer: string;
+  approvedScope?: ApprovedPublishScope;
+  retryApprovedPublish?: (force?: boolean) => Promise<Record<string, unknown>>;
 }
 
 export type ApprovedTurnContinuationRunner = (input: ApprovedTurnContinuationInput) => Promise<boolean>;
@@ -336,6 +344,7 @@ export class AgentToolApprovalService {
     reason: string | null,
     location?: { latitude: number; longitude: number } | null,
     localPublishResult?: LocalPublishClientResult | null,
+    scheduleBackground?: (work: Promise<unknown>) => void,
   ): Promise<ReturnType<typeof publicApproval>> {
     const decision = await this.repository.decideApproval(
       userId, conversationId, approvalId, approved, reason?.trim().slice(0, 500) || null,
@@ -346,13 +355,27 @@ export class AgentToolApprovalService {
     }
 
     const runVersion = decision.approval.runVersion;
+    const runDetachedOrAwait = async (task: () => Promise<ReturnType<typeof publicApproval>>) => {
+      if (!approved || !scheduleBackground) return task();
+      const backgroundWork = task().catch(async (error) => {
+        const message = error instanceof Error ? error.message : "操作执行失败，请稍后重试";
+        try {
+          await this.repository.failInvocation(
+            userId, conversationId, runVersion, decision.approval!.invocationId, message, true,
+          );
+          await this.turns.finishTurn(userId, conversationId, runVersion, message);
+        } catch { /* Avoid unhandled rejection in background execution. */ }
+      });
+      scheduleBackground(backgroundWork);
+      return publicApproval(decision.approval!);
+    };
     if (decision.approval.toolName.startsWith("mcp__")) {
-      return this.decideRemoteTool(userId, conversationId, approvalId, approved, runVersion,
-        decision.approval, decision.argumentsJson);
+      return runDetachedOrAwait(() => this.decideRemoteTool(userId, conversationId, approvalId, approved, runVersion,
+        decision.approval!, decision.argumentsJson!));
     }
     if (["schedule_plan", "email_reminder", "send_email", "update_plan", "update_email_reminder", "activate_plan_series", "retry_plan_series"].includes(decision.approval.toolName)) {
-      return this.decideContentMutation(userId, conversationId, approvalId, approved, runVersion,
-        decision.approval, decision.argumentsJson);
+      return runDetachedOrAwait(() => this.decideContentMutation(userId, conversationId, approvalId, approved, runVersion,
+        decision.approval!, decision.argumentsJson!));
     }
     if (decision.approval.toolName === "get_user_location") {
       return this.decideUserLocation(userId, conversationId, approvalId, approved, runVersion,
@@ -406,6 +429,20 @@ export class AgentToolApprovalService {
       return this.latestApproval(userId, conversationId, approvalId, decision.approval);
     }
 
+    return runDetachedOrAwait(() => this.executeApprovedPublish(
+      userId, conversationId, approvalId, runVersion, decision.approval!, { postId: args.postId, platform: args.platform as AgentPublicationPlatform, force: args.force }, savedPostTitle,
+    ));
+  }
+
+  private async executeApprovedPublish(
+    userId: number,
+    conversationId: number,
+    approvalId: number,
+    runVersion: number,
+    approval: AgentApprovalRecord,
+    args: { postId: number; platform: AgentPublicationPlatform; force?: boolean },
+    savedPostTitle: string,
+  ): Promise<ReturnType<typeof publicApproval>> {
     let publicationResult: unknown;
     let reusedExisting = false;
     let outcomeUnknown = false;
@@ -442,6 +479,7 @@ export class AgentToolApprovalService {
       const result = publicationResult as {
         platform: string; externalId: string; url: string | null;
         coverSource?: "post_cover" | "inline_image" | "fallback"; draftAction?: "updated" | "created";
+        inlineImageCount?: number; inlineImageUploadedCount?: number;
       };
       const completedResult = {
         ...result,
@@ -449,15 +487,23 @@ export class AgentToolApprovalService {
         ...(savedPostTitle ? { title: savedPostTitle } : {}),
       };
       await this.repository.completeInvocation(
-        userId, conversationId, runVersion, decision.approval.invocationId, completedResult,
+        userId, conversationId, runVersion, approval.invocationId, completedResult,
       );
       const platformLabel = PLATFORM_DISPLAY_LABELS[result.platform as PublishPostPlatform] ?? result.platform;
+      const inlineImageNote = typeof result.inlineImageCount === "number"
+        && typeof result.inlineImageUploadedCount === "number"
+        && result.inlineImageCount > 0
+        ? (result.inlineImageUploadedCount >= result.inlineImageCount
+          ? `正文 ${result.inlineImageUploadedCount} 张图片已全部上传至微信。`
+          : `注意：正文共 ${result.inlineImageCount} 张图片，仅成功上传 ${result.inlineImageUploadedCount} 张至微信（其余 ${result.inlineImageCount - result.inlineImageUploadedCount} 张未同步），请核对草稿箱后再群发。`)
+        : "";
       const receiptNote = reusedExisting || result.platform !== "wechat_mp" ? "" : [
         result.draftAction === "created" && args.force ? "原草稿已不存在（可能已被删除或发表），已新建一篇草稿。" : "",
         result.coverSource === "post_cover" ? "封面已使用文章配置的封面图。"
           : result.coverSource === "inline_image" ? "文章未配置可用封面，已使用正文第一张图片作为封面。"
             : result.coverSource === "fallback" ? "注意：封面图未能下载，本次使用了系统生成的纯色占位封面，请检查封面图地址或重新配置后再更新。"
               : "",
+        inlineImageNote,
       ].join("");
       const baseAnswer = args.force
         ? `已用站内最新内容和封面更新 ${platformLabel}的草稿，请到公众号后台草稿箱查看效果。${result.url ?? ""}`.trim()
@@ -470,7 +516,7 @@ export class AgentToolApprovalService {
       const answer = receiptNote ? `${baseAnswer}\n\n${receiptNote}` : baseAnswer;
       await this.finishOrContinueApprovedTurn({
         userId, conversationId, runVersion, toolName: "publish_post",
-        invocationId: decision.approval.invocationId,
+        invocationId: approval.invocationId,
         result: receiptNote ? { ...result, receiptNote } : publicationResult,
         defaultAnswer: answer,
       });
@@ -479,7 +525,7 @@ export class AgentToolApprovalService {
         ? "发布请求结果暂时无法确认，系统没有自动重试，避免重复发文。请先检查目标平台，再决定是否重新发起。"
         : failureMessage;
       await this.repository.failInvocation(
-        userId, conversationId, runVersion, decision.approval.invocationId,
+        userId, conversationId, runVersion, approval.invocationId,
         finalMessage, outcomeUnknown,
       );
       await this.finishOrContinueApprovedTurn({
@@ -487,7 +533,7 @@ export class AgentToolApprovalService {
         conversationId,
         runVersion,
         toolName: "publish_post",
-        invocationId: decision.approval.invocationId,
+        invocationId: approval.invocationId,
         result: {
           ok: false,
           postId: args.postId,
@@ -497,9 +543,22 @@ export class AgentToolApprovalService {
           error: finalMessage,
         },
         defaultAnswer: finalMessage,
+        approvedScope: outcomeUnknown ? undefined : { postId: args.postId, platform: args.platform, force: args.force },
+        retryApprovedPublish: outcomeUnknown ? undefined : async (retryForce?: boolean) => {
+          const useForce = retryForce ?? args.force;
+          const retried = useForce
+            ? await this.publication.sync(userId, args.postId, args.platform, { force: true })
+            : await this.publication.sync(userId, args.postId, args.platform);
+          return {
+            ok: true,
+            ...retried,
+            postId: args.postId,
+            ...(savedPostTitle ? { title: savedPostTitle } : {}),
+          };
+        },
       });
     }
-    return this.latestApproval(userId, conversationId, approvalId, decision.approval);
+    return this.latestApproval(userId, conversationId, approvalId, approval);
   }
 
   private async decideUserLocation(

@@ -1,18 +1,10 @@
 import type { McpOAuthEnvironment } from "../interfaces/mcp-oauth-environment.js";
 import type { McpOAuthClient, McpOAuthGrant, McpOAuthRepository, McpOAuthToken } from "../interfaces/mcp-oauth-repository.js";
+import { MCP_RESOURCE_SCOPES, MCP_SERVER_PATHS, MCP_SUPPORTED_SCOPES } from "../interfaces/mcp-platform-catalog.js";
 
 const encoder = new TextEncoder();
-const SUPPORTED_SCOPES = new Set([
-  "blog:read", "blog:write", "csdn:status", "csdn:authorize", "csdn:publish", "publish:dual",
-  "juejin:status", "juejin:publish",
-]);
-const RESOURCE_SCOPES: Record<string, string[]> = {
-  "/mcp": ["blog:read", "blog:write"],
-  "/api/mcp": ["blog:read", "blog:write"],
-  "/api/mcp/csdn": ["csdn:status", "csdn:authorize", "csdn:publish"],
-  "/api/mcp/juejin": ["juejin:status", "juejin:publish", "blog:write"],
-  "/api/mcp/dual": ["publish:dual", "blog:write", "csdn:publish", "csdn:authorize"],
-};
+const SUPPORTED_SCOPES = new Set(MCP_SUPPORTED_SCOPES);
+const RESOURCE_SCOPES: Readonly<Record<string, readonly string[]>> = MCP_RESOURCE_SCOPES;
 
 export class McpOAuthError extends Error {
   constructor(readonly error: string, readonly status: number, message: string) {
@@ -252,7 +244,10 @@ export class McpOAuthService {
   static supportedScopes(): string[] { return [...SUPPORTED_SCOPES].sort(); }
   static scopesForResource(resource: string | null): string[] | null {
     if (!resource) return null;
-    try { return RESOURCE_SCOPES[new URL(resource).pathname] ?? null; } catch { return null; }
+    try {
+      const scopes = RESOURCE_SCOPES[new URL(resource).pathname];
+      return scopes ? [...scopes] : null;
+    } catch { return null; }
   }
 
   private async createTokens(grant: McpOAuthGrant, familyId = this.randomToken(24)) {
@@ -318,8 +313,7 @@ export class McpOAuthService {
 
   private isMcpResource(resource: string): boolean {
     const base = this.publicBaseUrl();
-    return ["/mcp", "/api/mcp", "/api/mcp/csdn", "/api/mcp/dual", "/api/mcp/juejin"]
-      .some((path) => resource === `${base}${path}`);
+    return MCP_SERVER_PATHS.some((path) => resource === `${base}${path}`);
   }
 
   private resourceScopes(resource: string): string[] | null { return McpOAuthService.scopesForResource(resource); }

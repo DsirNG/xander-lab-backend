@@ -524,6 +524,11 @@ export const ROUTES =
   },
   {
     "method": "POST",
+    "path": "/api/agent/plugins/oauth/complete",
+    "service": "agent"
+  },
+  {
+    "method": "POST",
     "path": "/api/blog-agent/tasks/{id}/run/stream",
     "service": "content-automation"
   },
@@ -973,6 +978,11 @@ export const ROUTES =
     "service": "core"
   },
   {
+    "method": "POST",
+    "path": "/api/agent/plugins/{key}/install",
+    "service": "agent"
+  },
+  {
     "method": "GET",
     "path": "/api/authenticator/accounts",
     "service": "core"
@@ -1116,6 +1126,16 @@ export const ROUTES =
     "method": "POST",
     "path": "/api/alipay/orders/*/close",
     "service": "payment"
+  },
+  {
+    "method": "GET",
+    "path": "/api/auth/github/callback",
+    "service": "agent"
+  },
+  {
+    "method": "GET",
+    "path": "/api/auth/google/callback",
+    "service": "agent"
   },
   {
     "method": "GET",
@@ -1528,6 +1548,16 @@ export const ROUTES =
     "service": "agent"
   },
   {
+    "method": "PUT",
+    "path": "/api/agent/plugins/{key}",
+    "service": "agent"
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/agent/plugins/{key}",
+    "service": "agent"
+  },
+  {
     "method": "GET",
     "path": "/api/alipay/orders/*",
     "service": "payment"
@@ -1556,6 +1586,11 @@ export const ROUTES =
     "method": "POST",
     "path": "/api/admin/domains",
     "service": "content-automation"
+  },
+  {
+    "method": "GET",
+    "path": "/api/agent/plugins",
+    "service": "agent"
   },
   {
     "method": "DELETE",
@@ -1606,6 +1641,16 @@ export const ROUTES =
     "method": "GET",
     "path": "/api/points/prices",
     "service": "core"
+  },
+  {
+    "method": "GET",
+    "path": "/api/public/files/*",
+    "service": "platform-integration"
+  },
+  {
+    "method": "ANY",
+    "path": "/api/mcp/wechat_mp",
+    "service": "platform-integration"
   },
   {
     "method": "GET",

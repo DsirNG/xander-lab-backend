@@ -398,3 +398,40 @@ test("publisher approval preserves actionable pre-side-effect WeChat errors (out
   assert.equal(continuations[0].result.outcomeUnknown, false);
   assert.match(continuations[0].defaultAnswer, /IP 白名单未放行/);
 });
+
+test("approval decision returns APPROVED immediately when scheduleBackground is provided and runs publish asynchronously", async () => {
+  const { service, state } = createHarness({ syncResult: { platform: "wechat_mp", externalId: "media-1", url: null, draftAction: "updated" } });
+  const backgroundTasks = [];
+  await service.requestPublishPost(42, 7, 3, { platform: "wechat_mp", postId: 142, force: true });
+  const decided = await service.decide(42, 7, 11, true, null, null, null, (work) => {
+    backgroundTasks.push(work);
+  });
+  assert.equal(decided.status, "APPROVED");
+  assert.equal(backgroundTasks.length, 1);
+  await Promise.all(backgroundTasks);
+  assert.equal(state.syncs.length, 1);
+  assert.equal(state.completed.length, 1);
+  assert.equal(state.finished.length, 1);
+});
+
+test("deterministic publish failure exposes scoped retry callback while unknown outcomes disable retry", async () => {
+  const deterministicError = new AgentPublicationError(400, "封面图地址无效", false);
+  const h1 = createHarness({ syncError: deterministicError });
+  const c1 = [];
+  h1.service.setContinuationRunner(async (input) => { c1.push(input); return true; });
+  await h1.service.requestPublishPost(42, 7, 3, { platform: "wechat_mp", postId: 142, force: true });
+  await h1.service.decide(42, 7, 11, true, null);
+  assert.equal(c1.length, 1);
+  assert.deepEqual(c1[0].approvedScope, { postId: 142, platform: "wechat_mp", force: true });
+  assert.equal(typeof c1[0].retryApprovedPublish, "function");
+
+  const unknownError = new AgentPublicationError(504, "上游超时", true);
+  const h2 = createHarness({ syncError: unknownError });
+  const c2 = [];
+  h2.service.setContinuationRunner(async (input) => { c2.push(input); return true; });
+  await h2.service.requestPublishPost(42, 7, 3, { platform: "wechat_mp", postId: 142, force: true });
+  await h2.service.decide(42, 7, 11, true, null);
+  assert.equal(c2.length, 1);
+  assert.equal(c2[0].approvedScope, undefined);
+  assert.equal(c2[0].retryApprovedPublish, undefined);
+});

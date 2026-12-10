@@ -4,9 +4,6 @@ import type { McpOAuthEnvironment } from "./mcp-oauth-environment.js";
 export interface PlatformEnvironment extends ServiceEnvironment, McpOAuthEnvironment {
   DB: D1Binding;
   PLATFORM_CREDENTIAL_ENCRYPTION_KEY?: string;
-  PLATFORM_SELENIUM_URL?: string;
-  PLATFORM_CSDN_AUTHORIZATION_TIMEOUT_SECONDS?: string;
-  PLATFORM_JUEJIN_AUTHORIZATION_TIMEOUT_SECONDS?: string;
   CONTENT_AUTOMATION_SERVICE_URL?: string;
   CONTENT_AUTOMATION_SERVICE_TOKEN?: string;
   CONTENT_AUTOMATION_SERVICE?: WorkerServiceBinding;
@@ -17,12 +14,14 @@ export interface PlatformEnvironment extends ServiceEnvironment, McpOAuthEnviron
   MCP_CSDN_ENABLED?: string;
   MCP_DUAL_ENABLED?: string;
   MCP_JUEJIN_ENABLED?: string;
+  MCP_WECHAT_MP_ENABLED?: string;
   PLATFORM_CSDN_API_KEY?: string;
   PLATFORM_CSDN_WEB_CONSOLE_SECRET?: string;
   PLATFORM_CSDN_ACCOUNT_API_KEY?: string;
   PLATFORM_CSDN_ACCOUNT_API_SECRET?: string;
   PLATFORM_OSS_PREFIX?: string;
   PLATFORM_FILE_ACCESS_URL?: string;
+  PLATFORM_PUBLIC_BASE_URL?: string;
   ALIYUN_OSS_ACCESS_KEY_ID?: string;
   ALIYUN_OSS_ACCESS_KEY_SECRET?: string;
   ALIYUN_OSS_ENDPOINT?: string;

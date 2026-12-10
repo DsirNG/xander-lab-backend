@@ -615,6 +615,7 @@ CSDN 同步过于频繁，请稍后再试|CSDN synchronization is too frequent. 
 站外发布正在处理中|External publishing is in progress
 文章正文不可用|The article content is unavailable
 站外发布记录已被其他请求接管|Another request has taken over this external publishing record
+站外发布暂时不可用|External publishing is temporarily unavailable
 文章正文超过 Worker 传输限制|The article content exceeds the Worker transfer limit
 博客选题请求参数无效|Invalid blog topic request parameters
 测验服务暂不可用|The quiz service is temporarily unavailable
@@ -902,6 +903,18 @@ AI 回复提示词长度不能超过 1000 个字符|The AI reply prompt must not
 文章标题超出微信公众号长度限制|The article title exceeds the WeChat Official Account length limit
 文章摘要超出微信公众号长度限制|The article summary exceeds the WeChat Official Account length limit
 提交微信公众号正式发表请求失败，但草稿已创建|Failed to submit the WeChat Official Account publish request, but the draft was created
+插件能力格式不正确|Plugin capabilities are invalid
+插件不存在|Plugin not found
+插件暂未开放安装|This plugin is not available to install yet
+请至少授权一项能力|Grant at least one capability
+包含未知的插件能力|Contains an unknown plugin capability
+授权回调参数不正确|The authorization callback parameters are invalid
+插件授权暂未配置|Plugin authorization is not configured yet
+插件尚未连接账号或授权已失效，请在插件页重新连接|The plugin is not connected or its authorization expired. Reconnect it on the plugins page
+插件授权已过期，请在插件页重新连接|The plugin authorization expired. Reconnect it on the plugins page
+插件授权已被撤销，请在插件页重新连接|The plugin authorization was revoked. Reconnect it on the plugins page
+插件服务商暂时不可用，请稍后重试|The plugin provider is temporarily unavailable. Please try again later
+无法读取插件凭据，请在插件页重新连接|The plugin credentials could not be read. Reconnect it on the plugins page
 `.trim().split("\n").map(line => {
   const separator = line.indexOf("|");
   return [line.slice(0, separator), line.slice(separator + 1)];

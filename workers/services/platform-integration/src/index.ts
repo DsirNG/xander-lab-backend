@@ -13,6 +13,8 @@ import { PlatformConnectionService } from "./services/platform-connection-servic
 import { handleCsdnPublicationRequest } from "./controllers/csdn-publication-controller.js";
 import { handleWechatMpRequest } from "./controllers/wechat-mp-controller.js";
 import { handlePlatformBlogSyncRequest } from "./controllers/platform-blog-sync-controller.js";
+import { handleInternalPublicationRequest } from "./controllers/platform-internal-publication-controller.js";
+import { mcpServerFlags } from "./interfaces/mcp-platform-catalog.js";
 import { handlePlatformCredentialRequest } from "./controllers/platform-credential-controller.js";
 import { handleMcpOAuthRequest } from "./controllers/mcp-oauth-controller.js";
 import { handleMcpTransportRequest } from "./controllers/mcp-transport-controller.js";
@@ -23,9 +25,7 @@ import { handleVerificationMailRequest } from "./controllers/verification-mail-c
 import { handleTransactionalMailRequest } from "./controllers/transactional-mail-controller.js";
 import type { PlatformEnvironment } from "./interfaces/platform-environment.js";
 import { D1PlatformCredentialMapper } from "./mappers/d1-platform-credential-mapper.js";
-import { D1PlatformAuthorizationMapper } from "./mappers/d1-platform-authorization-mapper.js";
 import { D1McpOAuthMapper } from "./mappers/d1-mcp-oauth-mapper.js";
-import { WebDriverPlatformBrowserMapper } from "./mappers/web-driver-platform-browser-mapper.js";
 import { ContentMcpMapper, CoreMcpBillingMapper } from "./mappers/content-mcp-mapper.js";
 import { ContentBlogPublicationMapper } from "./mappers/content-blog-publication-mapper.js";
 import { D1JuejinCatalogMapper } from "./mappers/d1-juejin-catalog-mapper.js";
@@ -37,7 +37,6 @@ import { ResendVerificationMailMapper } from "./mappers/resend-verification-mail
 import { ResendTransactionalMailMapper } from "./mappers/resend-transactional-mail-mapper.js";
 import { PlatformCredentialService } from "./services/platform-credential-service.js";
 import { PlatformBlogSyncService } from "./services/platform-blog-sync-service.js";
-import { PlatformAuthorizationService } from "./services/platform-authorization-service.js";
 import { PlatformExtensionAuthorizationService } from "./services/platform-extension-authorization-service.js";
 import { D1PlatformExtensionAuthorizationMapper } from "./mappers/d1-platform-extension-authorization-mapper.js";
 import { McpOAuthService } from "./services/mcp-oauth-service.js";
@@ -79,15 +78,6 @@ const platformWorker = createBusinessService<PlatformEnvironment>("platform-inte
     new PlatformBlogSyncService(new ContentBlogPublicationMapper(env)),
   );
   if (publicBlogSync) return publicBlogSync;
-  const authorizationService = new PlatformAuthorizationService(
-    new D1PlatformAuthorizationMapper(env.DB),
-    new WebDriverPlatformBrowserMapper(env.PLATFORM_SELENIUM_URL),
-    credentialService,
-    {
-      csdn: Number(env.PLATFORM_CSDN_AUTHORIZATION_TIMEOUT_SECONDS) || 35,
-      juejin: Number(env.PLATFORM_JUEJIN_AUTHORIZATION_TIMEOUT_SECONDS) || 60,
-    },
-  );
   const extensionAuthorizationService = new PlatformExtensionAuthorizationService(
     new D1PlatformExtensionAuthorizationMapper(env.DB), credentialService,
   );
@@ -97,14 +87,8 @@ const platformWorker = createBusinessService<PlatformEnvironment>("platform-inte
     contentMcp,
     contentMcp,
     new CoreMcpBillingMapper(env),
-    authorizationService,
     credentialService,
-    {
-      blog: env.MCP_BLOG_ENABLED === "true",
-      csdn: env.MCP_CSDN_ENABLED === "true",
-      dual: env.MCP_DUAL_ENABLED === "true",
-      juejin: env.MCP_JUEJIN_ENABLED === "true",
-    },
+    mcpServerFlags(env as unknown as Record<string, unknown>),
   );
   const mcpTransport = await handleMcpTransportRequest(request, mcpOAuthService, mcpService);
   if (mcpTransport) return mcpTransport;
@@ -122,7 +106,7 @@ const platformWorker = createBusinessService<PlatformEnvironment>("platform-inte
   if (wechatMpResponse) return wechatMpResponse;
 
   const credentials = await handlePlatformCredentialRequest(
-    request, env, credentialService, authorizationService, extensionAuthorizationService, wechatWebhooks,
+    request, env, credentialService, extensionAuthorizationService, wechatWebhooks,
   );
   if (credentials) return credentials;
   const connection = await handlePlatformConnectionRequest(request,
@@ -162,6 +146,13 @@ const platformWorker = createBusinessService<PlatformEnvironment>("platform-inte
   const csdnPublication = await handleCsdnPublicationRequest(request, csdnPublicationService);
   if (csdnPublication) return csdnPublication;
 
+  const internalPublication = await handleInternalPublicationRequest(request, env, {
+    csdn: csdnPublicationService,
+    juejin: publicationService,
+    wechat: wechatMpService,
+  });
+  if (internalPublication) return internalPublication;
+
   const mailPath = new URL(request.url).pathname;
   const managedMail = mailPath === "/internal/platform-integration/mail/reminder"
     || mailPath === "/internal/mail/verification-code";
@@ -198,18 +189,6 @@ interface ScheduledContextLike {
   waitUntil(promise: Promise<unknown>): void;
 }
 
-function createAuthorizationService(env: PlatformEnvironment): PlatformAuthorizationService {
-  return new PlatformAuthorizationService(
-    new D1PlatformAuthorizationMapper(env.DB),
-    new WebDriverPlatformBrowserMapper(env.PLATFORM_SELENIUM_URL),
-    new PlatformCredentialService(new D1PlatformCredentialMapper(env.DB), env.PLATFORM_CREDENTIAL_ENCRYPTION_KEY),
-    {
-      csdn: Number(env.PLATFORM_CSDN_AUTHORIZATION_TIMEOUT_SECONDS) || 35,
-      juejin: Number(env.PLATFORM_JUEJIN_AUTHORIZATION_TIMEOUT_SECONDS) || 60,
-    },
-  );
-}
-
 export default {
   ...platformWorker,
   async scheduled(
@@ -221,7 +200,6 @@ export default {
     const now = new Date(controller.scheduledTime).toISOString();
     const work = Promise.all([
       new D1McpOAuthMapper(env.DB).cleanupExpired(now),
-      createAuthorizationService(env).cleanupExpired(),
       new PlatformExtensionAuthorizationService(
         new D1PlatformExtensionAuthorizationMapper(env.DB),
         new PlatformCredentialService(new D1PlatformCredentialMapper(env.DB), env.PLATFORM_CREDENTIAL_ENCRYPTION_KEY),

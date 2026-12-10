@@ -1,4 +1,4 @@
-import { apiError, jsonResponse } from "@dinqor/worker-runtime";
+import { apiError, jsonResponse, type WorkerExecutionContextLike } from "@dinqor/worker-runtime";
 import {
   AgentApprovalError,
   AgentToolApprovalService,
@@ -116,6 +116,7 @@ export async function handleAgentApprovalRequest(
   request: Request,
   service: AgentToolApprovalService,
   resolveUser: UserResolver,
+  context?: WorkerExecutionContextLike,
 ): Promise<Response | null> {
   const url = new URL(request.url);
   const match = url.pathname.match(/^\/api\/agent\/conversations\/(\d+)\/approvals(?:\/(\d+)\/decision)?$/);
@@ -135,8 +136,9 @@ export async function handleAgentApprovalRequest(
     }
     const decision = await readDecision(request);
     if (decision instanceof Response) return decision;
+    const scheduleBackground = context ? (work: Promise<unknown>) => context.waitUntil(work) : undefined;
     return success(
-      decision.localPublishResult
+      scheduleBackground
         ? await service.decide(
           userId,
           conversationId,
@@ -145,15 +147,26 @@ export async function handleAgentApprovalRequest(
           decision.reason,
           decision.location,
           decision.localPublishResult,
+          scheduleBackground,
         )
-        : await service.decide(
-          userId,
-          conversationId,
-          approvalId!,
-          decision.approved,
-          decision.reason,
-          decision.location,
-        ),
+        : decision.localPublishResult
+          ? await service.decide(
+            userId,
+            conversationId,
+            approvalId!,
+            decision.approved,
+            decision.reason,
+            decision.location,
+            decision.localPublishResult,
+          )
+          : await service.decide(
+            userId,
+            conversationId,
+            approvalId!,
+            decision.approved,
+            decision.reason,
+            decision.location,
+          ),
     );
   } catch (error) {
     if (error instanceof AgentApprovalError) return apiError(error.status, error.message);

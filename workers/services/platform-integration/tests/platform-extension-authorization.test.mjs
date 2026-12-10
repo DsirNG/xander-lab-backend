@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { handlePlatformCredentialRequest } from "../.test-build/controllers/platform-credential-controller.js";
 import { PlatformExtensionAuthorizationService } from "../.test-build/services/platform-extension-authorization-service.js";
@@ -159,7 +161,6 @@ test("credential controller binds extension grants to the authenticated owner an
     }),
     {},
     {},
-    {},
     value.service,
   );
   const started = await start.json();
@@ -168,7 +169,7 @@ test("credential controller binds extension grants to the authenticated owner an
 
   const missingOwner = await handlePlatformCredentialRequest(
     new Request("https://integration.test/api/publishing/csdn/authorization/start", { method: "POST" }),
-    {}, {}, {}, value.service,
+    {}, {}, value.service,
   );
   assert.equal(missingOwner.status, 401);
 
@@ -184,7 +185,7 @@ test("credential controller binds extension grants to the authenticated owner an
         accountName: "ada",
       }),
     }),
-    {}, {}, {}, value.service,
+    {}, {}, value.service,
   );
   assert.equal(completed.status, 200);
   assert.deepEqual((await completed.json()).data, { authorized: true });
@@ -198,7 +199,7 @@ test("credential controller starts a connect-only platform grant and rejects unk
       method: "POST",
       headers: { "x-user-id": "102" },
     }),
-    {}, {}, {}, value.service,
+    {}, {}, value.service,
   );
   assert.equal(start.status, 200);
   const body = await start.json();
@@ -209,7 +210,34 @@ test("credential controller starts a connect-only platform grant and rejects unk
       method: "POST",
       headers: { "x-user-id": "102" },
     }),
-    {}, {}, {}, value.service,
+    {}, {}, value.service,
   );
   assert.equal(unknown, null);
+});
+
+test("the extension completion URL and bearer token reach the credential route", async () => {
+  const background = readFileSync(fileURLToPath(new URL("../../../browser-extension/background.js", import.meta.url)), "utf8");
+  const template = background.match(/`\$\{API_BASE_URL\}(\/api\/publishing\/[^`]*)`/);
+  assert.ok(template, "the extension must build the completion URL from one template literal");
+  assert.match(background, /authorization: `Bearer \$\{task\.transferToken\}`/,
+    "the extension must send the one-use grant as a bearer token");
+
+  const value = fixture();
+  const task = await value.service.start(74, "csdn");
+  const path = template[1]
+    .replace("${task.platform}", "csdn")
+    .replace("${task.taskId}", task.taskId);
+  assert.doesNotMatch(path, /\$\{/, "the completion URL template changed shape");
+
+  const response = await handlePlatformCredentialRequest(
+    new Request(`https://integration.test${path}`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${task.transferToken}` },
+      body: JSON.stringify({ credential: { cookie: "UserToken=session" }, accountName: "ada" }),
+    }),
+    {}, {}, value.service,
+  );
+  assert.ok(response, `${path} is not routed by the credential controller`);
+  assert.equal(response.status, 200);
+  assert.deepEqual(value.saved, [[74, "csdn", { cookie: "UserToken=session" }, "ada", null]]);
 });

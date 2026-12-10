@@ -2730,3 +2730,27 @@ test("Concurrent 4 durable image_generate calls survive 1 failed image without a
   assert.equal(statuses.filter((s) => s === "FAILED").length, 1);
   assert.equal(statuses.filter((s) => s === "SUCCEEDED").length, 4);
 });
+
+test("plugin policy removes blocked tools from the model-visible tool list and leaves the rest", async () => {
+  const seenByCase = [];
+  for (const blockedTools of [new Set(), new Set(["query_posts", "create_blog_draft", "blog_generate"])]) {
+    const { repository } = createRepository();
+    const service = new AgentRunService(repository, { async candidates() { return { managed: true, endpoints: [{
+      providerId: 1, baseUrl: "https://models.example/v1", apiKey: "test", model: "test", apiStyle: "CHAT_COMPLETIONS",
+    }] }; } }, { async ensureAvailable() { return true; }, async chargeTokens() {} },
+    ...Array(18).fill(undefined), { async toolPolicy(userId) { assert.equal(userId, 42); return { blockedTools, publishPlatforms: null }; } });
+    mock.method(globalThis, "fetch", async (_input, init) => {
+      const body = JSON.parse(init.body);
+      seenByCase.push(body.tools.map(tool => tool.function?.name ?? tool.name));
+      const events = [{ choices: [{ delta: { content: "好的" } }] }, { choices: [], usage: { prompt_tokens: 1, completion_tokens: 1 } }];
+      return new Response(events.map(event => `data: ${JSON.stringify(event)}\n\n`).join("") + "data: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } });
+    });
+    const version = await service.claimTurn(42, 7, "你好", []);
+    assert.deepEqual(await service.executeTurn(42, 7, version, () => {}), { ok: true });
+    mock.restoreAll();
+  }
+  const [unrestricted, restricted] = seenByCase;
+  assert.ok(unrestricted.includes("query_posts") && unrestricted.includes("create_blog_draft"));
+  for (const name of ["query_posts", "create_blog_draft", "blog_generate"]) assert.ok(!restricted.includes(name), name);
+  assert.ok(restricted.includes("query_plans"), "unrelated tools stay available");
+});

@@ -55,6 +55,10 @@ function publicationResult(value: unknown, platform: AgentPublicationPlatform): 
     ...(row.coverSource === "post_cover" || row.coverSource === "inline_image" || row.coverSource === "fallback"
       ? { coverSource: row.coverSource } : {}),
     ...(row.draftAction === "updated" || row.draftAction === "created" ? { draftAction: row.draftAction } : {}),
+    ...(typeof row.inlineImageCount === "number" && Number.isSafeInteger(row.inlineImageCount) && row.inlineImageCount >= 0
+      ? { inlineImageCount: row.inlineImageCount } : {}),
+    ...(typeof row.inlineImageUploadedCount === "number" && Number.isSafeInteger(row.inlineImageUploadedCount) && row.inlineImageUploadedCount >= 0
+      ? { inlineImageUploadedCount: row.inlineImageUploadedCount } : {}),
   };
 }
 

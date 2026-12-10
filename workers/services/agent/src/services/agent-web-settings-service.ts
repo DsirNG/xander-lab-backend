@@ -786,10 +786,26 @@ export class AgentWebSettingsService {
           `当前浏览器登录的 Tavily 账号（${verify.account.email}）与该密钥名称中的邮箱（${expectedEmail}）不一致，请先在 Tavily 切换账号后再授权`,
         );
       }
-      const conflict = keyRecords.find(
+      const conflicts = keyRecords.filter(
         (item) => item.id !== id && item.consoleAccountEmail?.trim().toLowerCase() === verifiedEmail,
       );
-      if (conflict) {
+      for (const conflict of conflicts) {
+        const conflictLabel = conflict.name?.toLowerCase() ?? "";
+        const conflictExpectedEmail = extractEmailFromLabel(conflict.name);
+        const conflictIsMisbound = Boolean(
+          conflictExpectedEmail && !conflictLabel.includes(verifiedEmail) && conflictExpectedEmail !== verifiedEmail,
+        );
+        if (conflictIsMisbound) {
+          // Auto-clear a previously mis-bound key so it returns to unauthorized and doesn't block the rightful key.
+          await this.repository.updateKeyConsoleSession({
+            id: conflict.id,
+            encryptedConsoleSession: null,
+            consoleAccountEmail: null,
+            consoleLastReset: null,
+            updatedBy: adminId,
+          });
+          continue;
+        }
         throw new AgentWebSettingsError(
           409,
           `当前浏览器登录的 Tavily 账号（${verify.account.email}）已绑定到「${conflict.name}」，请先在 Tavily 切换为目标账号后再授权`,

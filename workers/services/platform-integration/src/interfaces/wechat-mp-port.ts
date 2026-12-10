@@ -38,6 +38,10 @@ export interface WechatMpPublicationResult {
   coverSource?: "post_cover" | "inline_image" | "fallback";
   /** Whether an existing draft was overwritten or a new one created. */
   draftAction?: "updated" | "created";
+  /** Total inline images detected in article content for this sync attempt. */
+  inlineImageCount?: number;
+  /** Number of inline images successfully uploaded to WeChat for this sync attempt. */
+  inlineImageUploadedCount?: number;
 }
 
 export class WechatMpProviderError extends Error {

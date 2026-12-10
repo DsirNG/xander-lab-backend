@@ -6,10 +6,19 @@ import { basename, resolve } from "node:path";
 const workspace = resolve(import.meta.dirname, "..");
 const envFilePath = resolve(workspace, ".deploy.env");
 
+// Split-account production topology:
+// - "dinqor" (default Wrangler profile): core, agent, payment, gateway
+// - "dinqor-web" (Wrangler profile "aural-target"): platform-integration, content-automation, bloghtml-preview
+const ACCOUNT_TARGETS = {
+  dinqor: { envAccountKey: "CLOUDFLARE_ACCOUNT_ID", envNameKey: "CF_WORKERS_ACCOUNT_NAME", defaultName: "dinqor", profile: null },
+  "dinqor-web": { envAccountKey: "CF_WEB_ACCOUNT_ID", envNameKey: "CF_WEB_ACCOUNT_NAME", defaultName: "dinqor-web", profile: "aural-target" },
+};
+
 const DEPLOY_PLAN = [
   {
     name: "core",
     workerName: "dinqor-core",
+    accountTarget: "dinqor",
     remoteDatabaseName: "dinqor-core",
     hasD1: true,
     secrets: ["JWT_SECRET", "MASTER_ENCRYPTION_KEY", "CLUSTER_INTERNAL_SECRET", "AUTH_PASSWORD_PEPPER", "INTERNAL_SERVICE_TOKEN"],
@@ -17,6 +26,7 @@ const DEPLOY_PLAN = [
   {
     name: "platform-integration",
     workerName: "dinqor-platform-integration",
+    accountTarget: "dinqor-web",
     remoteDatabaseName: "dinqor-platform-integration",
     hasD1: true,
     secrets: ["MASTER_ENCRYPTION_KEY", "CLUSTER_INTERNAL_SECRET", "INTERNAL_SERVICE_TOKEN"],
@@ -24,6 +34,7 @@ const DEPLOY_PLAN = [
   {
     name: "content-automation",
     workerName: "dinqor-content-automation",
+    accountTarget: "dinqor-web",
     remoteDatabaseName: "dinqor-content-automation",
     hasD1: true,
     secrets: ["MASTER_ENCRYPTION_KEY", "CLUSTER_INTERNAL_SECRET", "INTERNAL_SERVICE_TOKEN"],
@@ -31,6 +42,7 @@ const DEPLOY_PLAN = [
   {
     name: "agent",
     workerName: "dinqor-agent",
+    accountTarget: "dinqor",
     remoteDatabaseName: "dinqor-agent",
     hasD1: true,
     secrets: ["JWT_SECRET", "MASTER_ENCRYPTION_KEY", "CLUSTER_INTERNAL_SECRET", "INTERNAL_SERVICE_TOKEN"],
@@ -38,6 +50,7 @@ const DEPLOY_PLAN = [
   {
     name: "payment",
     workerName: "dinqor-payment",
+    accountTarget: "dinqor",
     remoteDatabaseName: "dinqor-payment",
     hasD1: true,
     secrets: ["MASTER_ENCRYPTION_KEY", "CLUSTER_INTERNAL_SECRET", "INTERNAL_SERVICE_TOKEN"],
@@ -45,6 +58,7 @@ const DEPLOY_PLAN = [
   {
     name: "bloghtml-preview",
     workerName: "dinqor-bloghtml-preview",
+    accountTarget: "dinqor-web",
     remoteDatabaseName: "dinqor-bloghtml-preview",
     hasD1: true,
     secrets: ["MASTER_ENCRYPTION_KEY", "CLUSTER_INTERNAL_SECRET", "INTERNAL_SERVICE_TOKEN"],
@@ -52,6 +66,7 @@ const DEPLOY_PLAN = [
   {
     name: "gateway",
     workerName: "dinqor-gateway",
+    accountTarget: "dinqor",
     remoteDatabaseName: null,
     hasD1: false,
     secrets: ["JWT_SECRET", "CLUSTER_INTERNAL_SECRET"],
@@ -232,31 +247,36 @@ function validateClusterKeys(envMap) {
   return errors;
 }
 
-async function resolveBackendAccountEnv(envMap) {
-  if (envMap.CLOUDFLARE_ACCOUNT_ID) {
-    return { CLOUDFLARE_ACCOUNT_ID: envMap.CLOUDFLARE_ACCOUNT_ID };
+async function resolveAccountContext(targetKey, envMap) {
+  const spec = ACCOUNT_TARGETS[targetKey];
+  const profile = envMap[`CF_${targetKey.toUpperCase().replaceAll("-", "_")}_PROFILE`] ?? spec.profile;
+  const profileArgs = profile ? ["--profile", profile] : [];
+  if (envMap[spec.envAccountKey]) {
+    return { extraEnv: { CLOUDFLARE_ACCOUNT_ID: envMap[spec.envAccountKey] }, profileArgs };
   }
-  const targetAccountName = envMap.CF_WORKERS_ACCOUNT_NAME || "dinqor";
+  const targetAccountName = envMap[spec.envNameKey] || spec.defaultName;
   const { cmd, prefix } = wranglerInvocation();
-  try {
-    const out = await runCommand(cmd, [...prefix, "whoami"], { captureStdout: true });
-    for (const line of out.split(/\r?\n/)) {
-      const match = line.match(/│\s*([^│]+?)\s*│\s*([a-f0-9]{32})\s*│/i);
-      if (match && match[1].trim() === targetAccountName) {
-        return { CLOUDFLARE_ACCOUNT_ID: match[2].trim() };
+  if (!profile) {
+    try {
+      const out = await runCommand(cmd, [...prefix, "whoami"], { captureStdout: true });
+      for (const line of out.split(/\r?\n/)) {
+        const match = line.match(/│\s*([^│]+?)\s*│\s*([a-f0-9]{32})\s*│/i);
+        if (match && match[1].trim() === targetAccountName) {
+          return { extraEnv: { CLOUDFLARE_ACCOUNT_ID: match[2].trim() }, profileArgs };
+        }
       }
+    } catch {
+      // Fall back to active Wrangler session.
     }
-  } catch {
-    // Fall back to default single-account Wrangler session.
   }
-  return {};
+  return { extraEnv: {}, profileArgs };
 }
 
-async function fetchRemoteD1Map(cfExtraEnv) {
+async function fetchRemoteD1Map(accountCtx) {
   const { cmd, prefix } = wranglerInvocation();
-  const stdout = await runCommand(cmd, [...prefix, "d1", "list", "--json"], {
+  const stdout = await runCommand(cmd, [...prefix, "d1", "list", "--json", ...accountCtx.profileArgs], {
     captureStdout: true,
-    extraEnv: cfExtraEnv,
+    extraEnv: accountCtx.extraEnv,
   });
   const list = JSON.parse(stdout);
   const map = new Map();
@@ -268,13 +288,13 @@ async function fetchRemoteD1Map(cfExtraEnv) {
   return map;
 }
 
-async function fetchExistingWorkerSecrets(workerName, cfExtraEnv) {
+async function fetchExistingWorkerSecrets(workerName, accountCtx) {
   const { cmd, prefix } = wranglerInvocation();
   try {
     const stdout = await runCommand(
       cmd,
-      [...prefix, "secret", "list", "--name", workerName, "--format", "json"],
-      { captureStdout: true, extraEnv: cfExtraEnv },
+      [...prefix, "secret", "list", "--name", workerName, "--format", "json", ...accountCtx.profileArgs],
+      { captureStdout: true, extraEnv: accountCtx.extraEnv },
     );
     const list = JSON.parse(stdout);
     return new Set(
@@ -291,9 +311,13 @@ async function writeEphemeralDeployConfig(step, baseConfig, remoteD1Id, tempFile
   const serviceDir = resolve(workspace, `services/${step.name}`);
   const deployConfig = structuredClone(baseConfig);
 
-  // Preserve all live Cloudflare Dashboard vars without overwriting production overrides.
+  // Preserve live Dashboard vars, but keep cross-account *_SERVICE_URL vars so split-account routing stays intact.
   deployConfig.keep_vars = true;
-  delete deployConfig.vars;
+  const serviceUrlVars = Object.fromEntries(
+    Object.entries(baseConfig.vars ?? {}).filter(([key]) => key.endsWith("_SERVICE_URL")),
+  );
+  if (Object.keys(serviceUrlVars).length > 0) deployConfig.vars = serviceUrlVars;
+  else delete deployConfig.vars;
   // Secret validation is handled explicitly by `deploy-all.mjs` before deploy.
   delete deployConfig.secrets;
 
@@ -366,32 +390,39 @@ async function main() {
     configs.set(step.name, parseJsonc(await readFile(wranglerPath, "utf8")));
   }
 
-  let cfExtraEnv = {};
-  let remoteD1Map = new Map();
+  const accountContexts = new Map();
+  const remoteD1Maps = new Map();
   if (!offlineCheck) {
-    try {
-      cfExtraEnv = await resolveBackendAccountEnv(envMap);
-      remoteD1Map = await fetchRemoteD1Map(cfExtraEnv);
-    } catch (error) {
-      if (!dryRun) throw error;
-      console.warn("Could not query remote Cloudflare D1 list during dry-run; showing local placeholders.");
+    for (const targetKey of Object.keys(ACCOUNT_TARGETS)) {
+      try {
+        const ctx = await resolveAccountContext(targetKey, envMap);
+        accountContexts.set(targetKey, ctx);
+        remoteD1Maps.set(targetKey, await fetchRemoteD1Map(ctx));
+      } catch (error) {
+        if (!dryRun) throw error;
+        console.warn(`Could not query remote Cloudflare D1 list for '${targetKey}' during dry-run; showing placeholders.`);
+        accountContexts.set(targetKey, { extraEnv: {}, profileArgs: ACCOUNT_TARGETS[targetKey].profile ? ["--profile", ACCOUNT_TARGETS[targetKey].profile] : [] });
+        remoteD1Maps.set(targetKey, new Map());
+      }
     }
   }
 
   for (const step of DEPLOY_PLAN) {
-    if (step.hasD1 && remoteD1Map.size > 0 && !remoteD1Map.has(step.remoteDatabaseName)) {
-      throw new Error(`Missing remote D1 database '${step.remoteDatabaseName}' in Cloudflare account.`);
+    const map = remoteD1Maps.get(step.accountTarget) ?? new Map();
+    if (step.hasD1 && map.size > 0 && !map.has(step.remoteDatabaseName)) {
+      throw new Error(`Missing remote D1 database '${step.remoteDatabaseName}' in Cloudflare account '${step.accountTarget}'.`);
     }
   }
 
   if (dryRun) {
-    console.log("\n[DRY RUN] Cluster Deployment Plan (Topological Order):");
+    console.log("\n[DRY RUN] Split-Account Cluster Deployment Plan (Topological Order):");
     for (const [index, step] of DEPLOY_PLAN.entries()) {
+      const map = remoteD1Maps.get(step.accountTarget) ?? new Map();
       const d1Id = step.hasD1
-        ? remoteD1Map.get(step.remoteDatabaseName) ?? "(offline-placeholder)"
+        ? map.get(step.remoteDatabaseName) ?? "(offline-placeholder)"
         : "none";
       console.log(
-        `  ${index + 1}. ${step.name} (${step.workerName}) | D1: ${step.remoteDatabaseName ?? "none"} [${d1Id}] | Root secrets: ${step.secrets.join(", ")}`,
+        `  ${index + 1}. [${step.accountTarget}] ${step.name} (${step.workerName}) | D1: ${step.remoteDatabaseName ?? "none"} [${d1Id}] | Root secrets: ${step.secrets.join(", ")}`,
       );
     }
     console.log("\n[DRY RUN] All checks passed. Existing live Worker vars & secrets are preserved automatically.");
@@ -404,10 +435,11 @@ async function main() {
   try {
     const deployConfigs = new Map();
     for (const step of DEPLOY_PLAN) {
+      const map = remoteD1Maps.get(step.accountTarget) ?? new Map();
       const tempConfig = await writeEphemeralDeployConfig(
         step,
         configs.get(step.name),
-        step.hasD1 ? remoteD1Map.get(step.remoteDatabaseName) : null,
+        step.hasD1 ? map.get(step.remoteDatabaseName) : null,
         tempFiles,
       );
       deployConfigs.set(step.name, tempConfig);
@@ -417,6 +449,7 @@ async function main() {
       console.log("2/4 Applying pending remote D1 migrations...");
       for (const step of DEPLOY_PLAN) {
         if (!step.hasD1) continue;
+        const accountCtx = accountContexts.get(step.accountTarget);
         const cwd = resolve(workspace, `services/${step.name}`);
         const cfgFile = basename(deployConfigs.get(step.name));
         await runCommand(wranglerCmd, [
@@ -428,18 +461,20 @@ async function main() {
           "--remote",
           "--config",
           cfgFile,
-        ], { cwd, extraEnv: cfExtraEnv });
+          ...accountCtx.profileArgs,
+        ], { cwd, extraEnv: accountCtx.extraEnv });
       }
     }
 
     if (!skipSecrets) {
       console.log("3/4 Syncing missing root secrets (preserving existing live Worker secrets)...");
       for (const step of DEPLOY_PLAN) {
+        const accountCtx = accountContexts.get(step.accountTarget);
         const cwd = resolve(workspace, `services/${step.name}`);
         const cfgFile = basename(deployConfigs.get(step.name));
         const existingSecrets = forceSecrets
           ? new Set()
-          : await fetchExistingWorkerSecrets(step.workerName, cfExtraEnv);
+          : await fetchExistingWorkerSecrets(step.workerName, accountCtx);
 
         const candidateSecrets = {
           JWT_SECRET: envMap.JWT_SECRET,
@@ -475,22 +510,25 @@ async function main() {
             secretName,
             "--config",
             cfgFile,
-          ], { cwd, stdinText: value, extraEnv: cfExtraEnv });
+            ...accountCtx.profileArgs,
+          ], { cwd, stdinText: value, extraEnv: accountCtx.extraEnv });
         }
       }
     }
 
-    console.log("4/5 Deploying all 7 Workers in topological dependency order...");
+    console.log("4/5 Deploying all 7 Workers across dinqor & dinqor-web in topological order...");
     for (const step of DEPLOY_PLAN) {
+      const accountCtx = accountContexts.get(step.accountTarget);
       const cwd = resolve(workspace, `services/${step.name}`);
       const cfgFile = basename(deployConfigs.get(step.name));
-      console.log(`  -> Deploying ${step.workerName}...`);
+      console.log(`  -> Deploying [${step.accountTarget}] ${step.workerName}...`);
       await runCommand(wranglerCmd, [
         ...wranglerPrefix,
         "deploy",
         "--config",
         cfgFile,
-      ], { cwd, extraEnv: cfExtraEnv });
+        ...accountCtx.profileArgs,
+      ], { cwd, extraEnv: accountCtx.extraEnv });
     }
 
     if (!args.has("--skip-bootstrap")) {

@@ -1,6 +1,7 @@
 import { apiError, jsonResponse } from "@dinqor/worker-runtime";
 import type { PlatformEnvironment } from "../interfaces/platform-environment.js";
 import { PlatformFileError, PlatformFileService } from "../services/platform-file-service.js";
+import { resolvePlatformPublicOrigin } from "../services/public-origin.js";
 
 const MAX_MULTIPART_REQUEST_BYTES = 51 * 1024 * 1024;
 const PUBLIC_IMAGE_PREFIX = "/api/public/files/";
@@ -60,8 +61,13 @@ async function downloadResponse(storedName: string, service: PlatformFileService
   });
 }
 
-function clientUploadUrl(request: Request, upload: { url: string; contentType: string; storedName: string }) {
-  const url = new URL(upload.url, request.url);
+function clientUploadUrl(
+  request: Request,
+  env: PlatformEnvironment,
+  upload: { url: string; contentType: string; storedName: string },
+) {
+  const publicOrigin = resolvePlatformPublicOrigin(env, request.url);
+  const url = new URL(upload.url, `${publicOrigin}/`);
   if (upload.contentType.toLowerCase().startsWith("image/")) {
     url.pathname = `${PUBLIC_IMAGE_PREFIX}${encodeURIComponent(upload.storedName)}`;
     url.search = "";
@@ -141,7 +147,7 @@ export async function handlePlatformFileRequest(
       if (files.some((file) => !(file instanceof File))) return apiError(400, "批量上传请求格式不正确");
       try {
         const uploaded = await service.uploadBatch(owner, files as File[]);
-        return success(uploaded.map((file) => clientUploadUrl(request, file)));
+        return success(uploaded.map((file) => clientUploadUrl(request, env, file)));
       } catch (error) {
         return errorResponse(error);
       }
@@ -154,7 +160,7 @@ export async function handlePlatformFileRequest(
         : data.get("type") === "video" ? "video" : "photo";
     try {
       const uploaded = await service.upload(owner, file, category);
-      return success(clientUploadUrl(request, uploaded));
+      return success(clientUploadUrl(request, env, uploaded));
     } catch (error) {
       return errorResponse(error);
     }

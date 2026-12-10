@@ -1,7 +1,7 @@
 import { apiError, jsonResponse } from "@dinqor/worker-runtime";
 import type { PlatformEnvironment } from "../interfaces/platform-environment.js";
 import { PlatformCredentialError, type PlatformCredentialService } from "../services/platform-credential-service.js";
-import { PlatformAuthorizationError, type PlatformAuthorizationService } from "../services/platform-authorization-service.js";
+import { PlatformAuthorizationError } from "../interfaces/platform-authorization.js";
 import type { PlatformExtensionAuthorizationService } from "../services/platform-extension-authorization-service.js";
 import { CONNECTABLE_PLATFORMS, type ConnectablePlatform } from "../interfaces/platform-connection.js";
 
@@ -46,7 +46,6 @@ export async function handlePlatformCredentialRequest(
   request: Request,
   _env: PlatformEnvironment,
   service: PlatformCredentialService,
-  authorization: PlatformAuthorizationService,
   extensionAuthorization: PlatformExtensionAuthorizationService,
   wechatWebhooks?: { deleteByUser(userId: number): Promise<void> },
 ): Promise<Response | null> {
@@ -126,12 +125,12 @@ export async function handlePlatformCredentialRequest(
     }
   }
 
-  const publicCancel = path.match(/^\/api\/publishing\/(csdn|juejin)\/authorization\/cancel$/);
+  const publicCancel = path.match(new RegExp(`^/api/publishing/(${CONNECTABLE_PLATFORM_PATTERN})/authorization/cancel$`));
   if (publicCancel && request.method === "POST") {
     const owner = userId(request.headers.get("x-user-id"));
     if (!owner) return apiError(401, "未登录或登录已过期");
     try {
-      await authorization.cancel(owner, publicCancel[1] as "csdn" | "juejin");
+      await extensionAuthorization.cancelForPlatform(owner, publicCancel[1] as ConnectablePlatform);
       return success(null);
     } catch (error) {
       return mapError(error);
@@ -146,8 +145,7 @@ export async function handlePlatformCredentialRequest(
       const platform = publicDisconnect[1] as ConnectablePlatform;
       await extensionAuthorization.cancelForPlatform(owner, platform);
       if (platform === "wechat_mp") await wechatWebhooks?.deleteByUser(owner);
-      if (platform === "csdn" || platform === "juejin") await authorization.disconnect(owner, platform);
-      else await service.delete(owner, platform);
+      await service.delete(owner, platform);
       return success(null);
     } catch (error) {
       return mapError(error);
@@ -189,22 +187,8 @@ export async function handlePlatformCredentialRequest(
     const owner = Number(internalDisconnect[1]);
     if (!Number.isSafeInteger(owner)) return apiError(400, "凭证属主参数非法");
     try {
-      await authorization.disconnect(owner, internalDisconnect[2] as "csdn" | "juejin");
+      await service.delete(owner, internalDisconnect[2] as "csdn" | "juejin");
       return jsonResponse({ deleted: true });
-    } catch (error) {
-      return mapError(error);
-    }
-  }
-
-  const internalAuthorization = path.match(/^\/internal\/platform-integration\/platform-credentials\/([1-9]\d{0,17})\/(csdn|juejin)\/authorization\/(start|cancel)$/);
-  if (internalAuthorization && request.method === "POST") {
-    const owner = Number(internalAuthorization[1]);
-    if (!Number.isSafeInteger(owner)) return apiError(400, "凭证属主参数非法");
-    const platform = internalAuthorization[2] as "csdn" | "juejin";
-    try {
-      if (internalAuthorization[3] === "start") return jsonResponse(await authorization.start(owner, platform));
-      await authorization.cancel(owner, platform);
-      return jsonResponse({ cancelled: true });
     } catch (error) {
       return mapError(error);
     }

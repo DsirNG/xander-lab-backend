@@ -24,12 +24,11 @@
     "RECITATION_WORKER_BATCH_SIZE": "10",
     "RECITATION_STALE_CLAIM_SECONDS": "120",
     "RECITATION_OSS_OBJECT_PREFIX": "recitations",
-    "CORE_OSS_SMOKE_TEST_ENABLED": "false"
+    "CORE_OSS_SMOKE_TEST_ENABLED": "false",
+    // Cross-account Workers hosted on dinqor-web (profile: aural-target).
+    "PLATFORM_INTEGRATION_SERVICE_URL": "https://dinqor-platform-integration.dinqor-web.workers.dev",
+    "CONTENT_AUTOMATION_SERVICE_URL": "https://dinqor-content-automation.dinqor-web.workers.dev"
   },
-  "services": [
-    { "binding": "PLATFORM_INTEGRATION_SERVICE", "service": "dinqor-platform-integration" },
-    { "binding": "CONTENT_AUTOMATION_SERVICE", "service": "dinqor-content-automation" }
-  ],
   "d1_databases": [{
     "binding": "DB",
     "database_name": "dinqor-core-local",

@@ -1,4 +1,5 @@
 import type { PlatformEnvironment } from "../interfaces/platform-environment.js";
+import { resolvePlatformPublicOrigin } from "./public-origin.js";
 import {
   WechatMpProviderError,
   type WechatMpAccountType,
@@ -420,17 +421,10 @@ export class WechatMpService {
   }
 
   private resolveWebhookBase(requestOrigin: string): string {
-    const configured = this.env.WECHAT_MP_PUBLIC_WEBHOOK_BASE_URL?.trim();
-    if (configured) {
-      try {
-        const parsed = new URL(configured);
-        if (parsed.protocol === "https:") return parsed.origin;
-      } catch { /* Fall back to request origin or default gateway. */ }
-    }
-    try {
-      const originUrl = new URL(requestOrigin);
-      if (originUrl.hostname === "127.0.0.1" || originUrl.hostname === "localhost") return originUrl.origin;
-    } catch { /* Ignore invalid request origin. */ }
-    return "https://api.xiaodongding.dpdns.org";
+    return resolvePlatformPublicOrigin(
+      this.env,
+      requestOrigin,
+      this.env.WECHAT_MP_PUBLIC_WEBHOOK_BASE_URL,
+    );
   }
 }

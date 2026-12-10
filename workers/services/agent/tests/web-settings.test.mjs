@@ -452,6 +452,14 @@ test("console session authorization rejects mismatched label email and duplicate
       () => service.authorizeConsoleSession(backupId, { appSession: "tok-annie-12345" }, 1),
       (err) => err.status === 409 && /已绑定到/.test(err.message),
     );
+
+    // 4. If a legacy mis-bound key (otherId) holds annie@example.com, authorizing the rightful key (annieId) auto-clears the mis-bound key.
+    await repo.updateKeyConsoleSession({ id: annieId, encryptedConsoleSession: null, consoleAccountEmail: null, consoleLastReset: null, updatedBy: 1 });
+    await repo.updateKeyConsoleSession({ id: otherId, encryptedConsoleSession: "v1.stale", consoleAccountEmail: "annie@example.com", consoleLastReset: null, updatedBy: 1 });
+    const healed = await service.authorizeConsoleSession(annieId, { appSession: "tok-annie-12345" }, 1);
+    assert.equal(healed.keys.find(k => k.id === annieId).quota.consoleAccountEmail, "annie@example.com");
+    assert.equal(healed.keys.find(k => k.id === otherId).quota.consoleAuthorized, false);
+    assert.equal(healed.keys.find(k => k.id === otherId).quota.consoleAccountEmail, null);
   } finally {
     db.close();
   }

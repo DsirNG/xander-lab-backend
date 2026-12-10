@@ -1,6 +1,7 @@
 import { jsonResponse } from "@dinqor/worker-runtime";
 import type { PlatformEnvironment } from "../interfaces/platform-environment.js";
 import { McpOAuthError, McpOAuthService } from "../services/mcp-oauth-service.js";
+import { MCP_SERVER_PATHS } from "../interfaces/mcp-platform-catalog.js";
 
 const MAX_REQUEST_BYTES = 16 * 1024;
 
@@ -28,8 +29,7 @@ export async function handleMcpOAuthRequest(
     if (request.method === "GET" && path === "/.well-known/oauth-protected-resource") {
       const base = service.publicBaseUrl();
       const resource = url.searchParams.get("resource")?.trim() || `${base}/mcp`;
-      const allowed = ["/mcp", "/api/mcp", "/api/mcp/csdn", "/api/mcp/dual", "/api/mcp/juejin"]
-        .map((suffix) => `${base}${suffix}`);
+      const allowed = MCP_SERVER_PATHS.map((suffix) => `${base}${suffix}`);
       if (!allowed.includes(resource)) throw new McpOAuthError("invalid_request", 400, "resource is not a DinQorAI MCP endpoint");
       return json({
         resource, authorization_servers: [base], scopes_supported: McpOAuthService.scopesForResource(resource),

@@ -6,6 +6,26 @@ retained as historical reference only. New backend features and fixes target
 Workers; this maintenance status does not imply that every migration or
 production deployment step has been completed.
 
+## Production Split-Account Topology
+
+Production Workers are intentionally split across two Cloudflare accounts to
+distribute free-tier quota. Do **not** deploy all seven services into a single
+account:
+
+| Cloudflare Account | Wrangler Profile | Workers & D1 Databases |
+|---|---|---|
+| `dinqor` | default | `dinqor-gateway`, `dinqor-core`, `dinqor-agent`, `dinqor-payment` |
+| `dinqor-web` | `aural-target` | `dinqor-platform-integration`, `dinqor-content-automation`, `dinqor-bloghtml-preview` (+ Pages `xiaod`) |
+
+- Use `pnpm deploy:all` (configured with `CLOUDFLARE_ACCOUNT_ID` and
+  `CF_WEB_ACCOUNT_ID` in git-ignored `.deploy.env`) to deploy each service to
+  its designated account automatically.
+- Same-account Service Bindings are only used within the same account
+  (`gateway/agent/payment ↔ core` on `dinqor`; `content-automation ↔
+  platform-integration` on `dinqor-web`). Cross-account calls use explicit
+  `*_SERVICE_URL` HTTPS vars (`*.dinqor.workers.dev` /
+  `*.dinqor-web.workers.dev`) authenticated via `CLUSTER_INTERNAL_SECRET`.
+
 ## Start locally
 
 From this directory:
@@ -261,9 +281,8 @@ registration, PKCE consent, one-time codes, rotating refresh tokens, and
 replay-family revocation. Streamable HTTP MCP blog and publishing tools use
 those OAuth grants and enforce the granted scope for every call. MCP servers
 and provider tools stay disabled unless their per-deployment feature variables
-are enabled. CSDN QR authorization uses a D1 browser-session queue and the
-configured W3C WebDriver endpoint; local development returns a safe
-configuration error when Selenium is absent.
+are enabled. Platform connections are authorized from the website through the
+browser extension; the worker holds no browser driver and never drives one.
 
 Imported browser credentials are AES-GCM encrypted with
 `PLATFORM_CREDENTIAL_ENCRYPTION_KEY`, bound to both provider and user, and never
@@ -346,12 +365,11 @@ service tokens. Public post-sync requests delegate to Content's protected
 publication endpoint; MCP publication billing calls Core's protected billing
 contract. Set `MCP_OAUTH_PUBLIC_BASE_URL` to the public OAuth origin and
 `MCP_OAUTH_ENABLED=true` to enable OAuth. Enable each tool surface with
-`MCP_BLOG_ENABLED`, `MCP_CSDN_ENABLED`, `MCP_DUAL_ENABLED`, and
-`MCP_JUEJIN_ENABLED`. Website CSDN/Juejin account linking uses the
+`MCP_BLOG_ENABLED`, `MCP_CSDN_ENABLED`, `MCP_DUAL_ENABLED`,
+`MCP_JUEJIN_ENABLED`, and `MCP_WECHAT_MP_ENABLED`. Platform account linking uses the
 `browser-extension` Manifest V3 package: the extension opens a normal local
-platform tab and submits credentials through a five-minute, one-use task. It
-does not require a remote browser endpoint. Direct MCP-triggered QR sessions
-still use `PLATFORM_SELENIUM_URL` until that separate MCP handoff is redesigned.
+platform tab and submits credentials through a five-minute, one-use task. This is
+the only authorization flow; no remote browser endpoint is configured or needed.
 Apply new local D1 schemas with
 `pnpm exec wrangler d1 migrations apply dinqor-platform-integration-local --local --config wrangler.jsonc`
 from `workers/services/platform-integration`.

@@ -139,7 +139,7 @@ excluded:
     access: excluded
     identity_mode: none
     token_location: n/a
-    note: "MCP 入站传输（Streamable HTTP），走 OAuth + PKCE + Scope，不套业务 JWT。含 /api/mcp、/api/mcp/csdn、/api/mcp/dual、/api/mcp/juejin。"
+    note: "MCP 入站传输（Streamable HTTP），走 OAuth + PKCE + Scope，不套业务 JWT。含 /api/mcp、/api/mcp/csdn、/api/mcp/dual、/api/mcp/juejin、/api/mcp/wechat_mp。"
   - id: excluded-mcp-root-transport
     match:
       method: ANY
@@ -372,9 +372,26 @@ public_get:
     access: public
     identity_mode: optional
     note: "读取智能体对话显示开关；未登录返回默认关闭，已登录结合管理端总开关与用户偏好计算小程序对话开关。"
+  # 插件第三方 OAuth 回调：浏览器从 GitHub/Google 重定向而来，不携带 Authorization 头，必须匿名可达。
+  # 该端点只做 302 转发到固定的前端域名，不改状态；真正的授权完成由登录用户调用受保护的 POST /api/agent/plugins/oauth/complete。
+  - id: agent-plugin-oauth-callback-github
+    match: {method: GET, path: /api/auth/github/callback}
+    owner: agent
+    access: public
+    identity_mode: none
+  - id: agent-plugin-oauth-callback-google
+    match: {method: GET, path: /api/auth/google/callback}
+    owner: agent
+    access: public
+    identity_mode: none
   - id: blog-media-public-image
     match: {method: GET, path_prefix: /api/public/blog/media/}
     owner: publishing
+    access: public
+    identity_mode: none
+  - id: platform-file-public-image
+    match: {method: GET, path_prefix: /api/public/files/}
+    owner: integration
     access: public
     identity_mode: none
   - id: blog-posts-list
@@ -619,6 +636,22 @@ protected:
   - id: agent-skills-archive
     match: {method: DELETE, path_pattern: /api/agent/skills/*}
     owner: agent
+  # 插件目录：安装状态与能力授权均按当前用户隔离，GET 必须显式受保护，避免落入「未匹配 GET 默认公开」。
+  - id: agent-plugins-list
+    match: {method: GET, path: /api/agent/plugins}
+    owner: agent
+  - id: agent-plugins-oauth-complete
+    match: {method: POST, path: /api/agent/plugins/oauth/complete}
+    owner: agent
+  - id: agent-plugins-install
+    match: {method: POST, path_pattern: /api/agent/plugins/*/install}
+    owner: agent
+  - id: agent-plugins-update
+    match: {method: PUT, path_pattern: /api/agent/plugins/*}
+    owner: agent
+  - id: agent-plugins-uninstall
+    match: {method: DELETE, path_pattern: /api/agent/plugins/*}
+    owner: agent
   - id: agent-memories-list
     match: {method: GET, path: /api/agent/memories}
     owner: agent
@@ -776,7 +809,7 @@ protected:
   - id: csdn-authorization-start
     match: {method: POST, path: /api/publishing/csdn/authorization/start}
     owner: integration
-    note: "Platform 接管公开入口；兼容期通过唯一 Core 内部授权执行桥启动 Selenium，会话与凭证状态仍由 Core 执行端维护。"
+    note: "Platform 接管公开入口；签发一次性授权任务，由浏览器扩展在用户本机读取平台会话后回传，服务端不驱动浏览器。"
   - id: csdn-authorization-cancel
     match: {method: POST, path: /api/publishing/csdn/authorization/cancel}
     owner: integration
@@ -791,7 +824,7 @@ protected:
   - id: juejin-authorization-start
     match: {method: POST, path: /api/publishing/juejin/authorization/start}
     owner: integration
-    note: "Platform 接管公开入口；兼容期通过唯一 Core 内部授权执行桥启动 Selenium，会话与凭证状态仍由 Core 执行端维护。"
+    note: "Platform 接管公开入口；签发一次性授权任务，由浏览器扩展在用户本机读取平台会话后回传，服务端不驱动浏览器。"
   - id: juejin-authorization-cancel
     match: {method: POST, path: /api/publishing/juejin/authorization/cancel}
     owner: integration
@@ -927,6 +960,11 @@ mcp_inbound:
     owner: integration
   - id: mcp-juejin-server
     path: /api/mcp/juejin
+    transport: streamable-http
+    auth: oauth2-pkce
+    owner: integration
+  - id: mcp-wechat-mp-server
+    path: /api/mcp/wechat_mp
     transport: streamable-http
     auth: oauth2-pkce
     owner: integration

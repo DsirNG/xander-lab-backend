@@ -141,6 +141,13 @@ export const SETTINGS_FIELDS: Record<SettingsOwner, Field[]> = {
     field("AGENT_CHAT_ENABLED", "boolean"),
     { ...field("AGENT_MINIAPP_CHAT_ENABLED", "boolean"), defaultValue: "true" },
     field("AGENT_MCP_CLIENT_ENABLED", "boolean"),
+    // Plugin gallery OAuth apps; GitHub and Gmail stay "coming soon" until these are all set.
+    field("GITHUB_OAUTH_CLIENT_ID"),
+    field("GITHUB_OAUTH_CLIENT_SECRET", "secret"),
+    field("GOOGLE_OAUTH_CLIENT_ID"),
+    field("GOOGLE_OAUTH_CLIENT_SECRET", "secret"),
+    field("PLUGIN_OAUTH_PUBLIC_API_BASE", "url"),
+    field("PLUGIN_OAUTH_FRONTEND_URL", "url"),
     field("AGENT_WEB_SEARCH_ENABLED", "boolean"),
     field("TAVILY_API_KEY", "secret"),
     field("AGENT_MODEL_BASE_URL", "url"),
@@ -186,16 +193,14 @@ export const SETTINGS_FIELDS: Record<SettingsOwner, Field[]> = {
     ...storageCenter,
     field("PLATFORM_OSS_PREFIX"),
     field("PLATFORM_FILE_ACCESS_URL"),
+    field("PLATFORM_PUBLIC_BASE_URL", "url"),
     field("RESEND_API_KEY", "secret"),
     field("MAIL_FROM"),
-    field("PLATFORM_SELENIUM_URL", "url"),
     field("PLATFORM_CSDN_API_KEY", "secret"),
     field("PLATFORM_CSDN_WEB_CONSOLE_SECRET", "secret"),
     field("PLATFORM_CSDN_ACCOUNT_API_KEY", "secret"),
     field("PLATFORM_CSDN_ACCOUNT_API_SECRET", "secret"),
-    field("PLATFORM_CSDN_AUTHORIZATION_TIMEOUT_SECONDS", "integer", 3600, 1),
-    field("PLATFORM_JUEJIN_AUTHORIZATION_TIMEOUT_SECONDS", "integer", 3600, 1),
-    ...["BLOG", "CSDN", "DUAL", "JUEJIN", "OAUTH"].map((key) =>
+    ...["BLOG", "CSDN", "DUAL", "JUEJIN", "WECHAT_MP", "OAUTH"].map((key) =>
       field(`MCP_${key}_ENABLED`, "boolean"),
     ),
     field("MCP_OAUTH_PUBLIC_BASE_URL", "url"),
@@ -248,10 +253,11 @@ const RUNTIME_SETTING_KEYS = new Set([
   "PPT_RENDERER_TOKEN", "DOCUMENT_CONVERTER_URL", "DOCUMENT_CONVERTER_TOKEN",
   "CODE_SANDBOX_URL", "CODE_SANDBOX_TOKEN",
   "AGENT_CHAT_ENABLED", "AGENT_MINIAPP_CHAT_ENABLED", "AGENT_MCP_CLIENT_ENABLED", "WEATHER_USER_AGENT", "WEATHER_GEOCODING_URL",
+  "GITHUB_OAUTH_CLIENT_ID", "GITHUB_OAUTH_CLIENT_SECRET", "GOOGLE_OAUTH_CLIENT_ID", "GOOGLE_OAUTH_CLIENT_SECRET",
+  "PLUGIN_OAUTH_PUBLIC_API_BASE", "PLUGIN_OAUTH_FRONTEND_URL",
   "WEATHER_FORECAST_URL", "RECITATION_ENABLED", "RECITATION_MAX_AUDIO_BYTES",
   "RECITATION_WORKER_BATCH_SIZE", "RECITATION_STALE_CLAIM_SECONDS",
-  "PLATFORM_SELENIUM_URL", "PLATFORM_CSDN_AUTHORIZATION_TIMEOUT_SECONDS",
-  "PLATFORM_JUEJIN_AUTHORIZATION_TIMEOUT_SECONDS", "JUEJIN_API_BASE_URL",
+  "JUEJIN_API_BASE_URL",
   "JUEJIN_CATALOG_FRESHNESS_HOURS", "BLOG_HTML_PREVIEW_PAGE_URL_PATTERN",
   "BLOG_HTML_PREVIEW_FRAME_ANCESTORS", "BLOG_HTML_PREVIEW_TTL_SECONDS",
   "BLOG_HTML_PREVIEW_MAX_CODE_BYTES", "BLOG_HTML_PREVIEW_RATE_LIMIT_MAX_REQUESTS",
@@ -265,7 +271,7 @@ export function settingsSection(key: string): SettingsSection {
   if (key.startsWith("ALIPAY_") || key.startsWith("WECHAT_VIRTUAL_PAY_")) return "payment";
   if (key.startsWith("WECHAT_MINIAPP_")) return "wechat";
   if (key === "MAIL_FROM" || key === "RESEND_API_KEY" || key.startsWith("EMAIL_REMINDER_")) return "mail";
-  if (key.includes("OSS") || key === "AGENT_MEDIA_PUBLIC_BASE_URL" || key === "CONTENT_MEDIA_PUBLIC_BASE_URL" || key === "PLATFORM_FILE_ACCESS_URL" || key === "BLOG_HTML_PREVIEW_STORAGE_MODE") return "storage";
+  if (key.includes("OSS") || key === "AGENT_MEDIA_PUBLIC_BASE_URL" || key === "CONTENT_MEDIA_PUBLIC_BASE_URL" || key === "PLATFORM_FILE_ACCESS_URL" || key === "PLATFORM_PUBLIC_BASE_URL" || key === "BLOG_HTML_PREVIEW_STORAGE_MODE") return "storage";
   if (key.startsWith("AGENT_MODEL_") || key.startsWith("AGENT_IMAGE_MODEL_") || key === "ADMIN_MODEL_GATEWAY_ENABLED") return "models";
   if (key === "TAVILY_API_KEY" || key.includes("WEB_SEARCH_ENABLED")) return "search";
   if ((key.startsWith("PLATFORM_CSDN_") && !key.endsWith("TIMEOUT_SECONDS")) || key.startsWith("MCP_") || key === "JUEJIN_DEFAULT_AID" || key.startsWith("WECHAT_MP_")) return "platform";
@@ -987,6 +993,7 @@ const PURPOSE_KEYS_BY_OWNER: Partial<
   ],
   agent: [
     ["AGENT_MCP_CREDENTIAL_ENCRYPTION_KEY", "agent:mcp-credential:v1"],
+    ["AGENT_PLUGIN_CREDENTIAL_ENCRYPTION_KEY", "agent:plugin-credential:v1"],
     ["AGENT_WEB_CREDENTIAL_ENCRYPTION_KEY", "agent:web-credential:v1"],
   ],
   payment: [

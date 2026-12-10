@@ -6,6 +6,8 @@ export interface AgentPublicationResult {
   url: string | null;
   coverSource?: "post_cover" | "inline_image" | "fallback";
   draftAction?: "updated" | "created";
+  inlineImageCount?: number;
+  inlineImageUploadedCount?: number;
 }
 
 /** Cross-service port for Content-owned, owner-scoped external publication attempts. */

@@ -6,8 +6,9 @@ import { PlatformMcpService } from "../.test-build/services/platform-mcp-service
 function fixture() {
   const calls = [];
   const principalByToken = new Map([
-    ["full", { userId: 22, clientId: "client-a", scopes: ["blog:write", "blog:read", "csdn:publish", "csdn:status", "csdn:authorize"] }],
+    ["full", { userId: 22, clientId: "client-a", scopes: ["blog:write", "blog:read", "csdn:publish", "csdn:status", "csdn:authorize", "wechat_mp:status", "wechat_mp:publish"] }],
     ["read", { userId: 23, clientId: "client-b", scopes: ["blog:read"] }],
+    ["wechat_status", { userId: 24, clientId: "client-c", scopes: ["wechat_mp:status"] }],
   ]);
   const oauth = {
     async authenticateBearer(value) {
@@ -27,12 +28,11 @@ function fixture() {
     async flatPoints(type) { calls.push(["price", type]); return 10; },
     async charge(input) { calls.push(["charge", input]); },
   };
-  const authorization = { async status(...args) { calls.push(["status", ...args]); return { status: "AUTHORIZED" }; }, async start(...args) { calls.push(["start", ...args]); return { status: "PENDING", qrCodeDataUrl: "data:image/png;base64,qr" }; } };
   const credentials = { async status(...args) { calls.push(["credential-status", ...args]); return { status: "NOT_AUTHORIZED" }; } };
   return {
     calls, oauth,
-    service: new PlatformMcpService(blog, publication, billing, authorization, credentials,
-      { blog: true, csdn: true, dual: true, juejin: true }),
+    service: new PlatformMcpService(blog, publication, billing, credentials,
+      { blog: true, csdn: true, dual: true, juejin: true, wechat_mp: true }),
   };
 }
 
@@ -98,4 +98,42 @@ test("MCP rejects invalid JSON-RPC ids before executing a tool", async () => {
   assert.equal(response.status, 400);
   assert.equal(body.error.code, -32600);
   assert.equal(value.calls.some((call) => call[0] === "sync" || call[0] === "charge"), false);
+});
+
+test("MCP CSDN status reads the stored credential instead of the remote browser session", async () => {
+  const service = new PlatformMcpService(
+    { async list() { return { records: [] }; }, async get() { return { id: 1 }; }, async create() { return { id: 1 }; }, async update() { return { id: 1 }; }, async delete() {} },
+    { async sync(input) { return { ...input, externalId: "x", url: null }; } },
+    { async flatPoints() { return 0; }, async charge() {} },
+    { async status() { return { status: "AUTHORIZED", accountName: "xander" }; } },
+    { blog: true, csdn: true, dual: true, juejin: true, wechat_mp: true },
+  );
+  const value = await service.call("/api/mcp/csdn", { userId: 7, clientId: "client", scopes: ["csdn:status"] }, 1, "get_csdn_auth_status", {});
+  assert.equal(value.structuredContent.authorized, true);
+  assert.equal(value.structuredContent.accountName, "xander");
+});
+
+test("MCP exposes the WeChat Official Account server with its own identity and scopes", async () => {
+  const value = fixture();
+  const initialized = await handleMcpTransportRequest(request("/api/mcp/wechat_mp", "initialize", 1, {
+    protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "test", version: "1" },
+  }, "full"), value.oauth, value.service);
+  assert.equal((await initialized.json()).result.serverInfo.name, "xander-wechat-mp");
+
+  const tools = await handleMcpTransportRequest(request("/api/mcp/wechat_mp", "tools/list", 2, {}, "full"), value.oauth, value.service);
+  assert.deepEqual((await tools.json()).result.tools.map((tool) => tool.name),
+    ["get_wechat_mp_auth_status", "sync_post_to_wechat_mp", "publish_article_to_wechat_mp"]);
+
+  const refused = await handleMcpTransportRequest(request("/api/mcp/wechat_mp", "tools/call", 3, {
+    name: "sync_post_to_wechat_mp", arguments: { postId: 91 },
+  }, "wechat_status"), value.oauth, value.service);
+  assert.equal((await refused.json()).result.isError, true);
+  assert.equal(value.calls.some((call) => call[0] === "sync"), false);
+
+  const published = await handleMcpTransportRequest(request("/api/mcp/wechat_mp", "tools/call", 4, {
+    name: "sync_post_to_wechat_mp", arguments: { postId: 91, force: true },
+  }, "full"), value.oauth, value.service);
+  assert.equal((await published.json()).result.structuredContent.platform, "wechat_mp");
+  assert.deepEqual(value.calls.find((call) => call[0] === "sync")[1],
+    { userId: 22, postId: 91, platform: "wechat_mp", force: true });
 });

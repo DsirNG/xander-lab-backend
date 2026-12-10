@@ -9,8 +9,11 @@
     "required": ["INTERNAL_SERVICE_TOKEN", "PLATFORM_INTEGRATION_SERVICE_TOKEN", "CORE_SERVICE_TOKEN"]
   },
   "triggers": { "crons": ["* * * * *"] },
+  // Hosted on dinqor-web (profile: aural-target); core lives on the dinqor account.
+  "vars": {
+    "CORE_SERVICE_URL": "https://dinqor-core.dinqor.workers.dev"
+  },
   "services": [
-    { "binding": "CORE_SERVICE", "service": "dinqor-core" },
     { "binding": "PLATFORM_INTEGRATION_SERVICE", "service": "dinqor-platform-integration" }
   ],
   "dev": { "port": 8791 },
