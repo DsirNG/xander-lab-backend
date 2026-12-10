@@ -10,6 +10,9 @@ import type { PlatformAccountPort, PlatformAccountProfile } from "../interfaces/
 
 const DEFAULT_BASE_URL = "https://api.juejin.cn";
 const MAX_RESPONSE_BYTES = 1024 * 1024;
+// Draft creation uploads the whole article and publishing triggers review; both outlast a
+// catalog read by a wide margin.
+const WRITE_TIMEOUT_MS = 30_000;
 
 interface Credentials {
   cookie?: string;
@@ -188,7 +191,7 @@ export class JuejinCatalogMapper implements JuejinCatalogPort, JuejinPublication
       html_content: "deprecated",
       theme_ids: [],
       pics: [],
-    });
+    }, WRITE_TIMEOUT_MS);
     const data = record(root.data);
     const id = data?.id;
     if (typeof id === "string" && id) return id;
@@ -202,7 +205,7 @@ export class JuejinCatalogMapper implements JuejinCatalogPort, JuejinPublication
       sync_to_org: false,
       column_ids: [],
       theme_ids: [],
-    });
+    }, WRITE_TIMEOUT_MS);
     const data = record(root.data);
     const id = data?.article_id ?? data?.id;
     if (typeof id === "string" && id) return id;
@@ -210,7 +213,7 @@ export class JuejinCatalogMapper implements JuejinCatalogPort, JuejinPublication
     throw new ProviderError(false, "掘金发布响应无效");
   }
 
-  private async post(path: string, credential: Record<string, string>, body: unknown): Promise<Record<string, unknown>> {
+  private async post(path: string, credential: Record<string, string>, body: unknown, timeoutMs = 10_000): Promise<Record<string, unknown>> {
     const fields = credential as Credentials;
     if (!fields.cookie || /[\r\n]/.test(fields.cookie)
       || (fields.csrfToken !== undefined && /[\r\n]/.test(fields.csrfToken))) {
@@ -233,13 +236,20 @@ export class JuejinCatalogMapper implements JuejinCatalogPort, JuejinPublication
         },
         body: JSON.stringify(body),
         redirect: "manual",
-        signal: AbortSignal.timeout(10_000),
+        signal: AbortSignal.timeout(timeoutMs),
       });
-      if (!response.ok) throw new ProviderError(response.status === 401 || response.status === 403);
+      if (!response.ok) throw new ProviderError(
+        response.status === 401 || response.status === 403,
+        `掘金接口返回 HTTP ${response.status}`,
+      );
       raw = await readProviderBody(response);
     } catch (error) {
       if (error instanceof ProviderError) throw error;
-      throw new ProviderError(false);
+      // Timeouts and connection failures read very differently to an operator than a rejection.
+      if (error instanceof Error && error.name === "TimeoutError") {
+        throw new ProviderError(false, "掘金接口响应超时");
+      }
+      throw new ProviderError(false, "掘金接口暂时无法连接");
     }
     if (new TextEncoder().encode(raw).byteLength > MAX_RESPONSE_BYTES) throw new ProviderError(false);
     try {

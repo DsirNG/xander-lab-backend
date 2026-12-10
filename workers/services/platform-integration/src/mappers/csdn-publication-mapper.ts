@@ -106,7 +106,8 @@ function parseProviderJson(raw: string): Record<string, unknown> {
 function providerFailure(response: Response, root: Record<string, unknown>): CsdnProviderError {
   const code = Number(root.code ?? 0);
   const expired = response.status === 401 || response.status === 403 || code === 401;
-  return new CsdnProviderError(expired, expired ? "CSDN 授权已失效" : "CSDN 接口暂不可用");
+  return new CsdnProviderError(expired,
+    expired ? "CSDN 授权已失效" : `CSDN 接口暂不可用（HTTP ${response.status}，code ${code || "无"}）`);
 }
 
 function providerCode(root: Record<string, unknown>): number {
@@ -295,7 +296,7 @@ export class CsdnPublicationMapper implements CsdnPublicationPort, PlatformAccou
       "x-ca-signature-headers": "x-ca-key,x-ca-nonce",
       "x-ca-signature": await this.sign(secret, canonical),
       cookie,
-    });
+    }, 30_000);
   }
 
   private async uploadImage(
@@ -344,7 +345,7 @@ export class CsdnPublicationMapper implements CsdnPublicationPort, PlatformAccou
     throw new CsdnProviderError(false, "CSDN 图片上传返回了无效地址");
   }
 
-  private async post(path: string, body: unknown, headers: Record<string, string>): Promise<Record<string, unknown>> {
+  private async post(path: string, body: unknown, headers: Record<string, string>, timeoutMs = 15_000): Promise<Record<string, unknown>> {
     let response: Response;
     let root: Record<string, unknown>;
     try {
@@ -353,13 +354,17 @@ export class CsdnPublicationMapper implements CsdnPublicationPort, PlatformAccou
         headers,
         body: JSON.stringify(body),
         redirect: "manual",
-        signal: AbortSignal.timeout(15_000),
+        signal: AbortSignal.timeout(timeoutMs),
       });
       const raw = await readResponseText(response);
       root = parseProviderJson(raw);
     } catch (error) {
       if (error instanceof CsdnProviderError) throw error;
-      throw new CsdnProviderError(false, "CSDN 接口暂不可用");
+      // Timeouts and connection failures read very differently to an operator than a rejection.
+      if (error instanceof Error && error.name === "TimeoutError") {
+        throw new CsdnProviderError(false, "CSDN 接口响应超时");
+      }
+      throw new CsdnProviderError(false, "CSDN 接口暂时无法连接");
     }
     if (!response.ok || providerCode(root) !== 200) throw providerFailure(response, root);
     return root;

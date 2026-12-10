@@ -679,6 +679,8 @@ CSDN 接口响应过大|The CSDN API response is too large
 CSDN 接口响应格式无效|Invalid CSDN API response format
 CSDN 授权已失效|CSDN authorization has expired
 CSDN 接口签名尚未配置|CSDN API signing is not configured
+CSDN 接口响应超时|The CSDN API timed out
+CSDN 接口暂时无法连接|The CSDN API is unreachable
 CSDN 接口暂不可用|The CSDN API is temporarily unavailable
 CSDN 账号信息格式无效|Invalid CSDN account information format
 CSDN 发布凭证尚未配置|CSDN publishing credentials are not configured
@@ -690,6 +692,8 @@ CSDN 请求签名失败|CSDN request signing failed
 掘金目录返回了无效 ID|The Juejin category returned an invalid ID
 掘金目录返回了无效名称|The Juejin category returned an invalid name
 掘金接口响应过大|The Juejin API response is too large
+掘金接口响应超时|The Juejin API timed out
+掘金接口暂时无法连接|The Juejin API is unreachable
 掘金接口响应格式无效|Invalid Juejin API response format
 掘金授权已失效|Juejin authorization has expired
 掘金账号接口暂不可用|The Juejin account API is temporarily unavailable

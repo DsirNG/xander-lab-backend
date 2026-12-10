@@ -8,13 +8,14 @@
     "urllib": "./src/mappers/alipay-fetch-transport.ts",
     "node:util": "./src/mappers/alipay-node-util.js"
   },
+  // Business settings (such as the virtual-pay message token) are edited in the admin runtime
+  // settings page; deployment secrets for them would be discarded by resolveRuntimeSettings.
   "secrets": {
     "required": [
       "INTERNAL_SERVICE_TOKEN",
       "PAYMENT_SETTINGS_ENCRYPTION_KEY",
       "CORE_SERVICE_URL",
-      "CORE_SERVICE_TOKEN",
-      "WECHAT_VIRTUAL_PAY_MESSAGE_TOKEN"
+      "CORE_SERVICE_TOKEN"
     ]
   },
   "dev": { "port": 8794 },
