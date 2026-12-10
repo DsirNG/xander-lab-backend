@@ -162,11 +162,17 @@ export class CsdnPublicationMapper implements CsdnPublicationPort, PlatformAccou
       root = parseProviderJson(await readResponseText(response));
     } catch (error) {
       if (error instanceof CsdnProviderError) throw error;
-      throw new CsdnProviderError(false, "CSDN 接口暂不可用");
+      if (error instanceof Error && error.name === "TimeoutError") {
+        throw new CsdnProviderError(false, "CSDN 接口响应超时");
+      }
+      throw new CsdnProviderError(false, "CSDN 接口暂时无法连接");
     }
     // A forbidden response can also mean a signing error or provider blocking, not expiry.
     if (Number(root.code) === 401) throw new CsdnProviderError(true, "CSDN 授权已失效");
-    if (!response.ok || Number(root.code) !== 200) throw new CsdnProviderError(false, "CSDN 接口暂不可用");
+    if (!response.ok || Number(root.code) !== 200) {
+      throw new CsdnProviderError(false,
+        `CSDN 接口暂不可用（HTTP ${response.status}，code ${Number(root.code) || "无"}）`);
+    }
     const data = record(root.data);
     const username = typeof data?.username === "string" ? data.username.trim() : "";
     if (!username || username.length > 200) throw new CsdnProviderError(false, "CSDN 账号信息格式无效");
