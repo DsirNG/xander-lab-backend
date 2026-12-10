@@ -342,7 +342,8 @@ async function localConfigFor(service) {
       ...(process.env.MCP_OAUTH_ENABLED ? { MCP_OAUTH_ENABLED: process.env.MCP_OAUTH_ENABLED } : {}),
       CONTENT_AUTOMATION_SERVICE_URL: `http://127.0.0.1:${services.find((target) => target.name === "content-automation").port}`,
       CORE_SERVICE_URL: `http://127.0.0.1:${services.find((target) => target.name === "core").port}`,
-      ...Object.fromEntries(["MCP_BLOG_ENABLED", "MCP_CSDN_ENABLED", "MCP_DUAL_ENABLED", "MCP_JUEJIN_ENABLED", "MCP_WECHAT_MP_ENABLED"]
+      ...Object.fromEntries(["MCP_BLOG_ENABLED", "MCP_CSDN_ENABLED", "MCP_DUAL_ENABLED", "MCP_JUEJIN_ENABLED", "MCP_WECHAT_MP_ENABLED",
+        "PLATFORM_CSDN_PUBLISHING_ENABLED", "PLATFORM_JUEJIN_PUBLISHING_ENABLED", "PLATFORM_WECHAT_MP_PUBLISHING_ENABLED"]
         .flatMap((key) => process.env[key] ? [[key, process.env[key]]] : [])),
     };
     needsLocalConfig = true;

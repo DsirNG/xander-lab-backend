@@ -200,6 +200,11 @@ export const SETTINGS_FIELDS: Record<SettingsOwner, Field[]> = {
     field("PLATFORM_CSDN_WEB_CONSOLE_SECRET", "secret"),
     field("PLATFORM_CSDN_ACCOUNT_API_KEY", "secret"),
     field("PLATFORM_CSDN_ACCOUNT_API_SECRET", "secret"),
+    // 发布开关是平台业务配置，与 MCP 外部入口开关无关；默认开启以保持既有行为。
+    ...["CSDN", "JUEJIN", "WECHAT_MP"].map((key) => ({
+      ...field(`PLATFORM_${key}_PUBLISHING_ENABLED`, "boolean"),
+      defaultValue: "true",
+    })),
     ...["BLOG", "CSDN", "DUAL", "JUEJIN", "WECHAT_MP", "OAUTH"].map((key) =>
       field(`MCP_${key}_ENABLED`, "boolean"),
     ),
@@ -241,8 +246,8 @@ export const BILLING_DEFAULTS = {
 } as const;
 
 /** One editing owner per field; encrypted legacy values remain readable during the UI split. */
-export type SettingsSection = "runtime" | "billing" | "payment" | "wechat" | "mail" | "models" | "search" | "platform" | "storage";
-export const SETTINGS_SECTIONS: readonly SettingsSection[] = ["runtime", "billing", "payment", "wechat", "mail", "models", "search", "platform", "storage"];
+export type SettingsSection = "runtime" | "billing" | "payment" | "wechat" | "mail" | "models" | "search" | "platform" | "publishing" | "storage";
+export const SETTINGS_SECTIONS: readonly SettingsSection[] = ["runtime", "billing", "payment", "wechat", "mail", "models", "search", "platform", "publishing", "storage"];
 
 const RUNTIME_SETTING_KEYS = new Set([
   "SERVICE_REGISTRY_ALLOWED_HOSTS",
@@ -257,8 +262,7 @@ const RUNTIME_SETTING_KEYS = new Set([
   "PLUGIN_OAUTH_PUBLIC_API_BASE", "PLUGIN_OAUTH_FRONTEND_URL",
   "WEATHER_FORECAST_URL", "RECITATION_ENABLED", "RECITATION_MAX_AUDIO_BYTES",
   "RECITATION_WORKER_BATCH_SIZE", "RECITATION_STALE_CLAIM_SECONDS",
-  "JUEJIN_API_BASE_URL",
-  "JUEJIN_CATALOG_FRESHNESS_HOURS", "BLOG_HTML_PREVIEW_PAGE_URL_PATTERN",
+  "BLOG_HTML_PREVIEW_PAGE_URL_PATTERN",
   "BLOG_HTML_PREVIEW_FRAME_ANCESTORS", "BLOG_HTML_PREVIEW_TTL_SECONDS",
   "BLOG_HTML_PREVIEW_MAX_CODE_BYTES", "BLOG_HTML_PREVIEW_RATE_LIMIT_MAX_REQUESTS",
   "BLOG_HTML_PREVIEW_RATE_LIMIT_WINDOW_SECONDS",
@@ -274,7 +278,12 @@ export function settingsSection(key: string): SettingsSection {
   if (key.includes("OSS") || key === "AGENT_MEDIA_PUBLIC_BASE_URL" || key === "CONTENT_MEDIA_PUBLIC_BASE_URL" || key === "PLATFORM_FILE_ACCESS_URL" || key === "PLATFORM_PUBLIC_BASE_URL" || key === "BLOG_HTML_PREVIEW_STORAGE_MODE") return "storage";
   if (key.startsWith("AGENT_MODEL_") || key.startsWith("AGENT_IMAGE_MODEL_") || key === "ADMIN_MODEL_GATEWAY_ENABLED") return "models";
   if (key === "TAVILY_API_KEY" || key.includes("WEB_SEARCH_ENABLED")) return "search";
-  if ((key.startsWith("PLATFORM_CSDN_") && !key.endsWith("TIMEOUT_SECONDS")) || key.startsWith("MCP_") || key === "JUEJIN_DEFAULT_AID" || key.startsWith("WECHAT_MP_")) return "platform";
+  // 发布平台业务配置（各平台密钥、接口地址、发布开关）与 MCP 外部入口开关分开管理。
+  if (key.endsWith("_PUBLISHING_ENABLED")
+    || (key.startsWith("PLATFORM_CSDN_") && !key.endsWith("TIMEOUT_SECONDS"))
+    || key.startsWith("JUEJIN_")
+    || key.startsWith("WECHAT_MP_")) return "publishing";
+  if (key.startsWith("MCP_")) return "platform";
   throw new Error(`Setting requires an explicit editing owner: ${key}`);
 }
 

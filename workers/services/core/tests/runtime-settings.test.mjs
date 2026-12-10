@@ -187,6 +187,25 @@ test("every persisted field has an explicit editing domain and new fields never 
 });
 
 
+test("publishing config keeps the three cloud platforms together and away from MCP switches", () => {
+  const publishingFields = SETTINGS_FIELDS["platform-integration"].filter(field => settingsSection(field.key) === "publishing");
+  const keys = publishingFields.map(field => field.key);
+  for (const key of [
+    "PLATFORM_CSDN_API_KEY", "PLATFORM_CSDN_WEB_CONSOLE_SECRET",
+    "PLATFORM_CSDN_ACCOUNT_API_KEY", "PLATFORM_CSDN_ACCOUNT_API_SECRET",
+    "PLATFORM_CSDN_PUBLISHING_ENABLED", "PLATFORM_JUEJIN_PUBLISHING_ENABLED", "PLATFORM_WECHAT_MP_PUBLISHING_ENABLED",
+    "JUEJIN_API_BASE_URL", "JUEJIN_DEFAULT_AID", "JUEJIN_CATALOG_FRESHNESS_HOURS",
+    "WECHAT_MP_API_BASE_URL", "WECHAT_MP_PROXY_TOKEN", "WECHAT_MP_EGRESS_IP", "WECHAT_MP_PUBLIC_WEBHOOK_BASE_URL",
+  ]) assert.ok(keys.includes(key), `${key} must be edited in the publishing section`);
+  for (const key of ["PLATFORM_CSDN_PUBLISHING_ENABLED", "PLATFORM_JUEJIN_PUBLISHING_ENABLED", "PLATFORM_WECHAT_MP_PUBLISHING_ENABLED"]) {
+    assert.equal(publishingFields.find(field => field.key === key).defaultValue, "true", `${key} must default to on`);
+  }
+  assert.equal(settingsSection("MCP_CSDN_ENABLED"), "platform");
+  assert.equal(settingsSection("MCP_WECHAT_MP_ENABLED"), "platform");
+  assert.equal(publishingFields.some(field => field.key.startsWith("MCP_")), false);
+});
+
+
 test("all service business settings ignore deployment values, including when management is disabled", async () => {
   for (const [owner, fields] of Object.entries(SETTINGS_FIELDS)) {
     const db = testD1(new URL(`../../${owner}/migrations/`, import.meta.url));

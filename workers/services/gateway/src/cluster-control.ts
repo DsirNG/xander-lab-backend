@@ -1329,6 +1329,9 @@ const CANONICAL_SERVICE_DEFAULTS: Record<DownstreamServiceName, Record<string, s
     MCP_JUEJIN_ENABLED: "false",
     MCP_WECHAT_MP_ENABLED: "false",
     MCP_OAUTH_ENABLED: "false",
+    PLATFORM_CSDN_PUBLISHING_ENABLED: "true",
+    PLATFORM_JUEJIN_PUBLISHING_ENABLED: "true",
+    PLATFORM_WECHAT_MP_PUBLISHING_ENABLED: "true",
   },
   "content-automation": {
     CONTENT_MEDIA_PUBLIC_BASE_URL: "https://api.xiaodongding.dpdns.org/api/public/blog/media",

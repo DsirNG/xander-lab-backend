@@ -2,6 +2,7 @@ import type {
   PlatformConnectionsSnapshot,
   PlatformPublicationPort,
   BlogSyncResult,
+  PublishingReadinessSnapshot,
 } from "../interfaces/external-publication.js";
 import { fetchWithServiceBinding, type WorkerServiceBinding } from "@dinqor/worker-runtime";
 
@@ -226,8 +227,32 @@ export class PlatformIntegrationPublicationMapper implements PlatformPublication
     };
     const statusOf = (key: string): string =>
       typeof connections[key] === "string" ? String(connections[key]) : "NOT_AUTHORIZED";
+    const publishingRaw = connectionsData?.publishing && typeof connectionsData.publishing === "object"
+      ? connectionsData.publishing as Record<string, unknown>
+      : {};
+    // 缺字段时按未就绪处理，避免把"拿不到状态"误报成"可以发布"。
+    const publishingOf = (key: string): PublishingReadinessSnapshot => {
+      const entry = publishingRaw[key];
+      if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+        return { enabled: true, ready: false, missingKeys: [] };
+      }
+      const value = entry as Record<string, unknown>;
+      const missingKeys = Array.isArray(value.missingKeys)
+        ? value.missingKeys.filter((item): item is string => typeof item === "string")
+        : [];
+      return {
+        enabled: value.enabled !== false,
+        ready: value.ready === true,
+        missingKeys,
+      };
+    };
 
     return {
+      publishing: {
+        csdn: publishingOf("csdn"),
+        juejin: publishingOf("juejin"),
+        wechat_mp: publishingOf("wechat_mp"),
+      },
       csdn: {
         status: statusOf("csdn"),
         nickname: profileNickname("csdn"),

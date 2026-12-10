@@ -69,7 +69,15 @@ export interface ArticleContentReader {
   read(objectKey: string): Promise<string>;
 }
 
+export interface PublishingReadinessSnapshot {
+  enabled: boolean;
+  ready: boolean;
+  missingKeys: string[];
+}
+
 export interface PlatformConnectionsSnapshot {
+  // 平台级业务配置的就绪状态，由 platform-integration 计算；与下面的用户授权状态无关。
+  publishing: Record<"csdn" | "juejin" | "wechat_mp", PublishingReadinessSnapshot>;
   csdn: {
     status: string;
     nickname: string | null;

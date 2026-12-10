@@ -8,7 +8,13 @@ import { PlatformCredentialError } from "../.test-build/services/platform-creden
 const CALLER_MAPPER = fileURLToPath(new URL(
   "../../../services/content-automation/src/mappers/platform-integration-publication-mapper.ts", import.meta.url));
 
-const ENV = { INTERNAL_SERVICE_TOKEN: "internal-token" };
+const ENV = {
+  INTERNAL_SERVICE_TOKEN: "internal-token",
+  PLATFORM_CSDN_API_KEY: "csdn-api-key",
+  PLATFORM_CSDN_WEB_CONSOLE_SECRET: "csdn-console-secret",
+  PLATFORM_CSDN_ACCOUNT_API_KEY: "csdn-account-key",
+  PLATFORM_CSDN_ACCOUNT_API_SECRET: "csdn-account-secret",
+};
 
 function services(overrides = {}) {
   const calls = [];
@@ -63,6 +69,48 @@ test("internal publication ignores paths it does not own", async () => {
     ENV, fixture.value,
   );
   assert.equal(response, null);
+});
+
+test("internal publication refuses a platform whose publishing is disabled", async () => {
+  const fixture = services();
+  const response = await handleInternalPublicationRequest(
+    request("csdn", { userId: 7, post: article }),
+    { ...ENV, PLATFORM_CSDN_PUBLISHING_ENABLED: "false" },
+    fixture.value,
+  );
+  assert.equal(response.status, 409);
+  assert.match((await response.json()).message, /发布已停用/);
+  assert.equal(fixture.calls.length, 0);
+});
+
+test("internal publication refuses a platform with missing business keys", async () => {
+  const fixture = services();
+  const response = await handleInternalPublicationRequest(
+    request("csdn", { userId: 7, post: article }),
+    { INTERNAL_SERVICE_TOKEN: "internal-token" },
+    fixture.value,
+  );
+  assert.equal(response.status, 503);
+  const body = await response.json();
+  assert.match(body.message, /缺少/);
+  assert.deepEqual(body.data.missingKeys, [
+    "PLATFORM_CSDN_API_KEY",
+    "PLATFORM_CSDN_WEB_CONSOLE_SECRET",
+    "PLATFORM_CSDN_ACCOUNT_API_KEY",
+    "PLATFORM_CSDN_ACCOUNT_API_SECRET",
+  ]);
+  assert.equal(fixture.calls.length, 0);
+});
+
+test("publishing stays on unless the switch is literally false", async () => {
+  const fixture = services();
+  const response = await handleInternalPublicationRequest(
+    request("juejin", { userId: 7, post: article }),
+    { ...ENV, PLATFORM_JUEJIN_PUBLISHING_ENABLED: "TRUE" },
+    fixture.value,
+  );
+  assert.equal(response.status, 200);
+  assert.equal(fixture.calls[0][0], "juejin");
 });
 
 test("internal publication dispatches CSDN with the article payload", async () => {

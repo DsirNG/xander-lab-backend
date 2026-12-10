@@ -4,6 +4,7 @@ import { PlatformCredentialError, type PlatformCredentialService } from "../serv
 import { PlatformAuthorizationError } from "../interfaces/platform-authorization.js";
 import type { PlatformExtensionAuthorizationService } from "../services/platform-extension-authorization-service.js";
 import { CONNECTABLE_PLATFORMS, type ConnectablePlatform } from "../interfaces/platform-connection.js";
+import { publishingReadiness } from "../services/platform-publishing-readiness.js";
 
 const MAX_CREDENTIAL_BYTES = 32 * 1024;
 const CONNECTABLE_PLATFORM_PATTERN = CONNECTABLE_PLATFORMS.join("|");
@@ -44,7 +45,7 @@ function mapError(error: unknown): Response {
 
 export async function handlePlatformCredentialRequest(
   request: Request,
-  _env: PlatformEnvironment,
+  env: PlatformEnvironment,
   service: PlatformCredentialService,
   extensionAuthorization: PlatformExtensionAuthorizationService,
   wechatWebhooks?: { deleteByUser(userId: number): Promise<void> },
@@ -54,7 +55,7 @@ export async function handlePlatformCredentialRequest(
     const owner = userId(request.headers.get("x-user-id"));
     if (!owner) return apiError(401, "未登录或登录已过期");
     try {
-      return success(await service.statuses(owner));
+      return success({ ...await service.statuses(owner), publishing: publishingReadiness(env) });
     } catch (error) {
       return mapError(error);
     }
