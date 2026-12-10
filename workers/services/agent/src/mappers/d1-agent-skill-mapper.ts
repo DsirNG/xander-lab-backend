@@ -23,7 +23,7 @@ export class D1AgentSkillMapper implements AgentSkillRepository {
 
   async listActive(userId: number): Promise<AgentSkillRecord[]> {
     const rows = await this.db.prepare(`
-      SELECT ${SKILL_COLUMNS} FROM agent_skill
+      SELECT ${AUTO_SKILL_COLUMNS} FROM agent_skill
       WHERE user_id = ? AND status = 'ACTIVE'
       ORDER BY CASE WHEN source = 'AUTO' THEN 1 ELSE 0 END ASC, updated_at DESC, skill_key ASC, version DESC
     `).bind(userId).all<AgentSkillRecord>();

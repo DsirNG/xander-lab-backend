@@ -8,6 +8,7 @@ import { responseLanguageInstruction, type AgentLanguagePreferences } from "./re
 import type { AgentBillingPort, AgentTokenUsage } from "../interfaces/agent-billing-port.js";
 import type { AgentConversationRecord, AgentRunEvent, AgentTurnRepository } from "../interfaces/agent-run-repository.js";
 import type { AgentSkillRepository } from "../interfaces/agent-skill-repository.js";
+import { mergeBuiltinSkills } from "./builtin-agent-skills.js";
 import { AgentApprovalError, AgentToolApprovalService } from "./agent-tool-approval-service.js";
 import { AgentMemoryError, AgentMemoryService } from "./agent-memory-service.js";
 import type {
@@ -2954,8 +2955,8 @@ export class AgentRunService {
     skillMap: Map<string, { skillKey: string; name: string; version: number; description: string; instructions: string; toolNames: string[] }>;
   }> {
     const skillMap = new Map<string, { skillKey: string; name: string; version: number; description: string; instructions: string; toolNames: string[] }>();
-    if (!this.skills) return { instructions: "", tools: [], skillMap };
-    const records = await this.skills.listActive(userId);
+    const userRecords = this.skills ? await this.skills.listActive(userId) : [];
+    const records = mergeBuiltinSkills(userRecords, userId);
     if (records.length === 0) return { instructions: "", tools: [], skillMap };
 
     const deduplicated: Array<{

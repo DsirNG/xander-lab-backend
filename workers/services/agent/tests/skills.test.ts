@@ -36,12 +36,51 @@ test("auto-skill cap: never more than 20 ACTIVE auto skills per user", async () 
   assert.ok(n!.n <= 20);
 });
 
-test("skills are isolated per user (list and archive)", async () => {
+test("skills are isolated per user (list and archive) while platform built-in skills remain visible to everyone", async () => {
   const { svc } = make();
   const s = await svc.create(1, input());
-  assert.equal((await svc.list(2)).length, 0);
+  const user2Skills = await svc.list(2);
+  assert.equal(user2Skills.some((item) => item.skillKey === "weekly-report"), false);
+  const builtin = user2Skills.find((item) => item.skillKey === "editorial-cover-design");
+  assert.ok(builtin, "built-in editorial-cover-design skill should be listed for every user");
+  assert.equal(builtin!.source, "BUILTIN");
+  assert.equal(builtin!.id, 0);
   assert.equal(await svc.archive(2, s.id), false);
+  assert.equal(await svc.archive(2, builtin!.id), false);
   assert.equal(await svc.archive(1, s.id), true);
+});
+
+test("built-in cover design skill contains all four style presets and ranks ahead of auto skills", async () => {
+  const { svc } = make();
+  for (let i = 0; i < 20; i++) {
+    await svc.upsertAuto(1, input({ skillKey: `auto-cover-fill-${i}`, name: `自动技能${i}` }), 1);
+  }
+  const active = await svc.list(1);
+  const builtinIndex = active.findIndex((item) => item.skillKey === "editorial-cover-design");
+  const firstAutoIndex = active.findIndex((item) => item.source === "AUTO");
+  assert.equal(builtinIndex, 0, "built-in skill should rank ahead of auto-learned skills");
+  assert.ok(firstAutoIndex > builtinIndex);
+  const builtin = active[builtinIndex];
+  assert.match(builtin.instructions, /Sculptural Glass/);
+  assert.match(builtin.instructions, /Architectural Light/);
+  assert.match(builtin.instructions, /Flowing Silk/);
+  assert.match(builtin.instructions, /Matte Ceramic 3D/);
+  assert.deepEqual(JSON.parse(builtin.toolNamesJson), ["image_generate"]);
+});
+
+test("user-defined skill with the same skillKey overrides the built-in default", async () => {
+  const { svc } = make();
+  await svc.create(1, input({
+    skillKey: "editorial-cover-design",
+    name: "我的自定义封面设计",
+    instructions: "只使用暗黑极简风格。",
+    toolNames: ["image_generate"],
+  }));
+  const active = await svc.list(1);
+  const matches = active.filter((item) => item.skillKey === "editorial-cover-design");
+  assert.equal(matches.length, 1);
+  assert.equal(matches[0].name, "我的自定义封面设计");
+  assert.notEqual(matches[0].source, "BUILTIN");
 });
 
 test("self-learning never archives or replaces a skill the user wrote by hand, and manual skills sort ahead of auto skills", async () => {

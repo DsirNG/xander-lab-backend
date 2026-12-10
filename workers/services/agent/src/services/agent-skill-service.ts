@@ -1,4 +1,5 @@
 import type { AgentSkillCreate, AgentSkillRecord, AgentSkillRepository } from "../interfaces/agent-skill-repository.js";
+import { mergeBuiltinSkills } from "./builtin-agent-skills.js";
 
 const SKILL_KEY = /^[a-z][a-z0-9-]{1,79}$/;
 const TOOL_NAME = /^[a-z][a-z0-9_]{1,63}$/;
@@ -34,8 +35,8 @@ export class AgentSkillValidationError extends Error {}
 export class AgentSkillService {
   constructor(private readonly repository: AgentSkillRepository) {}
 
-  list(userId: number): Promise<AgentSkillRecord[]> {
-    return this.repository.listActive(userId);
+  async list(userId: number): Promise<AgentSkillRecord[]> {
+    return mergeBuiltinSkills(await this.repository.listActive(userId), userId);
   }
 
   listToolOptions(): Array<{ name: string; description: string }> {
@@ -84,6 +85,7 @@ export class AgentSkillService {
   }
 
   archive(userId: number, skillId: number): Promise<boolean> {
+    if (skillId <= 0) return Promise.resolve(false);
     return this.repository.archive(userId, skillId);
   }
 

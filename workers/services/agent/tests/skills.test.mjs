@@ -104,7 +104,12 @@ test("Agent skills list and tool options are authenticated and owner-scoped", as
   const tools = await agentWorker.fetch(makeRequest("/api/agent/skills/tools"), env);
 
   assert.equal(list.status, 200);
-  assert.deepEqual((await list.json()).data, [owned]);
+  const listed = (await list.json()).data;
+  assert.deepEqual(listed[0], owned);
+  assert.equal(listed.some((item) => item.userId === 99), false);
+  const builtin = listed.find((item) => item.skillKey === "editorial-cover-design");
+  assert.equal(builtin?.source, "BUILTIN");
+  assert.equal(builtin?.id, 0);
   assert.equal(calls[0].values[0], 42);
   assert.deepEqual((await tools.json()).data, [{
     name: "publish_post",

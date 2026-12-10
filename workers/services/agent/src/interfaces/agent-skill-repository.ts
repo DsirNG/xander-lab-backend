@@ -7,7 +7,7 @@ export interface AgentSkillRecord {
   description: string;
   instructions: string;
   toolNamesJson: string;
-  source?: "USER" | "AUTO";
+  source?: "USER" | "AUTO" | "BUILTIN";
   sourceConversationId?: number | null;
   status: "ACTIVE" | "ARCHIVED";
   createdAt: string;
