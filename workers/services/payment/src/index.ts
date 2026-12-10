@@ -24,7 +24,7 @@ const paymentWorker = createBusinessService<PaymentEnvironment>("payment", async
 
   const runtimeResponse = await handleRuntimeSettings(request, env, "payment");
   if (runtimeResponse) return runtimeResponse;
-  try { env = await resolveRuntimeSettings(env, "payment"); } catch { return apiError(503, "Runtime settings are unavailable"); }
+  try { env = await resolveRuntimeSettings(env, "payment"); } catch (error) { console.error("payment runtime settings resolution failed", error instanceof Error ? error.message : "unknown error"); return apiError(503, "Runtime settings are unavailable"); }
   const adminReport = await handleAdminReportRequest(request,
     new AdminReportService(new D1AdminReportMapper(env.DB)));
   if (adminReport) return adminReport;

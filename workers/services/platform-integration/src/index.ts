@@ -55,7 +55,7 @@ import { TransactionalMailService } from "./services/transactional-mail-service.
 const platformWorker = createBusinessService<PlatformEnvironment>("platform-integration", async (request, env) => {
   const runtimeResponse = await handleRuntimeSettings(request, env, "platform-integration");
   if (runtimeResponse) return runtimeResponse;
-  try { env = await resolveRuntimeSettings(env, "platform-integration"); } catch { return apiError(503, "Runtime settings are unavailable"); }
+  try { env = await resolveRuntimeSettings(env, "platform-integration"); } catch (error) { console.error("platform-integration runtime settings resolution failed", error instanceof Error ? error.message : "unknown error"); return apiError(503, "Runtime settings are unavailable"); }
 
   const mailSettings = new MailSettingsService(new D1MailSettingsMapper(env.DB), env);
   const adminMail = await handleAdminMailRequest(request, mailSettings);
@@ -169,7 +169,8 @@ const platformWorker = createBusinessService<PlatformEnvironment>("platform-inte
 }, async (request, env) => {
   try {
     env = await resolveRuntimeSettings(env, "platform-integration");
-  } catch {
+  } catch (error) {
+    console.error("platform-integration runtime settings resolution failed", error instanceof Error ? error.message : "unknown error");
     return apiError(503, "Runtime settings are unavailable");
   }
   const fileService = new PlatformFileService(

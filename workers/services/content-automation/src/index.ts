@@ -64,7 +64,7 @@ const contentService = createBusinessService<ContentEnvironment>("content-automa
 
   const runtimeResponse = await handleRuntimeSettings(request, env, "content-automation");
   if (runtimeResponse) return runtimeResponse;
-  try { env = await resolveRuntimeSettings(env, "content-automation"); } catch { return apiError(503, "Runtime settings are unavailable"); }
+  try { env = await resolveRuntimeSettings(env, "content-automation"); } catch (error) { console.error("content-automation runtime settings resolution failed", error instanceof Error ? error.message : "unknown error"); return apiError(503, "Runtime settings are unavailable"); }
   const adminReport = await handleAdminReportRequest(request,
     new AdminReportService(new D1AdminReportMapper(env.DB)));
   if (adminReport) return adminReport;
@@ -180,7 +180,8 @@ export default {
     if (request.method === "GET" && url.pathname.startsWith(PUBLIC_MEDIA_PATH)) {
       try {
         env = await resolveRuntimeSettings(env, "content-automation");
-      } catch {
+      } catch (error) {
+        console.error("content-automation runtime settings resolution failed", error instanceof Error ? error.message : "unknown error");
         return apiError(503, "Runtime settings are unavailable");
       }
       const response = await handleBlogMediaRequest(

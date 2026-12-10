@@ -626,17 +626,15 @@ class RuntimeSettingsService {
         string,
         string
       >;
-      if (
-        !values ||
-        typeof values !== "object" ||
-        Array.isArray(values) ||
-        Object.entries(values).some(
-          ([key, value]) =>
-            !specs.some((f) => f.key === key) || typeof value !== "string",
-        )
-      )
+      if (!values || typeof values !== "object" || Array.isArray(values))
         throw new Error();
-      return values;
+      // 字段下线后旧密文仍会带着它的键；只读当前目录内的字段，其余随下次保存自然清除。
+      const current: Record<string, string> = {};
+      for (const [key, value] of Object.entries(values)) {
+        if (typeof value !== "string") throw new Error();
+        if (specs.some((f) => f.key === key)) current[key] = value;
+      }
+      return current;
     } catch {
       throw new RuntimeSettingsError(
         503,
