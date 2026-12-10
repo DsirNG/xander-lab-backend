@@ -22,7 +22,9 @@ export class CsdnPublicationService {
         throw new PlatformCredentialError(409, "CSDN 授权已失效，请重新授权");
       }
       if (error instanceof PlatformCredentialError) throw error;
-      throw new PlatformCredentialError(503, "CSDN 发布服务暂不可用");
+      console.error("csdn publish failed", error instanceof Error ? error.message : "unknown error");
+      throw new PlatformCredentialError(503,
+        `CSDN 发布服务暂不可用：${error instanceof Error ? error.message : "未知原因"}`);
     }
   }
 

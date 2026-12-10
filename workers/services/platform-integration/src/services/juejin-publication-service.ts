@@ -68,13 +68,15 @@ export class JuejinPublicationService {
       if (!articleId) throw new PlatformCredentialError(502, "掘金文章发布失败");
       return { platform: "juejin", externalId: articleId, url: `https://juejin.cn/post/${encodeURIComponent(articleId)}` };
     } catch (error) {
+      console.error("juejin publish failed", error instanceof Error ? error.message : "unknown error");
       if (error instanceof JuejinCatalogProviderError) {
         if (error.sessionExpired) await this.credentials.markExpired(request.userId, "juejin");
         throw new PlatformCredentialError(error.sessionExpired ? 409 : 503,
-          error.sessionExpired ? "掘金授权已失效，请重新授权" : "掘金发布服务暂不可用");
+          error.sessionExpired ? "掘金授权已失效，请重新授权" : `掘金发布服务暂不可用：${error.message}`);
       }
       if (error instanceof PlatformCredentialError) throw error;
-      throw new PlatformCredentialError(503, "掘金发布服务暂不可用");
+      throw new PlatformCredentialError(503,
+        `掘金发布服务暂不可用：${error instanceof Error ? error.message : "未知原因"}`);
     }
   }
 

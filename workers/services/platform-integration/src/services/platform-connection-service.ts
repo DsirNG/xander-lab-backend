@@ -51,7 +51,9 @@ export class PlatformConnectionService {
     } catch (error) {
       if (error instanceof CsdnProviderError || error instanceof JuejinCatalogProviderError) {
         throw new PlatformCredentialError(error.sessionExpired ? 409 : 502,
-          error.sessionExpired ? `${name} 授权已失效，请重新授权` : `${name} 连接验证失败，请稍后重试或检查接口配置`);
+          error.sessionExpired
+            ? `${name} 授权已失效，请重新授权`
+            : `${name} 连接验证失败：${error.message}`);
       }
       throw error;
     }
