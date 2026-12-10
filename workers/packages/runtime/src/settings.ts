@@ -141,11 +141,13 @@ export const SETTINGS_FIELDS: Record<SettingsOwner, Field[]> = {
     field("AGENT_CHAT_ENABLED", "boolean"),
     { ...field("AGENT_MINIAPP_CHAT_ENABLED", "boolean"), defaultValue: "true" },
     field("AGENT_MCP_CLIENT_ENABLED", "boolean"),
-    // Plugin gallery OAuth apps; GitHub and Gmail stay "coming soon" until these are all set.
+    // Plugin gallery OAuth apps; a provider stays "coming soon" until its client id and secret are set.
     field("GITHUB_OAUTH_CLIENT_ID"),
     field("GITHUB_OAUTH_CLIENT_SECRET", "secret"),
     field("GOOGLE_OAUTH_CLIENT_ID"),
     field("GOOGLE_OAUTH_CLIENT_SECRET", "secret"),
+    field("NOTION_OAUTH_CLIENT_ID"),
+    field("NOTION_OAUTH_CLIENT_SECRET", "secret"),
     field("PLUGIN_OAUTH_PUBLIC_API_BASE", "url"),
     field("PLUGIN_OAUTH_FRONTEND_URL", "url"),
     field("AGENT_WEB_SEARCH_ENABLED", "boolean"),
@@ -259,6 +261,7 @@ const RUNTIME_SETTING_KEYS = new Set([
   "CODE_SANDBOX_URL", "CODE_SANDBOX_TOKEN",
   "AGENT_CHAT_ENABLED", "AGENT_MINIAPP_CHAT_ENABLED", "AGENT_MCP_CLIENT_ENABLED", "WEATHER_USER_AGENT", "WEATHER_GEOCODING_URL",
   "GITHUB_OAUTH_CLIENT_ID", "GITHUB_OAUTH_CLIENT_SECRET", "GOOGLE_OAUTH_CLIENT_ID", "GOOGLE_OAUTH_CLIENT_SECRET",
+  "NOTION_OAUTH_CLIENT_ID", "NOTION_OAUTH_CLIENT_SECRET",
   "PLUGIN_OAUTH_PUBLIC_API_BASE", "PLUGIN_OAUTH_FRONTEND_URL",
   "WEATHER_FORECAST_URL", "RECITATION_ENABLED", "RECITATION_MAX_AUDIO_BYTES",
   "RECITATION_WORKER_BATCH_SIZE", "RECITATION_STALE_CLAIM_SECONDS",

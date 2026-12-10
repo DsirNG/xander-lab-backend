@@ -64,7 +64,7 @@ export function satisfiesScopes(granted: string, needed: readonly string[]): boo
 
 /** The provider we can actually run OAuth against; catalog entries for future providers yield null. */
 function connectableProvider(plugin: AgentPluginDefinition): AgentPluginProvider | null {
-  return plugin.provider === "github" || plugin.provider === "google" ? plugin.provider : null;
+  return plugin.provider === "github" || plugin.provider === "google" || plugin.provider === "notion" ? plugin.provider : null;
 }
 
 /** Union of OAuth scopes required by the given capabilities of a plugin. */
@@ -211,7 +211,8 @@ export class AgentPluginOAuthService {
         : new Date(this.now().getTime() + refreshed.expiresInSeconds * 1000).toISOString();
       await this.connections.updateTokens(userId, pluginKey, {
         accessTokenEncrypted: await this.cipher.encrypt(refreshed.accessToken),
-        refreshTokenEncrypted: refreshed.refreshToken ? await this.cipher.encrypt(refreshed.refreshToken) : null,
+        // Some providers (Notion) rotate the refresh token; others do not return one at all.
+        refreshTokenEncrypted: refreshed.refreshToken ? await this.cipher.encrypt(refreshed.refreshToken) : connection.refreshTokenEncrypted,
         accessTokenExpiresAt: nextExpiry,
       });
       return refreshed.accessToken;
@@ -252,8 +253,15 @@ export class AgentPluginOAuthService {
     return target.toString();
   }
 
+  /**
+   * Notion's connection settings only accept the redirect URI registered there, so it keeps its own
+   * path; GitHub and Google use the shared `/api/auth/<provider>/callback` convention.
+   */
   private redirectUri(provider: AgentPluginProvider): string {
-    return `${(this.config.publicApiBase ?? "").replace(/\/+$/, "")}/api/auth/${provider}/callback`;
+    const base = (this.config.publicApiBase ?? "").replace(/\/+$/, "");
+    return provider === "notion"
+      ? `${base}/api/oauth/notion/callback`
+      : `${base}/api/auth/${provider}/callback`;
   }
 
   private decryptAccess(connection: AgentPluginConnectionRecord): Promise<string> {

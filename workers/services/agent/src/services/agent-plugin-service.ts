@@ -79,7 +79,7 @@ export class AgentPluginService implements AgentPluginPolicyPort {
   }
 
   /** Where the provider callback sends the browser: the SPA, which then completes the flow as the user. */
-  callbackRedirect(provider: "github" | "google", params: { code: string | null; state: string | null; error: string | null }): string | null {
+  callbackRedirect(provider: "github" | "google" | "notion", params: { code: string | null; state: string | null; error: string | null }): string | null {
     return this.oauth?.callbackRedirect(provider, params) ?? null;
   }
 

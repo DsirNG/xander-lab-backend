@@ -40,6 +40,8 @@ export interface AgentEnvironment extends ServiceEnvironment, AgentModelEnvironm
   GITHUB_OAUTH_CLIENT_SECRET?: string;
   GOOGLE_OAUTH_CLIENT_ID?: string;
   GOOGLE_OAUTH_CLIENT_SECRET?: string;
+  NOTION_OAUTH_CLIENT_ID?: string;
+  NOTION_OAUTH_CLIENT_SECRET?: string;
   PLUGIN_OAUTH_PUBLIC_API_BASE?: string;
   PLUGIN_OAUTH_FRONTEND_URL?: string;
   AGENT_CHAT_ENABLED?: string;

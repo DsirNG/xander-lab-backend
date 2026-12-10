@@ -508,6 +508,16 @@ export const ACCESS_POLICY =
       "identity_mode": "none"
     },
     {
+      "id": "agent-plugin-oauth-callback-notion",
+      "match": {
+        "method": "GET",
+        "path": "/api/oauth/notion/callback"
+      },
+      "owner": "agent",
+      "access": "public",
+      "identity_mode": "none"
+    },
+    {
       "id": "blog-media-public-image",
       "match": {
         "method": "GET",

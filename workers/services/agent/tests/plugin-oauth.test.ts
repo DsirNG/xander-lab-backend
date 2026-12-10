@@ -16,14 +16,14 @@ import { TestD1 } from "./support/d1.js";
 
 afterEach(() => mock.restoreAll());
 
-const SCHEMA = ["0020_agent_plugin_installs.sql", "0021_agent_plugin_connections.sql"]
+const SCHEMA = ["0020_agent_plugin_installs.sql", "0021_agent_plugin_connections.sql", "0022_agent_plugin_provider_notion.sql"]
   .map((name) => readFileSync(new URL(`../migrations/${name}`, import.meta.url), "utf8")).join("\n");
 const KEY = btoa(String.fromCharCode(...new Uint8Array(32).fill(7)));
 const FRONTEND = "https://app.example.com";
 const API = "https://api.example.com";
 
 class FakeProvider implements AgentPluginOAuthProviderPort {
-  configuredProviders = new Set(["github", "google"]);
+  configuredProviders = new Set(["github", "google", "notion"]);
   revoked: string[] = [];
   refreshCalls = 0;
   exchange: AgentOAuthTokenSet = { accessToken: "access-1", refreshToken: "refresh-1", expiresInSeconds: 3600, scope: "openid email https://www.googleapis.com/auth/gmail.readonly" };
@@ -328,7 +328,7 @@ const b64 = (text: string) => Buffer.from(text, "utf8").toString("base64url");
 const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status, headers: { "content-type": "application/json" } });
 
 test("every plugin tool is read-only, schema-closed and governed by a catalog capability", () => {
-  const governed = new Set(["github", "gmail", "google_calendar"].flatMap((key) => findAgentPlugin(key)!.capabilities.flatMap((capability) => capability.tools)));
+  const governed = new Set(["github", "gmail", "google_calendar", "notion"].flatMap((key) => findAgentPlugin(key)!.capabilities.flatMap((capability) => capability.tools)));
   const tools = createPluginTools(tokens, 1);
   for (const definition of PLUGIN_TOOL_DEFINITIONS) {
     assert.ok(governed.has(definition.name), `${definition.name} must be gated by a capability`);
@@ -627,4 +627,173 @@ test("google_calendar tools call Calendar v3 read-only endpoints and validate ar
     timeMin: "2026-12-11T00:00:00Z", timeMax: "2026-12-10T00:00:00Z",
   })).errorCode, "PLUGIN_BAD_REQUEST");
   assert.equal(seen.length, callsBeforeBad, "invalid arguments must never reach Google");
+});
+
+// ---- Notion ----
+
+test("notion authorization uses its own callback path and no PKCE or scope", async () => {
+  const ctx = make();
+  const started = await ctx.svc.install(1, "notion", ["notion_read"]);
+  assert.ok(started.authorizationUrl);
+  assert.equal(started.installed, false);
+  const url = new URL(started.authorizationUrl!);
+  assert.equal(url.searchParams.get("redirect_uri"), `${API}/api/oauth/notion/callback`);
+  assert.equal(url.searchParams.get("state"), stateOf(started.authorizationUrl!));
+
+  const done = await ctx.svc.completeOAuth(1, { code: "code-1", state: stateOf(started.authorizationUrl!), error: null });
+  assert.deepEqual(done, { pluginKey: "notion", ok: true });
+  const notion = (await ctx.svc.list(1)).find((plugin) => plugin.key === "notion")!;
+  assert.equal(notion.installed, true);
+  assert.deepEqual(notion.grantedCapabilities, ["notion_read"]);
+  assert.equal(notion.connectedAccount, "alice@example.com");
+  assert.ok(!(await ctx.svc.toolPolicy(1)).blockedTools.has("notion_search"));
+});
+
+test("notion provider mapper speaks Basic-auth JSON token exchange and defaults its TTL", async () => {
+  const mapper = new HttpAgentPluginOAuthProviderMapper({
+    NOTION_OAUTH_CLIENT_ID: "nid", NOTION_OAUTH_CLIENT_SECRET: "nsecret",
+  });
+  assert.equal(mapper.configured("notion"), true);
+  const authorize = new URL(mapper.authorizationUrl("notion", {
+    redirectUri: `${API}/api/oauth/notion/callback`, state: "s", codeChallenge: "ch", scopes: [],
+  }));
+  assert.equal(authorize.origin + authorize.pathname, "https://api.notion.com/v1/oauth/authorize");
+  assert.equal(authorize.searchParams.get("owner"), "user");
+  assert.equal(authorize.searchParams.get("response_type"), "code");
+  assert.equal(authorize.searchParams.get("client_id"), "nid");
+  assert.equal(authorize.searchParams.get("code_challenge"), null, "Notion has no PKCE");
+  assert.equal(authorize.searchParams.get("scope"), null, "Notion scopes are set on the connection itself");
+  assert.ok(!authorize.toString().includes("nsecret"), "the client secret never appears in the browser URL");
+
+  const calls: { url: string; init: any }[] = [];
+  mock.method(globalThis, "fetch", async (input: any, init: any) => {
+    const url = String(input instanceof Request ? input.url : input);
+    calls.push({ url, init });
+    if (url.endsWith("/v1/oauth/token")) {
+      return json({ access_token: "n-access", refresh_token: "n-refresh", workspace_name: "Acme", bot_id: "b1" });
+    }
+    return json({ name: "DinQor bot", bot: { workspace_name: "Acme workspace" } });
+  });
+
+  const tokens = await mapper.exchangeCode("notion", { code: "c", redirectUri: `${API}/api/oauth/notion/callback`, codeVerifier: "v" });
+  assert.equal(tokens.accessToken, "n-access");
+  assert.equal(tokens.refreshToken, "n-refresh");
+  assert.equal(tokens.expiresInSeconds, 55 * 60, "Notion omits expires_in, so a conservative TTL is used");
+  assert.equal(calls[0].init.headers.authorization, `Basic ${Buffer.from("nid:nsecret").toString("base64")}`);
+  assert.equal(calls[0].init.headers["notion-version"], "2022-06-28");
+  assert.deepEqual(JSON.parse(calls[0].init.body), {
+    grant_type: "authorization_code", code: "c", redirect_uri: `${API}/api/oauth/notion/callback`,
+  });
+  assert.equal(calls[0].init.body.includes("nsecret"), false, "credentials stay in the header, never in the body");
+
+  assert.equal(await mapper.fetchAccount("notion", "n-access"), "Acme workspace");
+  assert.equal(calls[1].init.headers.authorization, "Bearer n-access");
+  assert.equal(calls[1].init.headers["notion-version"], "2022-06-28");
+
+  const refreshed = await mapper.refresh("notion", "n-refresh");
+  assert.equal(refreshed.accessToken, "n-access");
+  assert.equal(calls[2].init.headers.authorization, `Basic ${Buffer.from("nid:nsecret").toString("base64")}`);
+  assert.deepEqual(JSON.parse(calls[2].init.body), { grant_type: "refresh_token", refresh_token: "n-refresh" });
+});
+
+test("notion tools search, read a page body and query a database read-only", async () => {
+  const seen: { method: string; url: string; body?: string; version?: string }[] = [];
+  mock.method(globalThis, "fetch", async (input: any, init: any) => {
+    const url = new URL(String(input instanceof Request ? input.url : input));
+    seen.push({ method: init.method, url: url.toString(), body: init.body, version: init.headers["notion-version"] });
+    assert.equal(init.headers.authorization, "Bearer tok-notion");
+    assert.equal(init.redirect, "manual");
+    if (url.pathname === "/v1/search") {
+      return json({
+        has_more: false,
+        results: [
+          { object: "page", id: "11111111-2222-3333-4444-555555555555", url: "https://notion.so/p1", last_edited_time: "2026-12-09T08:00:00.000Z",
+            properties: { Name: { type: "title", title: [{ plain_text: "Roadmap 2027" }] } } },
+          { object: "database", id: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", url: "https://notion.so/d1", last_edited_time: "2026-12-08T08:00:00.000Z",
+            title: [{ plain_text: "Tasks" }] },
+        ],
+      });
+    }
+    if (url.pathname === "/v1/pages/11111111-2222-3333-4444-555555555555") {
+      return json({
+        id: "11111111-2222-3333-4444-555555555555", url: "https://notion.so/p1",
+        created_time: "2026-12-01T00:00:00.000Z", last_edited_time: "2026-12-09T08:00:00.000Z",
+        properties: {
+          Name: { type: "title", title: [{ plain_text: "Roadmap 2027" }] },
+          Status: { type: "select", select: { name: "Active" } },
+          Tags: { type: "multi_select", multi_select: [{ name: "plan" }, { name: "q1" }] },
+        },
+      });
+    }
+    if (url.pathname === "/v1/blocks/11111111-2222-3333-4444-555555555555/children") {
+      return json({
+        has_more: false,
+        results: [
+          { type: "heading_2", heading_2: { rich_text: [{ plain_text: "Goals" }] } },
+          { type: "paragraph", paragraph: { rich_text: [{ plain_text: "Ship Notion " }, { plain_text: "integration." }] } },
+          { type: "image", image: {} },
+        ],
+      });
+    }
+    if (url.pathname === "/v1/databases/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee/query") {
+      return json({
+        has_more: true,
+        results: [{
+          id: "99999999-8888-7777-6666-555555555555", url: "https://notion.so/r1",
+          properties: {
+            Name: { type: "title", title: [{ plain_text: "Write docs" }] },
+            Due: { type: "date", date: { start: "2026-12-20" } },
+            Done: { type: "checkbox", checkbox: false },
+          },
+        }],
+      });
+    }
+    throw new Error(`unexpected ${url}`);
+  });
+
+  const tools = createPluginTools(tokens, 1);
+  const search = await tools.get("notion_search")!.execute(context(), { query: "roadmap", objectType: "page", limit: 5 });
+  assert.equal(search.ok, true);
+  const found = search.data as any;
+  assert.deepEqual(found.results.map((item: any) => [item.type, item.title]), [["page", "Roadmap 2027"], ["database", "Tasks"]]);
+  assert.equal(found.untrustedContent, true);
+  assert.deepEqual(JSON.parse(seen[0].body!), { page_size: 5, query: "roadmap", filter: { value: "page", property: "object" } });
+  assert.equal(seen[0].version, "2022-06-28");
+
+  const page = await tools.get("notion_get_page")!.execute(context(), { pageId: "11111111-2222-3333-4444-555555555555" });
+  assert.equal(page.ok, true);
+  const body = page.data as any;
+  assert.equal(body.title, "Roadmap 2027");
+  assert.equal(body.properties.Status, "Active");
+  assert.equal(body.properties.Tags, "plan, q1");
+  assert.deepEqual(body.blocks, [
+    { type: "heading_2", text: "Goals" },
+    { type: "paragraph", text: "Ship Notion integration." },
+  ], "blocks without text are dropped");
+
+  const rows = await tools.get("notion_query_database")!.execute(context(), { databaseId: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", limit: 10 });
+  assert.equal(rows.ok, true);
+  const database = rows.data as any;
+  assert.equal(database.results[0].title, "Write docs");
+  assert.equal(database.results[0].properties.Due, "2026-12-20");
+  assert.equal(database.results[0].properties.Done, "false");
+  assert.equal(database.hasMore, true);
+  assert.deepEqual(JSON.parse(seen[3].body!), { page_size: 10 });
+
+  const callsBeforeBad = seen.length;
+  assert.equal((await tools.get("notion_get_page")!.execute(context(), { pageId: "../../etc/passwd" })).errorCode, "PLUGIN_BAD_REQUEST");
+  assert.equal((await tools.get("notion_query_database")!.execute(context(), { databaseId: "nope" })).errorCode, "PLUGIN_BAD_REQUEST");
+  assert.equal(seen.length, callsBeforeBad, "invalid ids never reach Notion");
+});
+
+test("callback landing accepts Notion's registered redirect path", async () => {
+  const ctx = make();
+  const res = await handleAgentPluginOAuthCallbackRequest(request("GET", "/api/oauth/notion/callback?code=abc&state=xyz"), ctx.svc);
+  assert.equal(res!.status, 302);
+  const location = new URL(res!.headers.get("location")!);
+  assert.equal(location.origin, FRONTEND);
+  assert.equal(location.searchParams.get("provider"), "notion");
+  assert.equal(location.searchParams.get("code"), "abc");
+  assert.equal(res!.headers.get("referrer-policy"), "no-referrer");
+  assert.equal(await handleAgentPluginOAuthCallbackRequest(request("GET", "/api/oauth/linear/callback?code=a"), ctx.svc), null);
 });

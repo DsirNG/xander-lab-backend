@@ -384,6 +384,12 @@ public_get:
     owner: agent
     access: public
     identity_mode: none
+  # Notion 的 connection 设置里登记的 redirect URI 就是 /api/oauth/notion/callback，语义与上面两条相同。
+  - id: agent-plugin-oauth-callback-notion
+    match: {method: GET, path: /api/oauth/notion/callback}
+    owner: agent
+    access: public
+    identity_mode: none
   - id: blog-media-public-image
     match: {method: GET, path_prefix: /api/public/blog/media/}
     owner: publishing

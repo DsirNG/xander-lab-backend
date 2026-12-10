@@ -54,6 +54,7 @@ const workersOwnedRoutes = [
   { method: "POST", path: "/api/agent/plugins/oauth/complete", service: "agent" },
   { method: "GET", path: "/api/auth/github/callback", service: "agent" },
   { method: "GET", path: "/api/auth/google/callback", service: "agent" },
+  { method: "GET", path: "/api/oauth/notion/callback", service: "agent" },
   { method: "POST", path: "/api/agent/plugins/{key}/install", service: "agent" },
   { method: "PUT", path: "/api/agent/plugins/{key}", service: "agent" },
   { method: "DELETE", path: "/api/agent/plugins/{key}", service: "agent" },

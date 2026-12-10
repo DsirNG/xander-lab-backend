@@ -24,7 +24,7 @@ test("platform plugin is installed with every capability by default (no behaviou
   assert.deepEqual(dinqor.grantedCapabilities, ALL);
   const policy = await svc.toolPolicy(1);
   // Only third-party tools (not yet connected) are hidden; every platform tool keeps working as before.
-  assert.deepEqual([...policy.blockedTools].filter((tool) => !/^(github|gmail|google_calendar)_/.test(tool)), []);
+  assert.deepEqual([...policy.blockedTools].filter((tool) => !/^(github|gmail|google_calendar|notion)_/.test(tool)), []);
   assert.ok(policy.blockedTools.has("gmail_search_messages") && policy.blockedTools.has("github_list_repos") && policy.blockedTools.has("google_calendar_list"));
   assert.deepEqual([...policy.publishPlatforms!].sort(), [...ALL_PUBLISH_PLATFORMS].sort());
 });

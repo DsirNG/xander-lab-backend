@@ -1064,6 +1064,11 @@ export const ROUTES =
   },
   {
     "method": "GET",
+    "path": "/api/oauth/notion/callback",
+    "service": "agent"
+  },
+  {
+    "method": "GET",
     "path": "/api/public/blog/media/*/*/*/*",
     "service": "content-automation"
   },

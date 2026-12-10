@@ -107,9 +107,11 @@ export async function handleAgentPluginOAuthCallbackRequest(
   service: AgentPluginService,
 ): Promise<Response | null> {
   const url = new URL(request.url);
-  const match = url.pathname.match(/^\/api\/auth\/(github|google)\/callback$/);
+  // GitHub and Google use the shared `/api/auth/<provider>/callback` path. Notion's connection
+  // settings keep the `/api/oauth/notion/callback` URI, so both spellings are accepted.
+  const match = url.pathname.match(/^\/api\/(?:auth\/(github|google)|oauth\/(notion))\/callback$/);
   if (!match || request.method !== "GET") return null;
-  const provider = match[1] as "github" | "google";
+  const provider = (match[1] ?? match[2]) as "github" | "google" | "notion";
   const read = (name: string) => {
     const value = url.searchParams.get(name);
     return value !== null && value.length <= MAX_OAUTH_PARAM_CHARS ? value : null;

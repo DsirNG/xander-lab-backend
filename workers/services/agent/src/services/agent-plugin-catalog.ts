@@ -68,7 +68,14 @@ export const AGENT_PLUGIN_CATALOG: readonly AgentPluginDefinition[] = [
       { key: "github_read_private", access: "READ", scopes: ["read:user", "repo"], tools: GITHUB_READ_TOOLS },
     ],
   },
-  { key: "notion", category: "productivity", kind: "OAUTH", status: "COMING_SOON", version: "0.0.0", provider: "notion", defaultInstalled: false, capabilities: [] },
+  {
+    // Notion scopes live on the connection itself (capabilities are chosen in Notion's consent screen),
+    // so the capability list carries no OAuth scopes and the read grant is what gates the tools.
+    key: "notion", category: "productivity", kind: "OAUTH", status: "AVAILABLE", version: "0.1.0", provider: "notion", defaultInstalled: false,
+    capabilities: [
+      { key: "notion_read", access: "READ", tools: ["notion_search", "notion_get_page", "notion_query_database"] },
+    ],
+  },
   { key: "linear", category: "development", kind: "OAUTH", status: "COMING_SOON", version: "0.0.0", provider: "linear", defaultInstalled: false, capabilities: [] },
   {
     key: "gmail", category: "communication", kind: "OAUTH", status: "AVAILABLE", version: "0.1.0", provider: "google", defaultInstalled: false,

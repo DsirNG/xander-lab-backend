@@ -1,4 +1,4 @@
-export type AgentPluginProvider = "github" | "google";
+export type AgentPluginProvider = "github" | "google" | "notion";
 export type AgentPluginConnectionStatus = "CONNECTED" | "REVOKED";
 
 export interface AgentPluginConnectionRecord {
