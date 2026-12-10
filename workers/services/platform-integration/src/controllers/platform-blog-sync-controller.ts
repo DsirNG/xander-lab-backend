@@ -67,13 +67,16 @@ export async function handlePlatformBlogSyncRequest(
 ): Promise<Response | null> {
   const match = new URL(request.url).pathname.match(/^\/api\/blog\/posts\/([1-9]\d{0,17})\/sync\/(csdn|juejin|wechat_mp)$/);
   if (!match) return null;
-  if (request.method !== "POST") return null;
+  if (request.method !== "POST" && request.method !== "DELETE") return null;
   const userId = parseUserId(request.headers.get("x-user-id"));
   if (!userId) return apiError(401, "未登录或登录已过期");
   const postId = Number(match[1]);
   if (!Number.isSafeInteger(postId)) return apiError(400, "文章 ID 无效");
   const platform = match[2] as "csdn" | "juejin" | "wechat_mp";
   try {
+    if (request.method === "DELETE") {
+      return success(await service.unsync({ userId, postId, platform }));
+    }
     const options = platform === "juejin" ? await readJuejinOptions(request) : {};
     if (options instanceof Response) return options;
     return success(await service.sync({ userId, postId, platform, ...options }));

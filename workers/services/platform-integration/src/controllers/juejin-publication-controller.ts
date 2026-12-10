@@ -21,7 +21,10 @@ function optionalStringArray(value: unknown): boolean {
 
 function mapError(error: unknown): Response {
   return error instanceof PlatformCredentialError
-    ? apiError(error.status, error.message, { outcomeUnknown: error.outcomeUnknown })
+    ? apiError(error.status, error.message, {
+      outcomeUnknown: error.outcomeUnknown,
+      ...(error.code ? { code: error.code } : {}),
+    })
     : apiError(503, "掘金发布服务暂不可用", { outcomeUnknown: true });
 }
 
@@ -32,7 +35,7 @@ export async function handleJuejinPublicationRequest(
   const match = new URL(request.url).pathname.match(
     /^\/internal\/platform-integration\/blog-posts\/([1-9]\d{0,17})\/sync\/juejin$/,
   );
-  if (!match || request.method !== "POST") return null;
+  if (!match || (request.method !== "POST" && request.method !== "DELETE")) return null;
 
   const postId = Number(match[1]);
   if (!Number.isSafeInteger(postId)) return apiError(400, "站外同步请求参数非法");
@@ -72,6 +75,17 @@ export async function handleJuejinPublicationRequest(
     body = object(JSON.parse(raw));
   } catch {
     return apiError(400, "站外同步请求格式不正确");
+  }
+  if (request.method === "DELETE") {
+    if (!body || typeof body.userId !== "number" || !Number.isSafeInteger(body.userId) || body.userId < 1
+      || typeof body.externalId !== "string" || !body.externalId.trim() || body.externalId.length > 200) {
+      return apiError(400, "站外同步文章载荷非法");
+    }
+    try {
+      return jsonResponse(await service.remove(body.userId, body.externalId));
+    } catch (error) {
+      return mapError(error);
+    }
   }
   const post = object(body?.post);
   if (!body || !post || body.postId !== postId

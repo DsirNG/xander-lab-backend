@@ -96,10 +96,22 @@ test("internal publication refuses a platform with missing business keys", async
   assert.deepEqual(body.data.missingKeys, [
     "PLATFORM_CSDN_API_KEY",
     "PLATFORM_CSDN_WEB_CONSOLE_SECRET",
-    "PLATFORM_CSDN_ACCOUNT_API_KEY",
-    "PLATFORM_CSDN_ACCOUNT_API_SECRET",
   ]);
   assert.equal(fixture.calls.length, 0);
+});
+
+test("CSDN publishes with only the two required keys; account keys fall back", async () => {
+  const fixture = services();
+  const minimalEnv = {
+    INTERNAL_SERVICE_TOKEN: "internal-token",
+    PLATFORM_CSDN_API_KEY: "csdn-api-key",
+    PLATFORM_CSDN_WEB_CONSOLE_SECRET: "csdn-console-secret",
+  };
+  const response = await handleInternalPublicationRequest(
+    request("csdn", { userId: 7, post: article }), minimalEnv, fixture.value,
+  );
+  assert.equal(response.status, 200);
+  assert.equal(fixture.calls[0][0], "csdn");
 });
 
 test("publishing stays on unless the switch is literally false", async () => {
@@ -171,6 +183,21 @@ test("internal publication forwards the platform credential status instead of ma
   assert.equal(response.status, 409);
   const body = await response.json();
   assert.equal(body.message, "CSDN 授权已失效，请重新授权");
+  assert.equal(body.data.outcomeUnknown, false);
+});
+
+test("internal publication forwards a quota code so callers do not read it as an outage", async () => {
+  const fixture = services({
+    csdn: {
+      async publish() {
+        throw new PlatformCredentialError(429, "CSDN 今日保存数量已达上限（每天 3 篇），请明天再试", false, "CSDN_DAILY_LIMIT");
+      },
+    },
+  });
+  const response = await handleInternalPublicationRequest(request("csdn", { userId: 7, post: article }), ENV, fixture.value);
+  assert.equal(response.status, 429);
+  const body = await response.json();
+  assert.equal(body.data.code, "CSDN_DAILY_LIMIT");
   assert.equal(body.data.outcomeUnknown, false);
 });
 

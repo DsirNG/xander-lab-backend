@@ -82,7 +82,7 @@ export async function handleExternalPublicationRequest(
   }
 
   const match = pathname.match(
-    /^\/internal\/agent\/publications\/([1-9]\d{0,17})\/(sync|find-succeeded)\/(csdn|juejin|wechat_mp)$/,
+    /^\/internal\/agent\/publications\/([1-9]\d{0,17})\/(sync|find-succeeded|unsync)\/(csdn|juejin|wechat_mp)$/,
   );
   if (!match || request.method !== "POST") return null;
 
@@ -94,6 +94,9 @@ export async function handleExternalPublicationRequest(
     const requestBody = await readJson(request);
     const userId = requestIdentity(requestBody, postId);
     const platform = match[3] as ExternalPublicationPlatform;
+    if (match[2] === "unsync") {
+      return jsonResponse(await service.unsync(userId, postId, platform));
+    }
     if (match[2] === "find-succeeded") {
       const result = await service.findSucceeded(userId, postId, platform);
       return result ? jsonResponse(result) : jsonResponse(null);

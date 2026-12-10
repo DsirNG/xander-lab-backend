@@ -1,9 +1,19 @@
 import type { BlogPostRecord } from "./blog-public.js";
 
+/** 一次成功的站外同步，用于在文章列表里标明产物与跳转地址。 */
+export interface ManagedPlatformSync {
+  platform: "csdn" | "juejin" | "wechat_mp";
+  externalId: string;
+  url: string | null;
+  /** 我们同步时创建的产物形态；平台侧后续可能被改动，这里只代表同步当时的结果。 */
+  kind: "draft" | "published" | null;
+}
+
 export interface ManagedBlogPost extends Omit<BlogPostRecord, "csdnSynced" | "juejinSynced"> {
   csdnSynced: boolean;
   juejinSynced: boolean;
   wechatMpSynced?: boolean;
+  platformSync?: ManagedPlatformSync[];
   contentObjectKey: string | null;
   publishedAt: string | null;
 }
@@ -46,4 +56,6 @@ export interface BlogManagementRepository {
   publishedPostId(userId: number, requestId: string): Promise<number | null>;
   publishRhythm(userId: number, today: string): Promise<BlogPublishRhythm>;
   manageStats(userId: number, today: string): Promise<BlogManagementStats>;
+  /** 平台文章标识 → 我们平台的文章 id，用于在平台列表里标出「本站同步」。 */
+  syncedExternalIds(userId: number, platform: "csdn" | "juejin"): Promise<Map<string, number>>;
 }

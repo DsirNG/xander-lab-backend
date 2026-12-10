@@ -108,7 +108,7 @@ test("Juejin API mapper sends legacy draft and publish payloads and keeps provid
     assert.deepEqual(JSON.parse(calls[0].init.body), {
       title: "Title", brief_content: "a".repeat(50), mark_content: "# body",
       category_id: "6809637767543259144", tag_ids: ["6809640407484334093"],
-      link_url: "", cover_image: "https://cdn.example.test/cover.png", edit_type: 10,
+      link_url: "", cover_image: JSON.stringify({ image_url: "https://cdn.example.test/cover.png" }), edit_type: 10,
       html_content: "deprecated", theme_ids: [], pics: [],
     });
     assert.equal(calls[1].url.pathname, "/content_api/v1/article/publish");
@@ -152,4 +152,69 @@ test("expired Juejin catalog blocks draft creation even when catalog outages all
   );
   await assert.rejects(service.publish(requestFixture()), (error) => error.status === 409);
   assert.equal(drafts, 0);
+});
+
+test("Juejin removal sends the article id as a quoted int64 string", async () => {
+  const previousFetch = globalThis.fetch;
+  const calls = [];
+  globalThis.fetch = async (url, init) => {
+    calls.push({ url: new URL(url), init, body: JSON.parse(init.body) });
+    return Response.json({ err_no: 0, err_msg: "success", data: true });
+  };
+  try {
+    const mapper = new JuejinCatalogMapper({});
+    // 19-digit ids exceed Number.MAX_SAFE_INTEGER, so only the string form survives the round trip.
+    await mapper.removeArticle({ cookie: "sessionid=abc", aid: "2608", uuid: "uuid-1" }, "7717230298149453878");
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].url.pathname, "/content_api/v1/article/delete");
+    assert.equal(calls[0].body.article_id, "7717230298149453878");
+    assert.equal(typeof calls[0].body.article_id, "string");
+    assert.equal(calls[0].init.headers.cookie, "sessionid=abc");
+  } finally {
+    globalThis.fetch = previousFetch;
+  }
+});
+
+test("Juejin removal treats an already-removed article as done", async () => {
+  const previousFetch = globalThis.fetch;
+  globalThis.fetch = async () => Response.json({ err_no: 404, err_msg: "内容为空", data: null });
+  try {
+    const mapper = new JuejinCatalogMapper({});
+    await assert.doesNotReject(
+      mapper.removeArticle({ cookie: "sessionid=abc", aid: "2608" }, "7717230298149453878"),
+    );
+  } finally {
+    globalThis.fetch = previousFetch;
+  }
+});
+
+test("Juejin removal keeps a real provider failure visible", async () => {
+  const previousFetch = globalThis.fetch;
+  globalThis.fetch = async () => Response.json({ err_no: 1002, err_msg: "文章不存在或无权操作", data: null });
+  try {
+    const mapper = new JuejinCatalogMapper({});
+    await assert.rejects(
+      mapper.removeArticle({ cookie: "sessionid=abc", aid: "2608" }, "7717230298149453878"),
+      /err_no 1002/,
+    );
+  } finally {
+    globalThis.fetch = previousFetch;
+  }
+});
+
+test("Juejin controller routes a delete request to the removal path", async () => {
+  const calls = [];
+  const service = {
+    async publish() { throw new Error("publish must not run for a delete"); },
+    async remove(userId, externalId) { calls.push({ userId, externalId }); return { platform: "juejin", externalId }; },
+  };
+  const response = await handleJuejinPublicationRequest(new Request(
+    "https://integration.test/internal/platform-integration/blog-posts/301/sync/juejin", {
+      method: "DELETE", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ userId: 42, postId: 301, externalId: "7717230298149453878" }),
+    },
+  ), service);
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { platform: "juejin", externalId: "7717230298149453878" });
+  assert.deepEqual(calls, [{ userId: 42, externalId: "7717230298149453878" }]);
 });

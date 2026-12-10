@@ -1,5 +1,6 @@
 import { apiError, jsonResponse } from "@dinqor/worker-runtime";
 import { BlogManagementError, BlogManagementService } from "../services/blog-management-service.js";
+import type { PlatformArticleService } from "../services/platform-article-service.js";
 
 const MAX_REQUEST_BYTES = 4 * 1024 * 1024;
 
@@ -76,6 +77,7 @@ function errorResponse(error: unknown): Response {
 export async function handleBlogManagementRequest(
   request: Request,
   service: BlogManagementService,
+  platformArticles?: PlatformArticleService,
 ): Promise<Response | null> {
   const { pathname, searchParams } = new URL(request.url);
   const userId = userIdFromGateway(request);
@@ -89,6 +91,17 @@ export async function handleBlogManagementRequest(
     if (userId === null) return apiError(401, "未登录或登录已过期");
     try {
       if (pathname === "/api/blog/posts/mine") {
+        // 同一个入口按平台取数：带 platform 时列出该平台账号下的文章，而不是本站文章。
+        const platform = searchParams.get("platform");
+        if (platform) {
+          if (platform !== "csdn" && platform !== "juejin") return apiError(400, "不支持的平台");
+          if (!platformArticles) return apiError(503, "站外文章列表暂不可用");
+          const size = parseIntegerParameter(searchParams, "size", 20);
+          if (size === null) return apiError(400, "Invalid page, size, or status");
+          const kind = searchParams.get("kind") === "draft" ? "draft" : "published";
+          const cursor = searchParams.get("cursor") ?? "";
+          return success(await platformArticles.list(userId, platform, kind, cursor, size));
+        }
         const page = parseIntegerParameter(searchParams, "page", 1);
         const size = parseIntegerParameter(searchParams, "size", 10);
         const status = searchParams.has("status") ? parseIntegerParameter(searchParams, "status", 0) : null;

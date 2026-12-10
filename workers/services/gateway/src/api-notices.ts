@@ -490,6 +490,22 @@ HTML 代码超过大小限制|The HTML code exceeds the size limit
 站外同步服务必须使用 HTTPS|The external synchronization service must use HTTPS
 站外同步服务暂时无法连接|The external synchronization service is temporarily unreachable
 站外同步服务返回了无效结果|The external synchronization service returned an invalid result
+这篇文章还没有同步到该平台|This article has not been synced to that platform
+该平台暂不支持在站内删除文章，请到平台后台操作|That platform does not support deleting articles here. Please delete it in the platform console
+公众号文章请到公众号后台删除，站内暂不支持|WeChat MP articles must be deleted in the WeChat MP console
+站外删除暂时不可用|External deletion is temporarily unavailable
+站外同步记录已被其他操作更新，请刷新后重试|The sync record was updated by another action. Please refresh and try again
+站外删除结果暂不可确认|The external deletion result cannot be confirmed yet
+这篇文章没有记录到 CSDN 文章编号，无法在平台内删除|No CSDN article id was recorded for this article, so it cannot be deleted here
+CSDN 文章标识非法|Invalid CSDN article identifier
+站外文章列表参数非法|Invalid external article listing parameters
+CSDN 列表参数非法|Invalid CSDN listing parameters
+掘金列表参数非法|Invalid Juejin listing parameters
+站外文章列表暂不可用|External article listing is temporarily unavailable
+站外文章列表返回了无效结果|The external article listing returned an invalid result
+不支持的平台|That platform is not supported
+掘金文章标识非法|Invalid Juejin article identifier
+掘金文章标识无效|Invalid Juejin article identifier
 博客模型阶段结果不是有效 JSON|The blog model stage result is not valid JSON
 博客模型阶段结果格式无效|Invalid blog model stage result format
 模型未返回可用的文章标题或正文|The model returned no usable article title or content
@@ -682,6 +698,7 @@ CSDN 接口签名尚未配置|CSDN API signing is not configured
 CSDN 接口响应超时|The CSDN API timed out
 CSDN 接口暂时无法连接|The CSDN API is unreachable
 CSDN 接口暂不可用|The CSDN API is temporarily unavailable
+CSDN 今日保存数量已达上限（每天 3 篇），请明天再试|The CSDN daily save limit of 3 articles has been reached. Please try again tomorrow
 CSDN 账号信息格式无效|Invalid CSDN account information format
 CSDN 发布凭证尚未配置|CSDN publishing credentials are not configured
 文章图片数量超过限制|The article contains too many images

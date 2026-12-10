@@ -179,4 +179,20 @@ export class D1ContentPublicationMapper implements ContentPublicationRepository 
     ).run();
     if (!result.success) throw new Error("Unable to record publication failure");
   }
+
+  async removeSucceeded(input: {
+    userId: number;
+    postId: number;
+    platform: ExternalPublicationPlatform;
+    externalId: string;
+  }): Promise<boolean> {
+    // Matching external_id keeps a record that has since been re-synced from being cleared.
+    const result = await this.db.prepare(`
+      DELETE FROM blog_publish_record
+       WHERE task_id = ? AND user_id = ? AND platform = ?
+         AND status = 'SUCCEEDED' AND external_id = ?
+    `).bind(-input.postId, input.userId, input.platform, input.externalId).run();
+    if (!result.success) throw new Error("Unable to clear publication record");
+    return result.meta.changes === 1;
+  }
 }

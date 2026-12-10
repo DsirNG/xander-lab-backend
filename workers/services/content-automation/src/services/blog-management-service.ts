@@ -210,6 +210,7 @@ export class BlogManagementService {
       csdnSynced: post.csdnSynced,
       juejinSynced: post.juejinSynced,
       wechatMpSynced: post.wechatMpSynced,
+      platformSync: post.platformSync ?? [],
     };
   }
 

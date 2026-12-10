@@ -4,6 +4,7 @@ import type {
   JuejinTagPage,
 } from "../interfaces/juejin-catalog-port.js";
 import type { JuejinDraftInput, JuejinPublicationPort, JuejinTagCandidate } from "../interfaces/juejin-publication-port.js";
+import type { PlatformArticlePage, PlatformArticleSummary } from "../interfaces/platform-article-page.js";
 import { JuejinCatalogProviderError as ProviderError } from "../interfaces/juejin-catalog-port.js";
 import type { PlatformEnvironment } from "../interfaces/platform-environment.js";
 import type { PlatformAccountPort, PlatformAccountProfile } from "../interfaces/platform-account-port.js";
@@ -30,6 +31,28 @@ function exactId(value: unknown): string {
   if (typeof value === "string" && /^\d{1,20}$/.test(value)) return value;
   if (typeof value === "number" && Number.isSafeInteger(value) && value >= 0) return String(value);
   throw new ProviderError(false, "掘金目录返回了无效 ID");
+}
+
+/** A malformed row in a listing is skipped rather than failing the whole page. */
+function exactIdOrEmpty(value: unknown): string {
+  if (typeof value === "string" && /^\d{1,20}$/.test(value)) return value;
+  if (typeof value === "number" && Number.isSafeInteger(value) && value > 0) return String(value);
+  return "";
+}
+
+/** Providers report either epoch seconds, epoch milliseconds, or an ISO string. */
+function timestamp(value: unknown): string | null {
+  if (typeof value === "string") {
+    // Juejin often sends the epoch as a quoted number rather than an ISO date.
+    if (/^\d{9,13}$/.test(value)) return timestamp(Number(value));
+    const parsed = Date.parse(value);
+    return Number.isFinite(parsed) ? new Date(parsed).toISOString() : null;
+  }
+  if (typeof value === "number" && Number.isFinite(value) && value > 0) {
+    const millis = value < 1e12 ? value * 1000 : value;
+    return new Date(millis).toISOString();
+  }
+  return null;
 }
 
 function name(value: unknown): string {
@@ -186,7 +209,8 @@ export class JuejinCatalogMapper implements JuejinCatalogPort, JuejinPublication
       category_id: input.categoryId,
       tag_ids: input.tagIds,
       link_url: "",
-      cover_image: input.coverImage,
+      // Juejin stores the cover as a serialized object; a bare URL is rejected as a bad parameter.
+      cover_image: input.coverImage ? JSON.stringify({ image_url: input.coverImage }) : "",
       edit_type: 10,
       html_content: "deprecated",
       theme_ids: [],
@@ -211,6 +235,59 @@ export class JuejinCatalogMapper implements JuejinCatalogPort, JuejinPublication
     if (typeof id === "string" && id) return id;
     if (typeof id === "number" && Number.isSafeInteger(id) && id > 0) return String(id);
     throw new ProviderError(false, "掘金发布响应无效");
+  }
+
+  async removeArticle(credential: Record<string, string>, articleId: string): Promise<void> {
+    // The console expects the id as a quoted int64 string; unquoted numbers are rejected.
+    if (!/^\d{1,20}$/.test(articleId)) throw new ProviderError(false, "掘金文章标识无效");
+    try {
+      await this.post("/content_api/v1/article/delete", credential, { article_id: articleId }, WRITE_TIMEOUT_MS);
+    } catch (error) {
+      // "内容为空" is what the console returns once the article no longer exists.
+      if (error instanceof ProviderError && !error.sessionExpired && error.message.includes("内容为空")) return;
+      throw error;
+    }
+  }
+
+  async listArticles(
+    credential: Record<string, string>,
+    kind: "published" | "draft",
+    cursor: string,
+  ): Promise<PlatformArticlePage> {
+    const path = kind === "published"
+      ? "/content_api/v1/article/query_list"
+      : "/content_api/v1/article_draft/query_list";
+    const body = kind === "published"
+      ? { cursor, sort_type: 2 }
+      : { cursor, limit: 20 };
+    const root = await this.post(path, credential, body, WRITE_TIMEOUT_MS);
+    const items = Array.isArray(root.data) ? root.data : [];
+    const records: PlatformArticleSummary[] = [];
+    for (const item of items) {
+      const row = record(item);
+      if (!row) continue;
+      // Published rows nest the article under article_info; drafts are flat.
+      const detail = record(row.article_info) ?? row;
+      // A draft reports its own id; article_id stays "0" until it is published.
+      const id = kind === "draft"
+        ? exactIdOrEmpty(row.id ?? row.draft_id ?? row.draftId)
+        : exactIdOrEmpty(detail.article_id ?? detail.articleId ?? detail.id ?? row.article_id ?? row.id);
+      if (!id) continue;
+      const rawTitle = detail.title ?? row.title;
+      const title = typeof rawTitle === "string" && rawTitle.trim()
+        ? rawTitle.trim().slice(0, 300) : "（无标题）";
+      records.push({
+        externalId: id,
+        title,
+        url: kind === "published" ? `https://juejin.cn/post/${id}` : `https://juejin.cn/editor/drafts/${id}`,
+        kind,
+        status: kind === "published" ? "已发布" : "草稿",
+        publishedAt: timestamp(detail.ctime ?? detail.publish_time ?? row.ctime ?? row.publish_time),
+      });
+    }
+    const nextCursor = typeof root.cursor === "string" ? root.cursor.trim() : "";
+    const hasMore = Boolean(nextCursor) && nextCursor !== cursor && records.length > 0;
+    return { records, cursor: hasMore ? nextCursor : null, hasMore };
   }
 
   private async post(path: string, credential: Record<string, string>, body: unknown, timeoutMs = 10_000): Promise<Record<string, unknown>> {
@@ -279,10 +356,13 @@ export class JuejinCatalogMapper implements JuejinCatalogPort, JuejinPublication
       if (!root) throw new Error("invalid JSON");
       const errorNo = typeof root.err_no === "number" ? root.err_no : Number(root.err_no ?? 0);
       if (errorNo !== 0) {
-        const message = typeof root.err_msg === "string" ? root.err_msg.toLowerCase() : "";
+        const rawMessage = typeof root.err_msg === "string" ? root.err_msg.trim() : "";
+        const message = rawMessage.toLowerCase();
         const expired = errorNo === 401 || message.includes("请登录")
           || message.includes("登录失效") || message.includes("unauthorized");
-        throw new ProviderError(expired, expired ? "掘金授权已失效" : "掘金接口暂不可用");
+        // Carry the provider's own reason: a rejected payload and an outage look identical otherwise.
+        throw new ProviderError(expired, expired ? "掘金授权已失效"
+          : `掘金接口暂不可用（err_no ${errorNo}${rawMessage ? `，${rawMessage.slice(0, 120)}` : ""}）`);
       }
       return root;
     } catch (error) {

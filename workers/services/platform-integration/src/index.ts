@@ -11,9 +11,14 @@ import { apiError, createBusinessService } from "@dinqor/worker-runtime";
 import { handlePlatformConnectionRequest } from "./controllers/platform-connection-controller.js";
 import { PlatformConnectionService } from "./services/platform-connection-service.js";
 import { handleCsdnPublicationRequest } from "./controllers/csdn-publication-controller.js";
+import { handlePlatformArticleRequest } from "./controllers/platform-article-controller.js";
 import { handleWechatMpRequest } from "./controllers/wechat-mp-controller.js";
 import { handlePlatformBlogSyncRequest } from "./controllers/platform-blog-sync-controller.js";
 import { handleInternalPublicationRequest } from "./controllers/platform-internal-publication-controller.js";
+import {
+  publicationReadinessResponse,
+  type CloudPublishingPlatform,
+} from "./services/platform-publishing-readiness.js";
 import { mcpServerFlags } from "./interfaces/mcp-platform-catalog.js";
 import { handlePlatformCredentialRequest } from "./controllers/platform-credential-controller.js";
 import { handleMcpOAuthRequest } from "./controllers/mcp-oauth-controller.js";
@@ -51,6 +56,23 @@ import { D1WechatMpWebhookMapper } from "./mappers/d1-wechat-mp-webhook-mapper.j
 import { CoreWechatAiReplyMapper } from "./mappers/core-wechat-ai-reply-mapper.js";
 import { VerificationMailService } from "./services/verification-mail-service.js";
 import { TransactionalMailService } from "./services/transactional-mail-service.js";
+
+const INTERNAL_SYNC_PATH =
+  /^\/internal\/platform-integration\/blog-posts\/[1-9]\d{0,17}\/sync\/(csdn|juejin|wechat_mp)$/;
+
+/**
+ * 同步回调在进入各平台控制器之前统一过平台级门禁。
+ *
+ * <p>CSDN 与掘金各有专用控制器，先于通用控制器命中同一条路径，所以门禁放在分发之前，
+ * 不能只留在通用控制器里。取消同步（DELETE）不受发布停用影响：那是清理动作，
+ * 停用发布不应该连带把已经发出去的文章锁在平台上。</p>
+ */
+function internalPublicationReadiness(request: Request, env: PlatformEnvironment): Response | null {
+  if (request.method !== "POST") return null;
+  const match = new URL(request.url).pathname.match(INTERNAL_SYNC_PATH);
+  if (!match) return null;
+  return publicationReadinessResponse(env, match[1] as CloudPublishingPlatform);
+}
 
 const platformWorker = createBusinessService<PlatformEnvironment>("platform-integration", async (request, env) => {
   const runtimeResponse = await handleRuntimeSettings(request, env, "platform-integration");
@@ -137,6 +159,8 @@ const platformWorker = createBusinessService<PlatformEnvironment>("platform-inte
   if (catalog) return catalog;
 
   const publicationService = new JuejinPublicationService(credentialService, catalogService, new JuejinCatalogMapper(env));
+  const readinessBlocked = internalPublicationReadiness(request, env);
+  if (readinessBlocked) return readinessBlocked;
   const publication = await handleJuejinPublicationRequest(request, publicationService);
   if (publication) return publication;
 
@@ -152,6 +176,12 @@ const platformWorker = createBusinessService<PlatformEnvironment>("platform-inte
     wechat: wechatMpService,
   });
   if (internalPublication) return internalPublication;
+
+  const platformArticles = await handlePlatformArticleRequest(request, {
+    csdn: csdnPublicationService,
+    juejin: publicationService,
+  });
+  if (platformArticles) return platformArticles;
 
   const mailPath = new URL(request.url).pathname;
   const managedMail = mailPath === "/internal/platform-integration/mail/reminder"

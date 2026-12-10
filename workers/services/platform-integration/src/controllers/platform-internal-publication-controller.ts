@@ -4,16 +4,12 @@ import type { CsdnPublicationService } from "../services/csdn-publication-servic
 import type { JuejinPublicationService } from "../services/juejin-publication-service.js";
 import type { WechatMpService } from "../services/wechat-mp-service.js";
 import { PlatformCredentialError } from "../services/platform-credential-service.js";
-import { publishingReadiness } from "../services/platform-publishing-readiness.js";
+import { publicationReadinessResponse } from "../services/platform-publishing-readiness.js";
 
 const PUBLICATION_PATH = /^\/internal\/platform-integration\/blog-posts\/([1-9]\d{0,17})\/sync\/(csdn|juejin|wechat_mp)$/;
 const MAX_BODY_BYTES = 4 * 1024 * 1024;
 
 type InternalPlatform = "csdn" | "juejin" | "wechat_mp";
-
-const PLATFORM_LABEL: Record<InternalPlatform, string> = {
-  csdn: "CSDN", juejin: "掘金", wechat_mp: "微信公众号",
-};
 
 /**
  * Executes a publication that the Content ledger has already owner-checked and claimed.
@@ -36,13 +32,8 @@ export async function handleInternalPublicationRequest(
 
   const postId = Number(match[1]);
   const platform = match[2] as InternalPlatform;
-  const readiness = publishingReadiness(env)[platform];
-  if (!readiness.enabled) return apiError(409, `${PLATFORM_LABEL[platform]} 发布已停用`);
-  if (!readiness.ready) {
-    return apiError(503,
-      `${PLATFORM_LABEL[platform]} 平台配置未就绪，缺少：${readiness.missingKeys.join("、")}`,
-      { missingKeys: readiness.missingKeys });
-  }
+  const blocked = publicationReadinessResponse(env, platform);
+  if (blocked) return blocked;
   if (!Number.isSafeInteger(postId) || postId < 1) return apiError(400, "文章 ID 无效");
 
   const body = await readBody(request);
@@ -91,7 +82,10 @@ export async function handleInternalPublicationRequest(
     });
   } catch (error) {
     if (error instanceof PlatformCredentialError) {
-      return apiError(error.status, error.message, { outcomeUnknown: error.outcomeUnknown === true });
+      return apiError(error.status, error.message, {
+        outcomeUnknown: error.outcomeUnknown === true,
+        ...(error.code ? { code: error.code } : {}),
+      });
     }
     return apiError(503, "站外发布暂时不可用", { outcomeUnknown: true });
   }

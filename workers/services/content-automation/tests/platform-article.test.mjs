@@ -1,0 +1,115 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { handleBlogManagementRequest } from "../.test-build/controllers/blog-management-controller.js";
+import { BlogManagementService } from "../.test-build/services/blog-management-service.js";
+import { PlatformArticleService } from "../.test-build/services/platform-article-service.js";
+
+function article(overrides = {}) {
+  return {
+    externalId: "9001",
+    title: "Synced elsewhere",
+    url: "https://blog.csdn.net/alice/article/details/9001",
+    kind: "published",
+    status: "已发布",
+    publishedAt: "2026-12-01T00:00:00.000Z",
+    ...overrides,
+  };
+}
+
+function setup({ records = [], synced = new Map(), page = {} } = {}) {
+  const calls = [];
+  const platform = {
+    async listArticles(input) {
+      calls.push(input);
+      return { records, cursor: page.cursor ?? null, hasMore: page.hasMore ?? false };
+    },
+  };
+  const repository = {
+    async syncedExternalIds(userId, name) {
+      calls.push({ syncedFor: { userId, platform: name } });
+      return synced;
+    },
+  };
+  return { calls, service: new PlatformArticleService(repository, platform) };
+}
+
+function managementService() {
+  return new BlogManagementService({
+    async listMine() { throw new Error("unexpected local listing"); },
+    async categoryExists() { return true; },
+    async findMine() { return null; },
+  }, { async read() { return null; } });
+}
+
+test("platform listing marks articles this site synced and leaves the rest unmarked", async () => {
+  const { service } = setup({
+    records: [article(), article({ externalId: "9002", title: "Not ours", url: null })],
+    synced: new Map([["9001", 142]]),
+  });
+  const page = await service.list(42, "csdn", "published", "1", 20);
+  assert.equal(page.platform, "csdn");
+  assert.deepEqual(page.records.map((item) => item.postId), [142, null]);
+  assert.equal(page.records[0].title, "Synced elsewhere");
+  assert.equal(page.records[1].url, null);
+});
+
+test("platform listing clamps an oversized page size and forwards the cursor", async () => {
+  const { service, calls } = setup({ page: { cursor: "3", hasMore: true } });
+  const page = await service.list(42, "csdn", "published", "2", 500);
+  assert.equal(calls[0].size, 50);
+  assert.equal(calls[0].cursor, "2");
+  assert.equal(page.cursor, "3");
+  assert.equal(page.hasMore, true);
+});
+
+test("platform listing asks for drafts when requested", async () => {
+  const { service, calls } = setup();
+  await service.list(42, "juejin", "draft", "", 20);
+  assert.equal(calls[0].kind, "draft");
+  assert.equal(calls[0].platform, "juejin");
+});
+
+test("the article list endpoint switches to the platform when asked", async () => {
+  const { service } = setup({ records: [article()], synced: new Map([["9001", 142]]) });
+  const response = await handleBlogManagementRequest(
+    new Request("http://local/api/blog/posts/mine?platform=csdn&size=20", { headers: { "x-user-id": "42" } }),
+    managementService(),
+    service,
+  );
+  assert.equal(response.status, 200);
+  const body = await response.json();
+  assert.equal(body.data.platform, "csdn");
+  assert.equal(body.data.records.length, 1);
+  assert.equal(body.data.records[0].postId, 142);
+});
+
+test("the article list endpoint rejects a platform it cannot list", async () => {
+  const { service } = setup();
+  const response = await handleBlogManagementRequest(
+    new Request("http://local/api/blog/posts/mine?platform=wechat_mp", { headers: { "x-user-id": "42" } }),
+    managementService(),
+    service,
+  );
+  assert.equal(response.status, 400);
+  const body = await response.json();
+  assert.equal(body.message, "不支持的平台");
+});
+
+test("the article list endpoint still lists local posts without a platform", async () => {
+  const { service, calls } = setup();
+  const repository = {
+    async listMine() {
+      return { records: [], total: 0, current: 1, size: 10, pages: 0, hasMore: false };
+    },
+  };
+  const local = new BlogManagementService(repository, { async read() { return null; } });
+  const response = await handleBlogManagementRequest(
+    new Request("http://local/api/blog/posts/mine?page=1&size=10", { headers: { "x-user-id": "42" } }),
+    local,
+    service,
+  );
+  assert.equal(response.status, 200);
+  const body = await response.json();
+  assert.equal(body.data.platform, undefined);
+  assert.equal(calls.length, 0);
+});

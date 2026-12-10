@@ -36,6 +36,8 @@ export class PlatformCredentialError extends Error {
     readonly status: number,
     message: string,
     readonly outcomeUnknown = false,
+    /** Machine-readable reason forwarded to callers so a quota is not read as an outage. */
+    readonly code: string | null = null,
   ) {
     super(message);
     this.name = "PlatformCredentialError";

@@ -4,6 +4,7 @@ import { DEFAULT_JUEJIN_TAG_ID } from "./juejin-catalog-service.js";
 import type { PlatformCredentialService } from "./platform-credential-service.js";
 import { PlatformCredentialError } from "./platform-credential-service.js";
 import { JuejinCatalogProviderError } from "../interfaces/juejin-catalog-port.js";
+import type { PlatformArticlePage } from "../interfaces/platform-article-page.js";
 import { stripWechatHtmlToMarkdown } from "../mappers/wechat-html-utils.js";
 
 export interface JuejinPublicationRequest {
@@ -77,6 +78,52 @@ export class JuejinPublicationService {
       if (error instanceof PlatformCredentialError) throw error;
       throw new PlatformCredentialError(503,
         `掘金发布服务暂不可用：${error instanceof Error ? error.message : "未知原因"}`);
+    }
+  }
+
+  async remove(userId: number, externalId: string): Promise<{ platform: "juejin"; externalId: string }> {
+    if (!Number.isSafeInteger(userId) || userId < 1 || typeof externalId !== "string" || !externalId.trim()) {
+      throw new PlatformCredentialError(400, "掘金文章标识非法");
+    }
+    const credential = await this.credentials.require(userId, "juejin");
+    try {
+      await this.provider.removeArticle(credential, externalId.trim());
+      return { platform: "juejin", externalId: externalId.trim() };
+    } catch (error) {
+      if (error instanceof JuejinCatalogProviderError) {
+        if (error.sessionExpired) await this.credentials.markExpired(userId, "juejin");
+        throw new PlatformCredentialError(error.sessionExpired ? 409 : 503,
+          error.sessionExpired ? "掘金授权已失效，请重新授权" : `掘金删除文章失败：${error.message}`);
+      }
+      if (error instanceof PlatformCredentialError) throw error;
+      throw new PlatformCredentialError(503,
+        `掘金删除文章失败：${error instanceof Error ? error.message : "未知原因"}`);
+    }
+  }
+
+  async listArticles(
+    userId: number,
+    kind: "published" | "draft",
+    cursor: string,
+  ): Promise<PlatformArticlePage> {
+    if (!Number.isSafeInteger(userId) || userId < 1
+      || (kind !== "published" && kind !== "draft")
+      || typeof cursor !== "string" || cursor.length > 64) {
+      throw new PlatformCredentialError(400, "掘金列表参数非法");
+    }
+    const credential = await this.credentials.require(userId, "juejin");
+    try {
+      return await this.provider.listArticles(credential, kind, cursor.trim());
+    } catch (error) {
+      if (error instanceof JuejinCatalogProviderError) {
+        if (error.sessionExpired) await this.credentials.markExpired(userId, "juejin");
+        throw new PlatformCredentialError(error.sessionExpired ? 409 : 503,
+          error.sessionExpired ? "掘金授权已失效，请重新授权" : `掘金文章列表获取失败：${error.message}`);
+      }
+      if (error instanceof PlatformCredentialError) throw error;
+      console.error("juejin list failed", error instanceof Error ? error.message : "unknown error");
+      throw new PlatformCredentialError(503,
+        `掘金文章列表获取失败：${error instanceof Error ? error.message : "未知原因"}`);
     }
   }
 

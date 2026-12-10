@@ -5,6 +5,7 @@ import type {
   PublishingReadinessSnapshot,
 } from "../interfaces/external-publication.js";
 import { fetchWithServiceBinding, type WorkerServiceBinding } from "@dinqor/worker-runtime";
+import type { PlatformArticlePort, PlatformArticleRecord } from "../interfaces/platform-article.js";
 
 export interface PlatformPublicationEnvironment {
   PLATFORM_INTEGRATION_SERVICE_URL?: string;
@@ -17,6 +18,8 @@ export class PlatformPublicationError extends Error {
     readonly status: number,
     message: string,
     readonly outcomeUnknown: boolean = status >= 500 || status === 409,
+    /** Machine-readable reason from the publication service, when it supplies one. */
+    readonly code: string | null = null,
   ) {
     super(message);
     this.name = "PlatformPublicationError";
@@ -57,8 +60,81 @@ async function readJsonWithinLimit(response: Response): Promise<unknown> {
   return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)) as unknown;
 }
 
-export class PlatformIntegrationPublicationMapper implements PlatformPublicationPort {
+export class PlatformIntegrationPublicationMapper implements PlatformPublicationPort, PlatformArticlePort {
   constructor(private readonly env: PlatformPublicationEnvironment) {}
+
+  async listArticles(input: {
+    userId: number;
+    platform: "csdn" | "juejin";
+    kind: "published" | "draft";
+    cursor: string;
+    size: number;
+  }): Promise<{ records: Omit<PlatformArticleRecord, "postId">[]; cursor: string | null; hasMore: boolean }> {
+    const baseUrl = this.env.PLATFORM_INTEGRATION_SERVICE_URL?.trim();
+    const token = this.env.PLATFORM_INTEGRATION_SERVICE_TOKEN;
+    if (!baseUrl || !token) throw new PlatformPublicationError(503, "站外同步服务尚未配置内网凭证");
+
+    let endpoint: URL;
+    try {
+      endpoint = new URL(`/internal/platform-integration/articles/${input.platform}`, baseUrl);
+    } catch {
+      throw new PlatformPublicationError(503, "站外同步服务配置无效");
+    }
+    endpoint.searchParams.set("userId", String(input.userId));
+    endpoint.searchParams.set("size", String(input.size));
+    if (input.cursor) endpoint.searchParams.set("cursor", input.cursor);
+    if (input.platform === "juejin") endpoint.searchParams.set("kind", input.kind);
+    if (endpoint.username || endpoint.password || endpoint.hash
+      || (endpoint.protocol !== "https:"
+        && !(endpoint.protocol === "http:" && (endpoint.hostname === "127.0.0.1" || endpoint.hostname === "localhost")))) {
+      throw new PlatformPublicationError(503, "站外同步服务必须使用 HTTPS");
+    }
+
+    let response: Response;
+    try {
+      response = await fetchWithServiceBinding(this.env.PLATFORM_INTEGRATION_SERVICE, endpoint, {
+        method: "GET",
+        headers: { "x-dinqor-service-token": token },
+        redirect: "manual",
+        signal: AbortSignal.timeout(30_000),
+      });
+    } catch {
+      throw new PlatformPublicationError(503, "站外同步服务暂时无法连接");
+    }
+    if (!response.ok) throw await this.failure(response);
+
+    let payload: unknown;
+    try {
+      payload = await readJsonWithinLimit(response);
+    } catch {
+      throw new PlatformPublicationError(502, "站外文章列表返回了无效结果");
+    }
+    const root = payload && typeof payload === "object" && !Array.isArray(payload)
+      ? payload as Record<string, unknown> : null;
+    if (!root || !Array.isArray(root.records)) {
+      throw new PlatformPublicationError(502, "站外文章列表返回了无效结果");
+    }
+
+    const records: Omit<PlatformArticleRecord, "postId">[] = [];
+    for (const item of root.records) {
+      if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+      const row = item as Record<string, unknown>;
+      if (typeof row.externalId !== "string" || !row.externalId || row.externalId.length > 200) continue;
+      records.push({
+        externalId: row.externalId,
+        title: typeof row.title === "string" && row.title.trim() ? row.title.slice(0, 300) : "（无标题）",
+        url: typeof row.url === "string" && row.url ? row.url : null,
+        kind: row.kind === "draft" ? "draft" : "published",
+        status: typeof row.status === "string" ? row.status : null,
+        publishedAt: typeof row.publishedAt === "string" ? row.publishedAt : null,
+      });
+    }
+    return {
+      records,
+      cursor: typeof root.cursor === "string" && root.cursor ? root.cursor : null,
+      hasMore: root.hasMore === true,
+    };
+  }
 
   async publish(input: {
     userId: number;
@@ -118,30 +194,7 @@ export class PlatformIntegrationPublicationMapper implements PlatformPublication
     } catch {
       throw new PlatformPublicationError(503, "站外同步服务暂时无法连接");
     }
-    if (!response.ok) {
-      let message = "站外同步服务暂时不可用";
-      let explicitOutcomeUnknown: boolean | undefined;
-      try {
-        const payload = await readJsonWithinLimit(response);
-        if (payload && typeof payload === "object" && !Array.isArray(payload)) {
-          const record = payload as Record<string, unknown>;
-          const candidate = record.message;
-          if (typeof candidate === "string" && candidate.length <= 200) message = candidate;
-          if (record.data && typeof record.data === "object" && !Array.isArray(record.data)) {
-            const rawUnknown = (record.data as Record<string, unknown>).outcomeUnknown;
-            if (typeof rawUnknown === "boolean") explicitOutcomeUnknown = rawUnknown;
-          }
-        }
-      } catch {
-        // Keep the external service response generic when it is not a valid JSON error.
-      }
-      const status = response.status >= 400 && response.status <= 599 ? response.status : 502;
-      throw new PlatformPublicationError(
-        status,
-        message,
-        explicitOutcomeUnknown ?? (status >= 500 || status === 409),
-      );
-    }
+    if (!response.ok) throw await this.failure(response);
 
     try {
       const value = await readJsonWithinLimit(response);
@@ -166,6 +219,84 @@ export class PlatformIntegrationPublicationMapper implements PlatformPublication
     } catch {
       throw new PlatformPublicationError(502, "站外同步服务返回了无效结果");
     }
+  }
+
+  async remove(input: {
+    userId: number;
+    postId: number;
+    platform: "csdn" | "juejin" | "wechat_mp";
+    externalId: string;
+  }): Promise<void> {
+    if (input.platform === "wechat_mp") {
+      // WeChat records either a draft media_id or a freepublish id; the two need different endpoints.
+      throw new PlatformPublicationError(409,
+        "公众号文章请到公众号后台删除，站内暂不支持", false, "PLATFORM_REMOVE_UNSUPPORTED");
+    }
+    const baseUrl = this.env.PLATFORM_INTEGRATION_SERVICE_URL?.trim();
+    const token = this.env.PLATFORM_INTEGRATION_SERVICE_TOKEN;
+    if (!baseUrl || !token) throw new PlatformPublicationError(503, "站外同步服务尚未配置内网凭证");
+
+    let endpoint: URL;
+    try {
+      endpoint = new URL(
+        `/internal/platform-integration/blog-posts/${input.postId}/sync/${input.platform}`,
+        baseUrl,
+      );
+    } catch {
+      throw new PlatformPublicationError(503, "站外同步服务配置无效");
+    }
+    if (endpoint.username || endpoint.password || endpoint.search || endpoint.hash
+      || (endpoint.protocol !== "https:"
+        && !(endpoint.protocol === "http:" && (endpoint.hostname === "127.0.0.1" || endpoint.hostname === "localhost")))) {
+      throw new PlatformPublicationError(503, "站外同步服务必须使用 HTTPS");
+    }
+
+    let response: Response;
+    try {
+      response = await fetchWithServiceBinding(this.env.PLATFORM_INTEGRATION_SERVICE, endpoint, {
+        method: "DELETE",
+        headers: { "content-type": "application/json", "x-dinqor-service-token": token },
+        body: JSON.stringify({ userId: input.userId, postId: input.postId, externalId: input.externalId }),
+        redirect: "manual",
+        signal: AbortSignal.timeout(60_000),
+      });
+    } catch {
+      throw new PlatformPublicationError(503, "站外同步服务暂时无法连接");
+    }
+    if (!response.ok) throw await this.failure(response);
+    // Drain the receipt so the binding is released even though only the status matters here.
+    try { await response.body?.cancel(); } catch { /* the deletion already succeeded */ }
+  }
+
+  /** Maps a provider error body onto the ledger's status, message, and reason code. */
+  private async failure(response: Response): Promise<PlatformPublicationError> {
+    let message = "站外同步服务暂时不可用";
+    let explicitOutcomeUnknown: boolean | undefined;
+    let providerCode: string | null = null;
+    try {
+      const payload = await readJsonWithinLimit(response);
+      if (payload && typeof payload === "object" && !Array.isArray(payload)) {
+        const record = payload as Record<string, unknown>;
+        const candidate = record.message;
+        if (typeof candidate === "string" && candidate.length <= 200) message = candidate;
+        if (record.data && typeof record.data === "object" && !Array.isArray(record.data)) {
+          const data = record.data as Record<string, unknown>;
+          const rawUnknown = data.outcomeUnknown;
+          if (typeof rawUnknown === "boolean") explicitOutcomeUnknown = rawUnknown;
+          // A quota rejection must stay distinguishable from a genuine outage downstream.
+          if (typeof data.code === "string" && /^[A-Z0-9_]{1,64}$/.test(data.code)) providerCode = data.code;
+        }
+      }
+    } catch {
+      // Keep the external service response generic when it is not a valid JSON error.
+    }
+    const status = response.status >= 400 && response.status <= 599 ? response.status : 502;
+    return new PlatformPublicationError(
+      status,
+      message,
+      explicitOutcomeUnknown ?? (status >= 500 || status === 409),
+      providerCode,
+    );
   }
 
   async getPlatformConnections(userId: number): Promise<PlatformConnectionsSnapshot> {

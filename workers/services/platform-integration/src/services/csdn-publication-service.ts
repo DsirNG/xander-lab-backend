@@ -1,6 +1,7 @@
 import { CsdnProviderError, type CsdnArticleInput, type CsdnPublicationPort } from "../interfaces/csdn-publication-port.js";
 import type { PlatformCredentialService } from "./platform-credential-service.js";
 import { PlatformCredentialError } from "./platform-credential-service.js";
+import type { PlatformArticlePage } from "../interfaces/platform-article-page.js";
 
 const MAX_CONTENT_BYTES = 2 * 1024 * 1024;
 
@@ -21,10 +22,54 @@ export class CsdnPublicationService {
         await this.credentials.markExpired(input.userId, "csdn");
         throw new PlatformCredentialError(409, "CSDN 授权已失效，请重新授权");
       }
+      if (error instanceof CsdnProviderError && error.quotaExceeded) {
+        throw new PlatformCredentialError(429, error.message, false, "CSDN_DAILY_LIMIT");
+      }
       if (error instanceof PlatformCredentialError) throw error;
       console.error("csdn publish failed", error instanceof Error ? error.message : "unknown error");
       throw new PlatformCredentialError(503,
         `CSDN 发布服务暂不可用：${error instanceof Error ? error.message : "未知原因"}`);
+    }
+  }
+
+  async remove(userId: number, externalId: string): Promise<{ platform: "csdn"; externalId: string }> {
+    if (!Number.isSafeInteger(userId) || userId < 1 || typeof externalId !== "string" || !externalId.trim()) {
+      throw new PlatformCredentialError(400, "CSDN 文章标识非法");
+    }
+    const credential = await this.credentials.require(userId, "csdn");
+    try {
+      await this.provider.remove(credential, externalId.trim());
+      return { platform: "csdn", externalId: externalId.trim() };
+    } catch (error) {
+      if (error instanceof CsdnProviderError && error.sessionExpired) {
+        await this.credentials.markExpired(userId, "csdn");
+        throw new PlatformCredentialError(409, "CSDN 授权已失效，请重新授权");
+      }
+      if (error instanceof PlatformCredentialError) throw error;
+      console.error("csdn delete failed", error instanceof Error ? error.message : "unknown error");
+      throw new PlatformCredentialError(503,
+        `CSDN 删除文章失败：${error instanceof Error ? error.message : "未知原因"}`);
+    }
+  }
+
+  async listArticles(userId: number, page: number, pageSize: number): Promise<PlatformArticlePage> {
+    if (!Number.isSafeInteger(userId) || userId < 1
+      || !Number.isSafeInteger(page) || page < 1
+      || !Number.isSafeInteger(pageSize) || pageSize < 1 || pageSize > 50) {
+      throw new PlatformCredentialError(400, "CSDN 列表参数非法");
+    }
+    const credential = await this.credentials.require(userId, "csdn");
+    try {
+      return await this.provider.listArticles(credential, page, pageSize);
+    } catch (error) {
+      if (error instanceof CsdnProviderError && error.sessionExpired) {
+        await this.credentials.markExpired(userId, "csdn");
+        throw new PlatformCredentialError(409, "CSDN 授权已失效，请重新授权");
+      }
+      if (error instanceof PlatformCredentialError) throw error;
+      console.error("csdn list failed", error instanceof Error ? error.message : "unknown error");
+      throw new PlatformCredentialError(503,
+        `CSDN 文章列表获取失败：${error instanceof Error ? error.message : "未知原因"}`);
     }
   }
 

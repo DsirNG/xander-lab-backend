@@ -1,13 +1,29 @@
 import type { D1Binding } from "@dinqor/worker-runtime";
 import type {
-  BlogManagementPage, BlogManagementRepository, BlogManagementStats, BlogPublishRhythm, ManagedBlogPost,
+  BlogManagementPage, BlogManagementRepository, BlogManagementStats, BlogPublishRhythm,
+  ManagedBlogPost, ManagedPlatformSync,
 } from "../interfaces/blog-management-repository.js";
 
-type ManagedRow = Omit<ManagedBlogPost, "csdnSynced" | "juejinSynced" | "wechatMpSynced"> & {
+type ManagedRow = Omit<ManagedBlogPost, "csdnSynced" | "juejinSynced" | "wechatMpSynced" | "platformSync"> & {
   tagsRaw: string | null;
   csdnSynced: number;
   juejinSynced: number;
   wechatMpSynced: number;
+  publishRecords: string | null;
+};
+
+type PublishRecordRow = {
+  id: number;
+  platform: string;
+  externalId: string | null;
+  url: string | null;
+};
+
+/** 同步当时产生的形态：CSDN 只建草稿，掘金建草稿后立即发布，公众号取决于账号配置。 */
+const SYNC_KIND: Record<string, ManagedPlatformSync["kind"]> = {
+  csdn: "draft",
+  juejin: "published",
+  wechat_mp: null,
 };
 
 const SELECT = `SELECT p.id, p.title, p.summary, p.content_inline AS contentInline,
@@ -20,14 +36,45 @@ const SELECT = `SELECT p.id, p.title, p.summary, p.content_inline AS contentInli
     AND r.platform = 'juejin' AND r.status = 'SUCCEEDED') AS juejinSynced,
   EXISTS(SELECT 1 FROM blog_publish_record r WHERE r.task_id = -p.id
     AND r.platform = 'wechat_mp' AND r.status = 'SUCCEEDED') AS wechatMpSynced,
+  (SELECT json_group_array(json_object('id', r.id, 'platform', r.platform,
+      'externalId', r.external_id, 'url', r.url))
+     FROM blog_publish_record r WHERE r.task_id = -p.id AND r.status = 'SUCCEEDED') AS publishRecords,
   (SELECT GROUP_CONCAT(t.name, ',') FROM blog_post_tag pt JOIN blog_tag t ON t.id = pt.tag_id
     WHERE pt.post_id = p.id) AS tagsRaw
   FROM blog_post p LEFT JOIN blog_category c ON c.id = p.category_id`;
 
+/** 同一平台只保留最新一条成功记录，避免历史记录把徽标撑成多条。 */
+function platformSync(records: string | null): ManagedPlatformSync[] {
+  let parsed: PublishRecordRow[];
+  try {
+    parsed = JSON.parse(records ?? "[]") as PublishRecordRow[];
+  } catch {
+    return [];
+  }
+  const latest = new Map<string, PublishRecordRow>();
+  for (const record of parsed) {
+    if (!record.externalId || typeof record.platform !== "string") continue;
+    const previous = latest.get(record.platform);
+    if (!previous || record.id > previous.id) latest.set(record.platform, record);
+  }
+  return [...latest.values()].map((record) => ({
+    platform: record.platform as ManagedPlatformSync["platform"],
+    externalId: record.externalId as string,
+    url: record.url,
+    kind: SYNC_KIND[record.platform] ?? null,
+  }));
+}
+
 function map(row: ManagedRow): ManagedBlogPost {
-  const { tagsRaw, ...post } = row;
-  return { ...post, tags: tagsRaw ? tagsRaw.split(",") : [],
-    csdnSynced: row.csdnSynced !== 0, juejinSynced: row.juejinSynced !== 0, wechatMpSynced: row.wechatMpSynced !== 0 };
+  const { tagsRaw, publishRecords, ...post } = row;
+  return {
+    ...post,
+    tags: tagsRaw ? tagsRaw.split(",") : [],
+    csdnSynced: row.csdnSynced !== 0,
+    juejinSynced: row.juejinSynced !== 0,
+    wechatMpSynced: row.wechatMpSynced !== 0,
+    platformSync: platformSync(publishRecords),
+  };
 }
 
 export class D1BlogManagementMapper implements BlogManagementRepository {
@@ -145,6 +192,21 @@ export class D1BlogManagementMapper implements BlogManagementRepository {
     });
     const total = days.reduce((sum, item) => sum + item.count, 0);
     return { weekStart, dailyAverage: Math.round(total / 7 * 10) / 10, days };
+  }
+
+  async syncedExternalIds(userId: number, platform: "csdn" | "juejin"): Promise<Map<string, number>> {
+    const result = await this.db.prepare(`SELECT external_id AS externalId, task_id AS taskId
+      FROM blog_publish_record
+      WHERE user_id = ? AND platform = ? AND status = 'SUCCEEDED'
+      ORDER BY id DESC`).bind(userId, platform).all<{ externalId: string | null; taskId: number }>();
+    const map = new Map<string, number>();
+    for (const row of result.results ?? []) {
+      if (!row.externalId || map.has(row.externalId)) continue;
+      // 账本用负的文章 id 记录任务，还原成文章 id。
+      const postId = -row.taskId;
+      if (Number.isSafeInteger(postId) && postId > 0) map.set(row.externalId, postId);
+    }
+    return map;
   }
 
   async manageStats(userId: number, today: string): Promise<BlogManagementStats> {

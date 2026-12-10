@@ -70,6 +70,56 @@ export class ContentBlogPublicationMapper implements PlatformBlogSyncPort {
       url: typeof payload.url === "string" ? payload.url : null,
     };
   }
+
+  async unsync(input: Parameters<PlatformBlogSyncPort["unsync"]>[0]) {
+    const base = this.env.CONTENT_AUTOMATION_SERVICE_URL?.trim();
+    const token = this.env.CONTENT_AUTOMATION_SERVICE_TOKEN;
+    if (!base || !token) throw new PlatformBlogSyncError(503, "Content 发布服务尚未配置");
+
+    let url: URL;
+    try {
+      url = new URL(`/internal/agent/publications/${input.postId}/unsync/${input.platform}`, base);
+    } catch {
+      throw new PlatformBlogSyncError(503, "Content 发布服务地址无效");
+    }
+    if (url.username || url.password || url.search || url.hash
+      || (url.protocol !== "https:" && !(url.protocol === "http:" && ["127.0.0.1", "localhost"].includes(url.hostname)))) {
+      throw new PlatformBlogSyncError(503, "Content 发布服务必须使用 HTTPS");
+    }
+
+    let response: Response;
+    try {
+      response = await fetchWithServiceBinding(this.env.CONTENT_AUTOMATION_SERVICE, url, {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-dinqor-service-token": token },
+        body: JSON.stringify({ userId: input.userId, postId: input.postId }),
+        redirect: "manual",
+        signal: AbortSignal.timeout(90_000),
+      }, this.fetcher);
+    } catch {
+      throw new PlatformBlogSyncError(503, "站外删除结果暂不可确认");
+    }
+    if (response.status === 401) {
+      throw new PlatformBlogSyncError(502, "Content 发布服务鉴权失败，请检查服务凭证配置");
+    }
+
+    let payload: unknown;
+    try {
+      payload = await readJson(response);
+    } catch {
+      throw new PlatformBlogSyncError(response.ok ? 502 : response.status, "Content 发布服务响应无效");
+    }
+    if (!response.ok) {
+      const message = isObject(payload) && typeof payload.message === "string" && payload.message.length <= 200
+        ? payload.message : "站外删除暂时不可用";
+      throw new PlatformBlogSyncError(response.status >= 400 && response.status <= 599 ? response.status : 502, message);
+    }
+    if (!isObject(payload) || payload.platform !== input.platform || typeof payload.externalId !== "string"
+      || !payload.externalId.trim()) {
+      throw new PlatformBlogSyncError(502, "Content 发布服务返回了无效结果");
+    }
+    return { platform: input.platform, externalId: payload.externalId };
+  }
 }
 
 async function readJson(response: Response): Promise<unknown> {

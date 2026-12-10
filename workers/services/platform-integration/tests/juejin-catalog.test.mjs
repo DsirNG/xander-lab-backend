@@ -137,3 +137,26 @@ test("credential import rejects line breaks in provider request headers", async 
   await assert.rejects(service.save(42, "juejin", { cookie: "sessionid=abc\r\nX-Evil: true" }, null), /凭证格式/);
   await assert.rejects(service.save(42, "juejin", { cookie: "sessionid=abc", csrfToken: "csrf\nX-Evil: true" }, null), /凭证格式/);
 });
+
+test("Juejin provider rejections keep the platform's own reason", async () => {
+  const previousFetch = globalThis.fetch;
+  globalThis.fetch = async () =>
+    new Response('{"err_no":1002,"err_msg":"至少添加一个分类","data":null}', {
+      status: 200, headers: { "content-type": "application/json" },
+    });
+  try {
+    const mapper = new JuejinCatalogMapper({});
+    await assert.rejects(
+      mapper.queryCategories({ cookie: "sessionid=abc", uuid: "uuid-1" }),
+      (error) => {
+        assert.ok(error instanceof JuejinCatalogProviderError);
+        assert.equal(error.sessionExpired, false);
+        assert.match(error.message, /err_no 1002/);
+        assert.match(error.message, /至少添加一个分类/);
+        return true;
+      },
+    );
+  } finally {
+    globalThis.fetch = previousFetch;
+  }
+});

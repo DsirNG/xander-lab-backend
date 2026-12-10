@@ -28,4 +28,13 @@ export class PlatformBlogSyncService {
     }
     return this.publication.sync(input);
   }
+
+  unsync(input: { userId: number; postId: number; platform: SyncableBlogPlatform }) {
+    if (!Number.isSafeInteger(input.userId) || input.userId < 1
+      || !Number.isSafeInteger(input.postId) || input.postId < 1
+      || (input.platform !== "csdn" && input.platform !== "juejin" && input.platform !== "wechat_mp")) {
+      throw new PlatformBlogSyncError(400, "站外同步请求参数非法");
+    }
+    return this.publication.unsync(input);
+  }
 }

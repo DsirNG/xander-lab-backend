@@ -63,6 +63,16 @@ export interface ContentPublicationRepository {
     errorMessage: string;
     updatedAt: string;
   }): Promise<void>;
+  /**
+   * Clears a sync record, but only while it still points at the same external article,
+   * so a later manual re-sync is never mistaken for the one being removed.
+   */
+  removeSucceeded(input: {
+    userId: number;
+    postId: number;
+    platform: ExternalPublicationPlatform;
+    externalId: string;
+  }): Promise<boolean>;
 }
 
 export interface ArticleContentReader {
@@ -118,4 +128,11 @@ export interface PlatformPublicationPort {
     };
   }): Promise<BlogSyncResult>;
   getPlatformConnections?(userId: number): Promise<PlatformConnectionsSnapshot>;
+  /** Platforms without a removal path leave this unset; the ledger then refuses the request. */
+  remove?(input: {
+    userId: number;
+    postId: number;
+    platform: ExternalPublicationPlatform;
+    externalId: string;
+  }): Promise<void>;
 }

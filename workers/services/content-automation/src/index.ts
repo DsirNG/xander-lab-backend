@@ -41,6 +41,7 @@ import { CoreBlogPlanTopicMapper } from "./mappers/core-blog-plan-topic-mapper.j
 import { CoreBlogPlanModelMapper } from "./mappers/core-blog-plan-model-mapper.js";
 import { OssArticleContentMapper } from "./mappers/oss-article-content-mapper.js";
 import { PlatformIntegrationPublicationMapper } from "./mappers/platform-integration-publication-mapper.js";
+import { PlatformArticleService } from "./services/platform-article-service.js";
 import { BlogPublicService } from "./services/blog-public-service.js";
 import { ExternalPublicationService } from "./services/external-publication-service.js";
 import { BlogPostCreationService } from "./services/blog-post-creation-service.js";
@@ -140,7 +141,13 @@ const contentService = createBusinessService<ContentEnvironment>("content-automa
     privateOssMediaSigner.signContent,
   );
   const blogManagementService = blogManagementServiceForMcp;
-  const managementResponse = await handleBlogManagementRequest(request, blogManagementService);
+  const platformArticleService = new PlatformArticleService(
+    new D1BlogManagementMapper(env.DB),
+    new PlatformIntegrationPublicationMapper(env),
+  );
+  const managementResponse = await handleBlogManagementRequest(
+    request, blogManagementService, platformArticleService,
+  );
   if (managementResponse) return managementResponse;
 
   const reminderService = new EmailReminderService(

@@ -58,6 +58,28 @@ function d1Fixture() {
   };
 }
 
+test("CSDN save always carries a tag because untagged articles are rejected", async () => {
+  const previousFetch = globalThis.fetch;
+  let saveBody;
+  globalThis.fetch = async (url, init) => {
+    if (new URL(url).pathname === "/blog-console-api/v1/postedit/saveArticle") {
+      saveBody = JSON.parse(init.body);
+      return new Response('{"code":200,"data":{"article_id":7,"url":"https://blog.csdn.net/alice/article/details/7"}}');
+    }
+    throw new Error(`unexpected request: ${url}`);
+  };
+  try {
+    const mapper = new CsdnPublicationMapper({
+      PLATFORM_CSDN_API_KEY: "api-key",
+      PLATFORM_CSDN_WEB_CONSOLE_SECRET: "web-secret",
+    });
+    await mapper.publish({ cookie: "CSDN=private-cookie" }, input({ content: "# no images", tags: [] }));
+    assert.equal(saveBody.tags, "后端技术");
+  } finally {
+    globalThis.fetch = previousFetch;
+  }
+});
+
 test("CSDN mapper uploads Markdown images and signs the legacy save request", async () => {
   const previousFetch = globalThis.fetch;
   const calls = [];
@@ -119,6 +141,106 @@ test("CSDN Markdown conversion escapes raw HTML and drops active or local URLs",
   } finally {
     globalThis.fetch = previousFetch;
   }
+});
+
+test("CSDN quota rejections surface as 429 instead of an outage", async () => {
+  const credentials = {
+    async require() { return { cookie: "CSDN=session" }; },
+    async markExpired() { throw new Error("a quota rejection must not expire the credential"); },
+  };
+  const service = new CsdnPublicationService(credentials, {
+    async publish() { throw new CsdnProviderError(false, "CSDN 今日保存数量已达上限（每天 3 篇），请明天再试", true); },
+  });
+  await assert.rejects(service.publish(input()), (error) => {
+    assert.ok(error instanceof PlatformCredentialError);
+    assert.equal(error.status, 429);
+    assert.match(error.message, /每天 3 篇/);
+    return true;
+  });
+});
+
+test("CSDN controller forwards the quota code so the ledger can name the reason", async () => {
+  const service = {
+    async publish() {
+      throw new PlatformCredentialError(429, "CSDN 今日保存数量已达上限（每天 3 篇），请明天再试", false, "CSDN_DAILY_LIMIT");
+    },
+  };
+  const response = await handleCsdnPublicationRequest(new Request(
+    "https://integration.test/internal/platform-integration/blog-posts/301/sync/csdn", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ userId: 42, postId: 301, post: { ...input(), id: 301 } }),
+    },
+  ), service);
+  assert.equal(response.status, 429);
+  const body = await response.json();
+  assert.equal(body.data.code, "CSDN_DAILY_LIMIT");
+  assert.equal(body.data.outcomeUnknown, false);
+});
+
+test("CSDN mapper deletes through the console endpoint with the shallow flag", async () => {
+  const previousFetch = globalThis.fetch;
+  const calls = [];
+  globalThis.fetch = async (url, init) => {
+    calls.push({ url: new URL(url), init, body: JSON.parse(init.body) });
+    return Response.json({ code: 200, message: "success", data: true });
+  };
+  try {
+    const mapper = new CsdnPublicationMapper({
+      PLATFORM_CSDN_API_KEY: "api-key",
+      PLATFORM_CSDN_WEB_CONSOLE_SECRET: "web-secret",
+    });
+    await mapper.remove({ cookie: "CSDN=private-cookie" }, "172179977");
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].url.origin, "https://bizapi.csdn.net");
+    assert.equal(calls[0].url.pathname, "/blog/phoenix/console/v1/article/del");
+    // Deep delete is rejected for normal articles, so the shallow form is the supported one.
+    assert.deepEqual(calls[0].body, { articleId: "172179977", deep: false });
+    assert.equal(calls[0].init.headers.cookie, "CSDN=private-cookie");
+    assert.equal(calls[0].init.headers["x-ca-signature-headers"], "x-ca-key,x-ca-nonce");
+    assert.ok(calls[0].init.headers["x-ca-signature"]);
+  } finally {
+    globalThis.fetch = previousFetch;
+  }
+});
+
+test("CSDN delete treats an already-removed article as done", async () => {
+  const previousFetch = globalThis.fetch;
+  globalThis.fetch = async () => Response.json({ code: 400, message: "文章不存在!" }, { status: 400 });
+  try {
+    const mapper = new CsdnPublicationMapper({
+      PLATFORM_CSDN_API_KEY: "api-key",
+      PLATFORM_CSDN_WEB_CONSOLE_SECRET: "web-secret",
+    });
+    await assert.doesNotReject(mapper.remove({ cookie: "CSDN=private-cookie" }, "172179977"));
+  } finally {
+    globalThis.fetch = previousFetch;
+  }
+});
+
+test("CSDN delete refuses a save receipt that carries no article id", async () => {
+  const mapper = new CsdnPublicationMapper({
+    PLATFORM_CSDN_API_KEY: "api-key",
+    PLATFORM_CSDN_WEB_CONSOLE_SECRET: "web-secret",
+  });
+  await assert.rejects(mapper.remove({ cookie: "CSDN=private-cookie" }, "accepted:301"),
+    /无法在平台内删除/);
+});
+
+test("CSDN controller routes a delete request to the removal path", async () => {
+  const calls = [];
+  const service = {
+    async publish() { throw new Error("publish must not run for a delete"); },
+    async remove(userId, externalId) { calls.push({ userId, externalId }); return { platform: "csdn", externalId }; },
+  };
+  const response = await handleCsdnPublicationRequest(new Request(
+    "https://integration.test/internal/platform-integration/blog-posts/301/sync/csdn", {
+      method: "DELETE", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ userId: 42, postId: 301, externalId: "172179977" }),
+    },
+  ), service);
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { platform: "csdn", externalId: "172179977" });
+  assert.deepEqual(calls, [{ userId: 42, externalId: "172179977" }]);
 });
 
 test("CSDN expired-session errors invalidate the user's stored credential", async () => {
@@ -201,6 +323,99 @@ test("CSDN publication endpoint requires the internal service token and uses the
     });
     assert.equal(requestHeaders.get("cookie"), "UserToken=private-cookie");
     assert.doesNotMatch(JSON.stringify(result), /private-cookie/);
+  } finally {
+    globalThis.fetch = previousFetch;
+  }
+});
+
+test("a disabled platform blocks the CSDN-specific sync path before the provider is called", async () => {
+  const env = {
+    DB: d1Fixture(),
+    INTERNAL_SERVICE_TOKEN: token,
+    PLATFORM_CREDENTIAL_ENCRYPTION_KEY: encryptionKey,
+    PLATFORM_CSDN_API_KEY: "api-key",
+    PLATFORM_CSDN_WEB_CONSOLE_SECRET: "web-secret",
+  };
+  await integrationWorker.fetch(new Request("https://integration.test/internal/v1/platform-credentials/42/csdn", {
+    method: "PUT", headers: { "content-type": "application/json", "x-dinqor-service-token": token },
+    body: JSON.stringify({ credential: { cookie: "UserToken=private-cookie", username: "alice" }, accountName: "alice" }),
+  }), env);
+
+  const previousFetch = globalThis.fetch;
+  let providerCalls = 0;
+  globalThis.fetch = async () => {
+    providerCalls += 1;
+    return Response.json({ code: 200, data: {} });
+  };
+  try {
+    const disabled = { ...env, PLATFORM_CSDN_PUBLISHING_ENABLED: "false" };
+    const blocked = await integrationWorker.fetch(new Request(
+      "https://integration.test/internal/platform-integration/blog-posts/301/sync/csdn", {
+        method: "POST", headers: { "content-type": "application/json", "x-dinqor-service-token": token },
+        body: JSON.stringify({ userId: 42, postId: 301, post: { id: 301, title: "Title", content: "Body" } }),
+      },
+    ), disabled);
+    assert.equal(blocked.status, 409);
+    assert.match((await blocked.json()).message, /发布已停用/);
+    assert.equal(providerCalls, 0);
+
+    // Removing a published article is cleanup; switching publishing off must not trap it on the platform.
+    const removal = await integrationWorker.fetch(new Request(
+      "https://integration.test/internal/platform-integration/blog-posts/301/sync/csdn", {
+        method: "DELETE", headers: { "content-type": "application/json", "x-dinqor-service-token": token },
+        body: JSON.stringify({ userId: 42, postId: 301, externalId: "301" }),
+      },
+    ), disabled);
+    assert.equal(removal.status, 200);
+    assert.equal(providerCalls, 1);
+  } finally {
+    globalThis.fetch = previousFetch;
+  }
+});
+
+test("CSDN 400 keeps the provider reason for signature and payload diagnosis", async () => {
+  const previousFetch = globalThis.fetch;
+  globalThis.fetch = async () =>
+    new Response('{"code":400,"msg":"签名校验失败"}', { status: 400 });
+  try {
+    const mapper = new CsdnPublicationMapper({
+      PLATFORM_CSDN_API_KEY: "api-key",
+      PLATFORM_CSDN_WEB_CONSOLE_SECRET: "web-secret",
+    });
+    await assert.rejects(
+      mapper.publish({ cookie: "CSDN=private-cookie" }, input({ content: "# no images" })),
+      (error) => {
+        assert.ok(error instanceof CsdnProviderError);
+        assert.equal(error.sessionExpired, false);
+        assert.match(error.message, /HTTP 400/);
+        assert.match(error.message, /签名校验失败/);
+        return true;
+      },
+    );
+  } finally {
+    globalThis.fetch = previousFetch;
+  }
+});
+
+test("CSDN daily save quota is reported as a quota, not as an outage", async () => {
+  const previousFetch = globalThis.fetch;
+  globalThis.fetch = async () =>
+    new Response('{"code":400300001,"msg":"今天发表文章数量已达到限制的3篇。"}', { status: 400 });
+  try {
+    const mapper = new CsdnPublicationMapper({
+      PLATFORM_CSDN_API_KEY: "api-key",
+      PLATFORM_CSDN_WEB_CONSOLE_SECRET: "web-secret",
+    });
+    await assert.rejects(
+      mapper.publish({ cookie: "CSDN=private-cookie" }, input({ content: "# no images" })),
+      (error) => {
+        assert.ok(error instanceof CsdnProviderError);
+        assert.equal(error.sessionExpired, false);
+        assert.match(error.message, /每天 3 篇/);
+        assert.doesNotMatch(error.message, /暂不可用/);
+        return true;
+      },
+    );
   } finally {
     globalThis.fetch = previousFetch;
   }

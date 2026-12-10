@@ -1,5 +1,6 @@
 import { Marked, Renderer, type Tokens } from "marked";
 import type { CsdnArticleInput, CsdnPublicationPort, CsdnPublicationResult } from "../interfaces/csdn-publication-port.js";
+import type { PlatformArticlePage, PlatformArticleSummary } from "../interfaces/platform-article-page.js";
 import { CsdnProviderError } from "../interfaces/csdn-publication-port.js";
 import type { PlatformEnvironment } from "../interfaces/platform-environment.js";
 import type { PlatformAccountPort, PlatformAccountProfile } from "../interfaces/platform-account-port.js";
@@ -12,11 +13,17 @@ import {
 const API_ORIGIN = "https://bizapi.csdn.net";
 const SAVE_PATH = "/blog-console-api/v1/postedit/saveArticle";
 const IMAGE_PATH = "/resource-api/v1/image/external/storage";
+/** Console endpoint behind the article list's delete action. */
+const DELETE_PATH = "/blog/phoenix/console/v1/article/del";
+/** Console endpoint listing the account's own articles. */
+const LIST_PATH = "/blog/phoenix/console/v1/article/list";
 const ACCEPT = "application/json, text/plain, */*";
 const SAVE_CONTENT_TYPE = "application/json;";
 const IMAGE_CONTENT_TYPE = "application/json;charset=UTF-8";
 const MAX_RESPONSE_BYTES = 1024 * 1024;
 const MAX_IMAGES = 30;
+/** Provider code returned once the account's three daily saves are used up. */
+const DAILY_QUOTA_CODE = 400300001;
 
 interface CsdnCredential {
   cookie?: string;
@@ -106,8 +113,17 @@ function parseProviderJson(raw: string): Record<string, unknown> {
 function providerFailure(response: Response, root: Record<string, unknown>): CsdnProviderError {
   const code = Number(root.code ?? 0);
   const expired = response.status === 401 || response.status === 403 || code === 401;
+  // CSDN meters every save (drafts included) at three per day and answers with its own quota code.
+  if (code === DAILY_QUOTA_CODE) {
+    return new CsdnProviderError(false, "CSDN 今日保存数量已达上限（每天 3 篇），请明天再试", true);
+  }
+  // Surface the provider's own reason so a 400 (bad signature/payload) is distinguishable
+  // from a connectivity problem. Provider text is data, not a translated API notice.
+  const rawDetail = root.message ?? root.msg ?? root.errorMsg ?? root.error;
+  const detail = typeof rawDetail === "string" && rawDetail.trim() ? rawDetail.trim().slice(0, 160) : "";
   return new CsdnProviderError(expired,
-    expired ? "CSDN 授权已失效" : `CSDN 接口暂不可用（HTTP ${response.status}，code ${code || "无"}）`);
+    expired ? "CSDN 授权已失效"
+      : `CSDN 接口暂不可用（HTTP ${response.status}，code ${code || "无"}${detail ? `，${detail}` : ""}）`);
 }
 
 function providerCode(root: Record<string, unknown>): number {
@@ -123,6 +139,38 @@ function articleId(value: unknown): string {
 
 function normalizeDescription(summary: string): string {
   return summary.trim().slice(0, 200);
+}
+
+/** Console article states; anything unknown keeps its raw code so the UI can still show something. */
+const ARTICLE_STATUS: Record<number, { label: string; kind: "draft" | "published" }> = {
+  1: { label: "已发布", kind: "published" },
+  2: { label: "草稿", kind: "draft" },
+  7: { label: "待审核", kind: "draft" },
+  16: { label: "待审核", kind: "draft" },
+  64: { label: "仅我可见", kind: "published" },
+  6: { label: "审核未通过", kind: "draft" },
+  9: { label: "审核未通过", kind: "draft" },
+  99: { label: "审核未通过", kind: "draft" },
+};
+
+/** Providers report either epoch seconds, epoch milliseconds, or an ISO string. */
+function timestamp(value: unknown): string | null {
+  if (typeof value === "string") {
+    const parsed = Date.parse(value);
+    return Number.isFinite(parsed) ? new Date(parsed).toISOString() : null;
+  }
+  if (typeof value === "number" && Number.isFinite(value) && value > 0) {
+    const millis = value < 1e12 ? value * 1000 : value;
+    return new Date(millis).toISOString();
+  }
+  return null;
+}
+
+/** CSDN rejects an untagged article, so an empty tag list falls back to the category and then to a generic tag. */
+function articleTags(tags: string[], category: string): string {
+  const joined = tags.map((tag) => tag.trim()).filter(Boolean).join(",");
+  if (joined) return joined;
+  return category.trim() || "技术";
 }
 
 export class CsdnPublicationMapper implements CsdnPublicationPort, PlatformAccountPort {
@@ -265,6 +313,120 @@ export class CsdnPublicationMapper implements CsdnPublicationPort, PlatformAccou
     return { externalId: id, url };
   }
 
+  async remove(credential: Record<string, string>, externalId: string): Promise<void> {
+    const cookie = (credential as CsdnCredential).cookie;
+    if (!cookie || /[\r\n]/.test(cookie)) throw new CsdnProviderError(true, "CSDN 授权已失效");
+    const apiKey = this.env.PLATFORM_CSDN_API_KEY?.trim();
+    const secret = this.env.PLATFORM_CSDN_WEB_CONSOLE_SECRET;
+    if (!apiKey || !secret) throw new CsdnProviderError(false, "CSDN 发布凭证尚未配置");
+    // The console only accepts the numeric article id; a save receipt carries none.
+    if (!/^\d{1,20}$/.test(externalId)) {
+      throw new CsdnProviderError(false, "这篇文章没有记录到 CSDN 文章编号，无法在平台内删除");
+    }
+    const nonce = crypto.randomUUID();
+    const canonical = `POST\n${ACCEPT}\n\n${SAVE_CONTENT_TYPE}\n\nx-ca-key:${apiKey}\nx-ca-nonce:${nonce}\n${DELETE_PATH}`;
+    try {
+      // Deep delete is rejected for normal articles, so the shallow form is the supported one.
+      await this.post(DELETE_PATH, { articleId: externalId, deep: false }, {
+        accept: ACCEPT,
+        "content-type": SAVE_CONTENT_TYPE,
+        origin: "https://mp.csdn.net",
+        referer: "https://mp.csdn.net/",
+        "x-ca-key": apiKey,
+        "x-ca-nonce": nonce,
+        "x-ca-signature-headers": "x-ca-key,x-ca-nonce",
+        "x-ca-signature": await this.sign(secret, canonical),
+        cookie,
+      }, 30_000);
+    } catch (error) {
+      // An article that is already gone is the state the caller asked for.
+      if (error instanceof CsdnProviderError && !error.sessionExpired && error.message.includes("文章不存在")) return;
+      throw error;
+    }
+  }
+
+  async listArticles(
+    credential: Record<string, string>,
+    page: number,
+    pageSize: number,
+  ): Promise<PlatformArticlePage> {
+    const cookie = (credential as CsdnCredential).cookie;
+    if (!cookie || /[\r\n]/.test(cookie)) throw new CsdnProviderError(true, "CSDN 授权已失效");
+    const apiKey = this.env.PLATFORM_CSDN_API_KEY?.trim();
+    const secret = this.env.PLATFORM_CSDN_WEB_CONSOLE_SECRET;
+    if (!apiKey || !secret) throw new CsdnProviderError(false, "CSDN 发布凭证尚未配置");
+    const nonce = crypto.randomUUID();
+    const query = `page=${page}&pageSize=${pageSize}`;
+    // The console signs the request target, so the query string is part of the canonical string.
+    const canonical = `GET\n${ACCEPT}\n\n\n\nx-ca-key:${apiKey}\nx-ca-nonce:${nonce}\n${LIST_PATH}?${query}`;
+    const root = await this.get(LIST_PATH, query, {
+      accept: ACCEPT,
+      cookie,
+      origin: "https://mp.csdn.net",
+      referer: "https://mp.csdn.net/",
+      "x-ca-key": apiKey,
+      "x-ca-nonce": nonce,
+      "x-ca-signature-headers": "x-ca-key,x-ca-nonce",
+      "x-ca-signature": await this.sign(secret, canonical),
+    });
+
+    const data = root.data;
+    const holder = record(data);
+    let items: unknown[] = [];
+    if (Array.isArray(data)) items = data;
+    else {
+      for (const key of ["articleList", "list", "records", "items"]) {
+        const value = holder?.[key];
+        if (Array.isArray(value)) { items = value; break; }
+      }
+    }
+    const records: PlatformArticleSummary[] = [];
+    for (const item of items) {
+      const row = record(item);
+      if (!row) continue;
+      const id = articleId(row.articleId ?? row.article_id ?? row.id);
+      if (!id) continue;
+      const title = typeof row.title === "string" && row.title.trim()
+        ? row.title.trim().slice(0, 300) : "（无标题）";
+      const rawStatus = Number(row.status ?? 0);
+      const mapped = ARTICLE_STATUS[rawStatus];
+      const url = typeof row.url === "string" ? safeRemoteUrl(row.url.trim()) : null;
+      records.push({
+        externalId: id,
+        title,
+        url,
+        kind: mapped?.kind ?? "published",
+        status: mapped?.label ?? (rawStatus ? `状态 ${rawStatus}` : null),
+        publishedAt: timestamp(row.postTime ?? row.createTime ?? row.updateTime),
+      });
+    }
+    // The console list omits public URLs, so they are rebuilt from the account's own username.
+    const username = records.some((item) => !item.url && item.kind === "published")
+      ? await this.accountUsername(credential) : null;
+    for (const item of records) {
+      if (item.url) continue;
+      item.url = item.kind === "draft"
+        ? `https://mp.csdn.net/mp_blog/creation/editor/${item.externalId}`
+        : username
+          ? `https://blog.csdn.net/${encodeURIComponent(username)}/article/details/${item.externalId}`
+          : null;
+    }
+    const total = Number(holder?.total ?? 0);
+    const hasMore = Number.isFinite(total) && total > 0
+      ? page * pageSize < total
+      : items.length >= pageSize;
+    return { records, cursor: hasMore ? String(page + 1) : null, hasMore };
+  }
+
+  /** Listing must not fail just because the profile read does; the link is only an affordance. */
+  private async accountUsername(credential: Record<string, string>): Promise<string | null> {
+    try {
+      return (await this.getCurrentAccount(credential)).username;
+    } catch {
+      return null;
+    }
+  }
+
   private async saveArticle(
     cookie: string,
     apiKey: string,
@@ -277,7 +439,7 @@ export class CsdnPublicationMapper implements CsdnPublicationPort, PlatformAccou
       title: article.title,
       description: article.description,
       content: article.content,
-      tags: article.tags.join(","),
+      tags: articleTags(article.tags, article.category),
       categories: article.category,
       type: "original",
       status: 0,
@@ -349,6 +511,33 @@ export class CsdnPublicationMapper implements CsdnPublicationPort, PlatformAccou
       }
     }
     throw new CsdnProviderError(false, "CSDN 图片上传返回了无效地址");
+  }
+
+  private async get(
+    path: string,
+    query: string,
+    headers: Record<string, string>,
+    timeoutMs = 15_000,
+  ): Promise<Record<string, unknown>> {
+    let response: Response;
+    let root: Record<string, unknown>;
+    try {
+      response = await fetch(new URL(query ? `${path}?${query}` : path, API_ORIGIN), {
+        method: "GET",
+        headers,
+        redirect: "manual",
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      root = parseProviderJson(await readResponseText(response));
+    } catch (error) {
+      if (error instanceof CsdnProviderError) throw error;
+      if (error instanceof Error && error.name === "TimeoutError") {
+        throw new CsdnProviderError(false, "CSDN 接口响应超时");
+      }
+      throw new CsdnProviderError(false, "CSDN 接口暂时无法连接");
+    }
+    if (!response.ok || providerCode(root) !== 200) throw providerFailure(response, root);
+    return root;
   }
 
   private async post(path: string, body: unknown, headers: Record<string, string>, timeoutMs = 15_000): Promise<Record<string, unknown>> {

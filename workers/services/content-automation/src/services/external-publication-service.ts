@@ -75,9 +75,15 @@ export class ExternalPublicationService {
     const now = this.now();
     const nowText = now.toISOString();
     if (platform === "csdn") {
-      const startOfDay = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate())).toISOString();
+      // CSDN resets its daily save budget at Beijing midnight, so a UTC day boundary would
+      // hand out a second budget between 16:00 and 24:00 UTC.
+      const beijing = new Date(now.getTime() + 8 * 60 * 60_000);
+      const startOfDay = new Date(Date.UTC(
+        beijing.getUTCFullYear(), beijing.getUTCMonth(), beijing.getUTCDate(),
+      ) - 8 * 60 * 60_000).toISOString();
       const startOfNextDay = new Date(Date.parse(startOfDay) + 24 * 60 * 60_000).toISOString();
-      if (await this.repository.countCsdnPublishedSince(userId, startOfDay, startOfNextDay) >= 5) {
+      // CSDN itself rejects the fourth save of a day, so the local budget must match its real limit.
+      if (await this.repository.countCsdnPublishedSince(userId, startOfDay, startOfNextDay) >= 3) {
         throw new ExternalPublicationError(429, "已达到 CSDN 每日同步上限", "CSDN_DAILY_LIMIT");
       }
       const cooldownUntil = new Date(now.getTime() + 30_000).toISOString();
@@ -157,7 +163,7 @@ export class ExternalPublicationService {
         : error instanceof ArticleContentTooLargeError
           ? new ExternalPublicationError(413, "文章正文超过 Worker 传输限制", "POST_CONTENT_TOO_LARGE", false)
         : error instanceof PlatformPublicationError
-          ? new ExternalPublicationError(error.status, error.message, "PLATFORM_PUBLICATION_FAILED", error.outcomeUnknown)
+          ? new ExternalPublicationError(error.status, error.message, error.code ?? "PLATFORM_PUBLICATION_FAILED", error.outcomeUnknown)
           : new ExternalPublicationError(503, "站外同步暂时不可用", "PUBLICATION_FAILED", true);
       try {
         if (force && existing) {
@@ -181,6 +187,44 @@ export class ExternalPublicationService {
       }
       throw typed;
     }
+  }
+
+  /**
+   * Removes the article this account previously synced, then clears its ledger entry.
+   * The ledger entry survives a failed removal so the user can retry.
+   */
+  async unsync(
+    userId: number,
+    postId: number,
+    platform: ExternalPublicationPlatform,
+  ): Promise<{ platform: ExternalPublicationPlatform; externalId: string }> {
+    this.validate(userId, postId, platform);
+    const existing = await this.repository.findSucceeded(userId, postId, platform);
+    if (!existing) {
+      throw new ExternalPublicationError(404, "这篇文章还没有同步到该平台", "PUBLICATION_NOT_FOUND", false);
+    }
+    if (!this.platform.remove) {
+      throw new ExternalPublicationError(409,
+        "该平台暂不支持在站内删除文章，请到平台后台操作", "PLATFORM_REMOVE_UNSUPPORTED", false);
+    }
+    try {
+      await this.platform.remove({ userId, postId, platform, externalId: existing.externalId });
+    } catch (error) {
+      if (error instanceof ExternalPublicationError) throw error;
+      if (error instanceof PlatformPublicationError) {
+        throw new ExternalPublicationError(error.status, error.message,
+          error.code ?? "PLATFORM_REMOVE_FAILED", error.outcomeUnknown);
+      }
+      throw new ExternalPublicationError(503, "站外删除暂时不可用", "PLATFORM_REMOVE_FAILED", true);
+    }
+    const cleared = await this.repository.removeSucceeded({
+      userId, postId, platform, externalId: existing.externalId,
+    });
+    if (!cleared) {
+      throw new ExternalPublicationError(409,
+        "站外同步记录已被其他操作更新，请刷新后重试", "PUBLICATION_RECORD_CHANGED", false);
+    }
+    return { platform, externalId: existing.externalId };
   }
 
   private validate(userId: number, postId: number, platform: string): asserts platform is ExternalPublicationPlatform {

@@ -62,15 +62,25 @@ export async function handleCsdnPublicationRequest(
   const match = new URL(request.url).pathname.match(
     /^\/internal\/platform-integration\/blog-posts\/([1-9]\d{0,17})\/sync\/csdn$/,
   );
-  if (!match || request.method !== "POST") return null;
+  if (!match) return null;
+  if (request.method !== "POST" && request.method !== "DELETE") return null;
 
   try {
     const postId = Number(match[1]);
     const body = await readBody(request);
-    const post = object(body?.post);
-    if (!Number.isSafeInteger(postId) || !body || !post
+    if (!Number.isSafeInteger(postId) || !body
+      || typeof body.userId !== "number" || !Number.isSafeInteger(body.userId) || body.userId < 1) {
+      throw new PlatformCredentialError(400, "站外同步文章载荷非法");
+    }
+    if (request.method === "DELETE") {
+      if (typeof body.externalId !== "string" || !body.externalId.trim() || body.externalId.length > 200) {
+        throw new PlatformCredentialError(400, "站外同步文章载荷非法");
+      }
+      return jsonResponse(await service.remove(body.userId, body.externalId));
+    }
+    const post = object(body.post);
+    if (!post
       || body.postId !== postId
-      || typeof body.userId !== "number" || !Number.isSafeInteger(body.userId) || body.userId < 1
       || (post.id !== undefined && post.id !== null
         && (typeof post.id !== "number" || !Number.isSafeInteger(post.id) || post.id !== postId))
       || typeof post.title !== "string" || !post.title.trim() || post.title.length > 300
@@ -97,7 +107,10 @@ export async function handleCsdnPublicationRequest(
     return jsonResponse(await service.publish(input));
   } catch (error) {
     if (error instanceof PlatformCredentialError) {
-      return apiError(error.status, error.message, { outcomeUnknown: error.outcomeUnknown });
+      return apiError(error.status, error.message, {
+        outcomeUnknown: error.outcomeUnknown,
+        ...(error.code ? { code: error.code } : {}),
+      });
     }
     return apiError(503, "CSDN 发布服务暂不可用", { outcomeUnknown: true });
   }
