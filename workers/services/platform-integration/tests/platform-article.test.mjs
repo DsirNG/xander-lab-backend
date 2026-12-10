@@ -35,7 +35,8 @@ test("CSDN listing signs the target including its query string", async () => {
       url: "https://blog.csdn.net/alice/article/details/9001",
       kind: "published",
       status: "已发布",
-      publishedAt: new Date(1796000000000).toISOString(),
+      // 控制台时间戳按北京时间标注，比真实时刻早 8 小时。
+      publishedAt: new Date(1796000000000 - 8 * 3600 * 1000).toISOString(),
     });
     // 41 条、每页 20 ⇒ 第 2 页还有下一页
     assert.equal(page.hasMore, true);

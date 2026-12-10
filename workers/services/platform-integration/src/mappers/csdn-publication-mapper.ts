@@ -166,6 +166,14 @@ function timestamp(value: unknown): string | null {
   return null;
 }
 
+/** The console stamps times as Beijing wall clock, which reads 8h ahead of the real instant. */
+const CONSOLE_TIME_SKEW_MS = 8 * 60 * 60 * 1000;
+
+function consoleTime(value: unknown): string | null {
+  const iso = timestamp(value);
+  return iso ? new Date(Date.parse(iso) - CONSOLE_TIME_SKEW_MS).toISOString() : null;
+}
+
 /** CSDN rejects an untagged article, so an empty tag list falls back to the category and then to a generic tag. */
 function articleTags(tags: string[], category: string): string {
   const joined = tags.map((tag) => tag.trim()).filter(Boolean).join(",");
@@ -397,7 +405,7 @@ export class CsdnPublicationMapper implements CsdnPublicationPort, PlatformAccou
         url,
         kind: mapped?.kind ?? "published",
         status: mapped?.label ?? (rawStatus ? `状态 ${rawStatus}` : null),
-        publishedAt: timestamp(row.postTime ?? row.createTime ?? row.updateTime),
+        publishedAt: consoleTime(row.postTime ?? row.createTime ?? row.updateTime),
       });
     }
     // The console list omits public URLs, so they are rebuilt from the account's own username.
