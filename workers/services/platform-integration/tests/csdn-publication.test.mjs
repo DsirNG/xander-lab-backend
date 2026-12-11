@@ -463,7 +463,7 @@ test("CSDN draft delivery asks the console for a draft and links to the editor",
     assert.equal(saveBody.status, 2);
     assert.equal(result.externalId, "303");
     assert.equal(result.delivery, "draft");
-    assert.equal(result.url, "https://editor.csdn.net/md/?articleId=303");
+    assert.equal(result.url, "https://mp.csdn.net/mp_blog/creation/editor/303");
   } finally {
     globalThis.fetch = previousFetch;
   }
@@ -487,14 +487,17 @@ test("CSDN publish delivery still sends status 0 so drafts never leak as public 
   }
 });
 
-test("CSDN draft delivery keeps the url the console returns when it has one", async () => {
+test("CSDN draft delivery ignores the public url the console echoes back", async () => {
   const previousFetch = globalThis.fetch;
   globalThis.fetch = async () =>
     Response.json({ code: 200, data: { article_id: "305", url: "https://blog.csdn.net/alice/article/details/305" } });
   try {
     const mapper = new CsdnPublicationMapper({ PLATFORM_CSDN_API_KEY: "key", PLATFORM_CSDN_WEB_CONSOLE_SECRET: "secret" });
-    const result = await mapper.publish({ cookie: "CSDN=session" }, input({ postId: 305, delivery: "draft" }));
-    assert.equal(result.url, "https://blog.csdn.net/alice/article/details/305");
+    const result = await mapper.publish({ cookie: "CSDN=session" }, input({
+      postId: 305, delivery: "draft", content: "# no images",
+    }));
+    // 草稿未公开，公开详情页对它是死链；只能给控制台编辑器。
+    assert.equal(result.url, "https://mp.csdn.net/mp_blog/creation/editor/305");
   } finally {
     globalThis.fetch = previousFetch;
   }

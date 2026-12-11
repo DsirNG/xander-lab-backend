@@ -26,6 +26,11 @@ const MAX_IMAGES = 30;
 /** Provider code returned once the account's three daily saves are used up. */
 const DAILY_QUOTA_CODE = 400300001;
 
+/** Drafts never have a public address; the console editor is the only usable link. */
+function csdnDraftEditorUrl(articleId: string): string {
+  return `https://mp.csdn.net/mp_blog/creation/editor/${encodeURIComponent(articleId)}`;
+}
+
 interface CsdnCredential {
   cookie?: string;
 }
@@ -320,12 +325,9 @@ export class CsdnPublicationMapper implements CsdnPublicationPort, PlatformAccou
     const id = articleId(payload?.article_id ?? payload?.id);
     const url = typeof payload?.url === "string" ? payload.url.trim() : "";
     if (delivery === "draft") {
-      // 草稿没有公开地址，只能指到控制台编辑器；保存接口的 url 字段在草稿态不可靠。
+      // 草稿没有公开地址：保存接口回的 url 是公开详情页形状，对草稿是死链，一律指控制台编辑器。
       if (!id) throw new CsdnProviderError(false, "CSDN 存草稿响应缺少文章信息");
-      const draftUrl = url && safeRemoteUrl(url)
-        ? url
-        : `https://editor.csdn.net/md/?articleId=${encodeURIComponent(id)}`;
-      return { externalId: id, url: draftUrl, delivery };
+      return { externalId: id, url: csdnDraftEditorUrl(id), delivery };
     }
     if (!id || !url || !safeRemoteUrl(url)) throw new CsdnProviderError(false, "CSDN 发布响应缺少文章信息");
     return { externalId: id, url, delivery };
@@ -424,7 +426,7 @@ export class CsdnPublicationMapper implements CsdnPublicationPort, PlatformAccou
     for (const item of records) {
       if (item.url) continue;
       item.url = item.kind === "draft"
-        ? `https://mp.csdn.net/mp_blog/creation/editor/${item.externalId}`
+        ? csdnDraftEditorUrl(item.externalId)
         : username
           ? `https://blog.csdn.net/${encodeURIComponent(username)}/article/details/${item.externalId}`
           : null;
