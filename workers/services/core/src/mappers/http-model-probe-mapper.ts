@@ -147,15 +147,17 @@ export class HttpModelProbeMapper implements ModelProbePort {
       headers: { authorization: `Bearer ${input.apiKey}`, "content-type": "application/json" },
       body: JSON.stringify(body),
     });
-    // Relays disagree on the edits body shape. Official OpenAI uses multipart files;
-    // new-api-style gateways validate an `images[].image_url` field whose value must be raw
-    // base64 (not a data URL). Candidates cover both layers of that contract.
+    // Relays disagree on the edits body shape. Official OpenAI uses multipart files. Some
+    // new-api relays put two validators in front of edits: an outer gateway that requires an
+    // `images[].image_url` field, and the inner service that requires a raw-base64 `image`
+    // field. Each rejects the other's-only body, so the dual-field candidates send both.
     const requests: Array<{ style: string; init: RequestInit }> = [
       { style: "multipart", init: { method: "POST", headers: { authorization: `Bearer ${input.apiKey}` }, body: form } },
+      { style: "images_and_image_b64", init: jsonInit({ model: input.model, images: [{ image_url: imageB64 }], image: imageB64, prompt, n: 1 }) },
+      { style: "images_and_image_array", init: jsonInit({ model: input.model, images: [{ image_url: imageB64 }], image: [imageB64], prompt, n: 1 }) },
+      { style: "images_dataurl_and_image_b64", init: jsonInit({ model: input.model, images: [{ image_url: IMAGE_EDIT_PROBE_IMAGE }], image: imageB64, prompt, n: 1 }) },
       { style: "images_b64", init: jsonInit({ model: input.model, images: [{ image_url: imageB64 }], prompt, n: 1 }) },
-      { style: "images_dataurl", init: jsonInit({ model: input.model, images: [{ image_url: IMAGE_EDIT_PROBE_IMAGE }], prompt, n: 1 }) },
       { style: "image_b64", init: jsonInit({ model: input.model, image: imageB64, prompt, n: 1 }) },
-      { style: "image_b64_array", init: jsonInit({ model: input.model, image: [imageB64], prompt, n: 1 }) },
     ];
 
     const attempts: Array<{ style: string; reason: string; status?: number; error?: ModelProbeError }> = [];

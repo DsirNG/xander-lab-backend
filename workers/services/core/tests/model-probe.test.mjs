@@ -229,7 +229,10 @@ test("image edit probe reports missing endpoints and responses that contain no i
   }
 });
 
-test("image edit probe falls back to raw base64 images[].image_url when multipart is rejected", async () => {
+test("image edit probe sends both images[].image_url and image fields for two-layer relays", async () => {
+  // Mirrors a new-api relay observed in production: the outer gateway rejects any body
+  // without images[].image_url, and the inner service rejects any body without a raw-base64
+  // image field. Only a body carrying both passes.
   const seen = [];
   const mapper = new HttpModelProbeMapper(async (url, init) => {
     assert.ok(url.endsWith("/v1/images/edits"));
@@ -241,24 +244,17 @@ test("image edit probe falls back to raw base64 images[].image_url when multipar
     const body = JSON.parse(init.body);
     assert.equal(body.model, "image-edit-model");
     assert.equal(body.n, 1);
-    if (Array.isArray(body.images)) {
-      const value = body.images[0].image_url;
-      seen.push(value.startsWith("data:") ? "images_dataurl" : "images_b64");
-    } else if (typeof body.image === "string") {
-      seen.push("image_b64");
-      assert.ok(body.image.length > 100 && !body.image.startsWith("data:"));
-    } else if (Array.isArray(body.image)) {
-      seen.push("image_b64_array");
-      assert.equal(body.image.length, 1);
-    } else {
-      assert.fail(`unexpected body: ${JSON.stringify(body)}`);
-    }
-    // Only the raw-base64 images[].image_url candidate is accepted by this relay.
-    if (seen.at(-1) === "images_b64") return json({ data: [{ b64_json: "iVBOR" }] });
-    return json({ error: { message: "invalid image" } }, 400);
+    const hasImagesUrl = Array.isArray(body.images) && typeof body.images[0]?.image_url === "string";
+    const hasImage = typeof body.image === "string" || Array.isArray(body.image);
+    if (!hasImagesUrl) { seen.push("missing_images_url"); return json({ error: { message: "images[].image_url is required", type: "invalid_request_error" } }, 400); }
+    if (!hasImage) { seen.push("missing_image"); return json({ error: { message: "image must be a base64 string or an array of base64 strings", type: "new_api_error" } }, 400); }
+    seen.push(Array.isArray(body.image) ? "images_and_image_array" : "images_and_image_b64");
+    if (typeof body.image === "string") assert.ok(body.image.length > 100 && !body.image.startsWith("data:"));
+    if (Array.isArray(body.image)) assert.equal(body.image.length, 1);
+    return json({ data: [{ b64_json: "iVBOR" }] });
   });
   const result = await mapper.probeImageEdit({ ...input, model: "image-edit-model" });
-  assert.deepEqual(seen, ["multipart", "images_b64"]);
+  assert.deepEqual(seen, ["multipart", "images_and_image_b64"]);
   assert.equal(result.ok, true);
   assert.equal(result.reason, "success");
   assert.deepEqual(result.output.images, ["data:image/png;base64,iVBOR"]);
@@ -271,12 +267,12 @@ test("image edit probe reports both attempts when no format succeeds", async () 
     return json({ error: { message: "bad", code: "invalid_image_file" } }, 400);
   });
   const result = await mapper.probeImageEdit({ ...input, model: "m" });
-  assert.equal(calls, 5);
+  assert.equal(calls, 6);
   assert.equal(result.ok, false);
   assert.equal(result.reason, "upstream_error");
   assert.equal(result.upstreamStatus, 400);
   const attempts = JSON.parse(result.rawResponse);
-  assert.deepEqual(attempts.map((a) => a.style), ["multipart", "images_b64", "images_dataurl", "image_b64", "image_b64_array"]);
+  assert.deepEqual(attempts.map((a) => a.style), ["multipart", "images_and_image_b64", "images_and_image_array", "images_dataurl_and_image_b64", "images_b64", "image_b64"]);
   assert.equal(attempts[0].error.code, "invalid_image_file");
 });
 
