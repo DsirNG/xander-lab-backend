@@ -6,6 +6,14 @@ import { basename, resolve } from "node:path";
 const workspace = resolve(import.meta.dirname, "..");
 const envFilePath = resolve(workspace, ".deploy.env");
 
+// Usage:
+//   pnpm deploy:all                       全量部署 7 个 Worker
+//   pnpm deploy:all --only core,gateway   只部署指定服务（单功能收尾用，避免顺带发布别人的在途改动）
+//   pnpm deploy:all --dry-run             只打印计划，不执行
+//   pnpm deploy:all --skip-migrations | --skip-secrets | --force-secrets | --offline
+//
+// 部署完必须看尾部 `syncResults` / `services`：那是配置层健康的唯一信号。
+
 // Split-account production topology:
 // - "dinqor" (default Wrangler profile): core, agent, payment, gateway
 // - "dinqor-web" (Wrangler profile "aural-target"): platform-integration, content-automation, bloghtml-preview
