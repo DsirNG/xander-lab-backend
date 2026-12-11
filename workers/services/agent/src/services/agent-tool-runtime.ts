@@ -97,11 +97,29 @@ export class AgentToolExecutionPipeline {
     }
     await this.hooks.onStart?.(call, context);
     const timeoutMs = tool.definition().timeoutMs ?? this.hooks.timeoutMs ?? DEFAULT_TOOL_TIMEOUT_MS;
+    const trace = {
+      conversationId: context.conversationId,
+      runVersion: context.runVersion,
+      invocationId: context.invocationId,
+      tool: call.name,
+      timeoutMs,
+    };
+    const startedAt = performance.now();
+    console.info("agent.tool.begin", trace);
     try {
       const result = normalizeResult(await executeWithTimeout(tool, context, args, timeoutMs));
       await this.hooks.onResult?.(call, result, context);
+      console.info("agent.tool.end", { ...trace, ok: true, durationMs: Math.round(performance.now() - startedAt) });
       return result;
     } catch (error) {
+      // A missing `end` line for a `begin` line is the only trace a stalled tool leaves behind.
+      console.warn("agent.tool.end", {
+        ...trace,
+        ok: false,
+        errorName: error instanceof Error ? error.name : "UnknownError",
+        errorCode: error instanceof AgentToolExecutionError ? error.code : undefined,
+        durationMs: Math.round(performance.now() - startedAt),
+      });
       await this.hooks.onError?.(call, error, context);
       throw error;
     }

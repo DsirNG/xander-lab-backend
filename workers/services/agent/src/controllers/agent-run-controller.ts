@@ -96,10 +96,19 @@ function streamResponse(
   run: (sink: (id: number, eventType: string, data: unknown) => void) => Promise<unknown>,
   context?: WorkerExecutionContextLike,
   runVersion?: number,
+  conversationId?: number,
 ): Response {
   let open = true;
   let heartbeat: ReturnType<typeof setInterval> | undefined;
+  let disconnectLogged = false;
   const stopHeartbeat = () => { if (heartbeat) clearInterval(heartbeat); };
+  // The turn keeps running in waitUntil, but the runtime only grants it a short
+  // grace period once the response ends, so record when the viewer went away.
+  const noteDisconnect = (reason: string) => {
+    if (disconnectLogged) return;
+    disconnectLogged = true;
+    console.warn("agent.stream.client-disconnected", { conversationId, runVersion, reason });
+  };
   const stream = new ReadableStream<Uint8Array>({
     start(controller) {
       const encoder = new TextEncoder();
@@ -111,6 +120,7 @@ function streamResponse(
         } catch {
           open = false;
           stopHeartbeat();
+          noteDisconnect("enqueue-failed");
           return false;
         }
       };
@@ -145,8 +155,10 @@ function streamResponse(
       context?.waitUntil(execution);
     },
     cancel() {
+      const wasOpen = open;
       open = false;
       stopHeartbeat();
+      if (wasOpen) noteDisconnect("client-cancel");
     },
   });
   return new Response(stream, {
@@ -261,7 +273,7 @@ export async function handleAgentRunRequest(
     if (action === "messages/stream") {
       return streamResponse(async (sink) => service.executeTurn(
         userId, conversationId, runVersion, sink, turnRequest.deepThinking, undefined, language, scheduleBackground,
-      ), context, runVersion);
+      ), context, runVersion, conversationId);
     }
 
     let failure: string | null = null;

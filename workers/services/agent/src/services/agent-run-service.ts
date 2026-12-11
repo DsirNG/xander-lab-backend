@@ -2508,6 +2508,7 @@ export class AgentRunService {
       // Finish outstanding checkpoints before publishing a terminal failure/cancellation.
       console.error("agent.turn.failed", { conversationId, runVersion,
         errorName: error instanceof Error ? error.name : "UnknownError",
+        errorMessage: error instanceof Error ? error.message : String(error),
         status: error instanceof ResponseError ? error.status : undefined });
       try { await answerStream?.flush(); } catch { /* The turn fails below; no false completion. */ }
       const message = stoppedByUser

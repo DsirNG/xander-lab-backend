@@ -5,7 +5,7 @@ const IMAGE_STALE_MS = 10 * 60_000;
 const GENERAL_STALE_MS = 3 * 60_000;
 export const APPROVAL_STALE_MS = 30 * 60_000;
 const IMAGE_MESSAGE = "图片生成任务已中断或超时，请重试。";
-const GENERAL_MESSAGE = "智能体执行超时或连接中断，请重试。";
+const GENERAL_MESSAGE = "任务被中断（连接断开或服务异常），请重试。";
 const APPROVAL_EXPIRED_MESSAGE = "工具审批已超时失效，你可以继续发送新消息或重新发起操作。";
 
 async function hasApprovalTables(db: D1Binding): Promise<boolean> {
@@ -69,7 +69,14 @@ export async function recoverStaleImageRun(
       `).bind(...params),
     );
     const results = await db.batch(statements);
-    return results.at(-1)?.meta.changes === 1;
+    const recovered = results.at(-1)?.meta.changes === 1;
+    if (recovered) {
+      console.warn("agent.run.recovered", {
+        conversationId: row.id, runVersion: row.runVersion, reason: "approval_expired",
+        silentMs: Number.isFinite(updatedMs) ? now - updatedMs : null,
+      });
+    }
+    return recovered;
   }
 
   if (row.status !== "running") return false;
@@ -108,7 +115,13 @@ export async function recoverStaleImageRun(
         updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE ${imagePredicate}`).bind(IMAGE_MESSAGE, ...imageParams),
     );
     const imageResults = await db.batch(imageStatements);
-    if (imageResults.at(-1)?.meta.changes === 1) return true;
+    if (imageResults.at(-1)?.meta.changes === 1) {
+      console.warn("agent.run.recovered", {
+        conversationId: row.id, runVersion: row.runVersion, reason: "image_stale",
+        silentMs: Number.isFinite(updatedMs) ? now - updatedMs : null, runAgeMs: now - startedMs,
+      });
+      return true;
+    }
   }
 
   const imageWindowCutoff = new Date(now - IMAGE_STALE_MS).toISOString();
@@ -150,5 +163,12 @@ export async function recoverStaleImageRun(
       updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE ${generalPredicate}`).bind(GENERAL_MESSAGE, ...generalParams),
   );
   const generalResults = await db.batch(generalStatements);
-  return generalResults.at(-1)?.meta.changes === 1;
+  const recovered = generalResults.at(-1)?.meta.changes === 1;
+  if (recovered) {
+    console.warn("agent.run.recovered", {
+      conversationId: row.id, runVersion: row.runVersion, reason: "general_stale",
+      silentMs: now - updatedMs, runAgeMs: now - startedMs,
+    });
+  }
+  return recovered;
 }

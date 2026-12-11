@@ -501,6 +501,8 @@ CSDN 文章标识非法|Invalid CSDN article identifier
 站外文章列表参数非法|Invalid external article listing parameters
 CSDN 列表参数非法|Invalid CSDN listing parameters
 掘金列表参数非法|Invalid Juejin listing parameters
+公众号列表参数非法|Invalid WeChat MP listing parameters
+读取微信公众号草稿箱请求超时或网络异常|Reading the WeChat MP draft box timed out or the network failed
 站外文章列表暂不可用|External article listing is temporarily unavailable
 站外文章列表返回了无效结果|The external article listing returned an invalid result
 不支持的平台|That platform is not supported
@@ -764,7 +766,7 @@ CSDN 文章载荷非法|Invalid CSDN article body
 导出类型不正确|Invalid export type
 未找到对应技能|The requested skill was not found
 Skill自动沉淀失败|Unable to save the learned skill automatically
-智能体执行超时或连接中断，请重试。|The agent run timed out or lost connection. Please try again.
+任务被中断（连接断开或服务异常），请重试。|The task was interrupted (connection lost or service error). Please try again.
 模型服务繁忙，请稍后重试|The model service is busy. Please try again later
 模型服务凭据无效，请联系管理员|Invalid model service credentials. Contact an administrator
 模型服务暂时不可用，请稍后重试|The model service is temporarily unavailable. Please try again later

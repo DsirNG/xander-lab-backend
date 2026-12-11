@@ -147,10 +147,10 @@ test('abandoned general/PPT running turns auto-recover after 3m inactivity while
 
     const recovered = await repository.findOwnedConversation(42, 7);
     assert.equal(recovered.status, 'failed');
-    assert.equal(recovered.errorMessage, '智能体执行超时或连接中断，请重试。');
+    assert.equal(recovered.errorMessage, '任务被中断（连接断开或服务异常），请重试。');
     const lastEvent = sql.prepare('SELECT event_type, data_content FROM agent_event WHERE conversation_id = 7 ORDER BY id DESC LIMIT 1').get();
     assert.equal(lastEvent.event_type, 'error');
-    assert.equal(JSON.parse(lastEvent.data_content), '智能体执行超时或连接中断，请重试。');
+    assert.equal(JSON.parse(lastEvent.data_content), '任务被中断（连接断开或服务异常），请重试。');
 
     sql.exec("INSERT INTO agent_conversation (id,user_id,title,status,run_version,run_started_at,updated_at) VALUES (9,42,'img','running',1,'" + fourMinAgo + "','" + fourMinAgo + "')");
     sql.prepare('INSERT INTO agent_event (conversation_id,run_version,event_type,data_content,created_at) VALUES (9,1,?,?,?)')
@@ -211,7 +211,7 @@ test('D1AgentRunMapper journals non-approval tool invocations and settles RUNNIN
     assert.equal(recovered.status, 'failed');
     const crashedRow = sql.prepare("SELECT status, error_message FROM agent_tool_invocation WHERE invocation_id = 'inv-crashed'").get();
     assert.equal(crashedRow.status, 'FAILED');
-    assert.equal(crashedRow.error_message, '智能体执行超时或连接中断，请重试。');
+    assert.equal(crashedRow.error_message, '任务被中断（连接断开或服务异常），请重试。');
   } finally {
     sql.close();
   }
