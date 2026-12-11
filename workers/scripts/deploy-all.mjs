@@ -203,10 +203,7 @@ function runCommand(command, args, { cwd = workspace, stdinText, captureStdout =
 }
 
 function wranglerInvocation() {
-  if (process.env.npm_execpath) {
-    return { cmd: process.execPath, prefix: [process.env.npm_execpath, "exec", "wrangler"] };
-  }
-  return { cmd: "pnpm", prefix: ["exec", "wrangler"] };
+  return { cmd: process.execPath, prefix: [resolve(workspace, "node_modules/wrangler/bin/wrangler.js")] };
 }
 
 async function ensureDeployEnvFile() {
