@@ -540,7 +540,15 @@ async function handleCoreRequest(
     );
     if (billing) return billing;
     return null;
-  } catch {
+  } catch (error) {
+    // 这个 catch 覆盖整个请求处理链（含运行时设置解密与计费），降级后只回一句通用文案；
+    // 不留痕就无法区分是哪一段炸的。
+    console.error("core.request-failed", {
+      method: request.method,
+      path: new URL(request.url).pathname,
+      errorName: error instanceof Error ? error.name : "UnknownError",
+      errorMessage: error instanceof Error ? error.message : String(error),
+    });
     return apiError(503, "身份服务暂不可用");
   }
 }

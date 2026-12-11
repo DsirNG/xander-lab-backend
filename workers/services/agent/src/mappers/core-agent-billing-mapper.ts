@@ -51,7 +51,12 @@ export class CoreAgentBillingMapper implements AgentBillingPort {
   }
 
   private async requireSuccess(response: Response): Promise<void> {
-    if (!response.ok) throw new Error("Core billing contract failed");
+    if (!response.ok) {
+      // Core 会把内部异常统一降级成 503；这里必须带上状态码和它的原话，否则上游无从区分
+      // “积分不足”“令牌失效”和“Core 自己炸了”。
+      const detail = await response.text().catch(() => "");
+      throw new Error(`Core billing contract failed (${response.status}): ${detail.slice(0, 300)}`);
+    }
     let result: CoreResult;
     try {
       const value: unknown = await response.json();
@@ -60,8 +65,10 @@ export class CoreAgentBillingMapper implements AgentBillingPort {
       }
       result = value as CoreResult;
     } catch {
-      throw new Error("Core billing contract failed");
+      throw new Error("Core billing contract failed (invalid JSON body)");
     }
-    if (result.code !== 200) throw new Error("Core billing contract failed");
+    if (result.code !== 200) {
+      throw new Error(`Core billing contract failed (code ${String(result.code)}): ${String(result.message ?? "")}`);
+    }
   }
 }

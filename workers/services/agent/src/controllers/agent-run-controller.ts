@@ -320,6 +320,14 @@ export async function handleAgentRunRequest(
     return result.ok ? success(runVersion) : apiError(503, failure || "智能体执行失败，请稍后重试");
   } catch (error) {
     if (error instanceof ResponseError) return apiError(error.status, error.message);
+    // 预期外的失败要留痕：否则上游只看到通用 503，无法判断卡在哪一步。
+    console.error("agent.run.request-failed", {
+      action,
+      conversationId,
+      userId,
+      errorName: error instanceof Error ? error.name : "UnknownError",
+      errorMessage: error instanceof Error ? error.message : String(error),
+    });
     return apiError(503, "智能体服务暂不可用");
   }
 }
