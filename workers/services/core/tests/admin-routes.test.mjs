@@ -399,6 +399,49 @@ test("admin image edit probe uses saved provider credentials and posts to /image
   assert.equal(calls, 1);
 });
 
+test("admin image edit probe forwards the uploaded page, mask and prompt", async (t) => {
+  const environment = env();
+  const created = await coreWorker.fetch(await request("/api/admin/model-providers", { method: "POST", body: {
+    name: "Uploaded page provider", vendor: "OPENAI_COMPATIBLE", baseUrl: "https://models.example/v1", apiKey: "uploaded-page-secret",
+  } }), environment);
+  const providerId = (await created.json()).data.id;
+  const page = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUg==";
+  const mask = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUg==";
+  let seen = null;
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    assert.equal(url, "https://models.example/v1/images/edits");
+    assert.ok(init.body instanceof FormData);
+    seen = {
+      prompt: init.body.get("prompt"),
+      imageSize: init.body.get("image").size,
+      maskSize: init.body.get("mask").size,
+      imageType: init.body.get("image").type,
+    };
+    return new Response(JSON.stringify({ data: [{ b64_json: "iVBOR" }] }), { status: 200, headers: { "content-type": "application/json" } });
+  });
+  const response = await coreWorker.fetch(await request("/api/admin/model-providers/test-image-edit", { method: "POST", body: {
+    providerId, model: "gpt-image-2.5-flare", image: page, mask, prompt: "Erase every red mark on the page.",
+  } }), environment);
+  const body = await response.json();
+  assert.equal(body.message, "测试通过");
+  assert.equal(seen.prompt, "Erase every red mark on the page.");
+  assert.equal(seen.imageSize, 16);
+  assert.equal(seen.maskSize, 16);
+  assert.equal(seen.imageType, "image/png");
+  assert.equal(JSON.stringify(body).includes("uploaded-page-secret"), false);
+});
+
+test("admin image edit probe rejects an image without its mask", async () => {
+  const response = await coreWorker.fetch(await request("/api/admin/model-providers/test-image-edit", { method: "POST", body: {
+    providerId: 1, model: "gpt-image-2.5-flare", image: "data:image/png;base64,iVBORw0KGgo=",
+  } }), env());
+  assert.equal(response.status, 400);
+  const bad = await coreWorker.fetch(await request("/api/admin/model-providers/test-image-edit", { method: "POST", body: {
+    providerId: 1, model: "gpt-image-2.5-flare", image: "not-a-data-url", mask: "data:image/png;base64,iVBORw0KGgo=",
+  } }), env());
+  assert.equal(bad.status, 400);
+});
+
 test("admin test chat rejects invalid history, token limits and missing vision image", async () => {
   for (const extra of [{ messages: [{ role: "system", content: "untrusted" }] }, { maxOutputTokens: 0 }, { imageSize: "bad" }]) {
     const response = await coreWorker.fetch(await request("/api/admin/feature-model-configs/agent/test", { method: "POST", body: { providerId: 1, model: "m", apiStyle: "RESPONSES", prompt: "Hello", ...extra } }), env());
