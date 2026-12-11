@@ -388,6 +388,20 @@ async function main() {
   const skipSecrets = args.has("--skip-secrets");
   const forceSecrets = args.has("--force-secrets");
   const offlineCheck = args.has("--offline");
+  const onlyIndex = process.argv.indexOf("--only");
+  const onlyNames = onlyIndex === -1
+    ? null
+    : new Set((process.argv[onlyIndex + 1] ?? "").split(",").map((name) => name.trim()).filter(Boolean));
+  if (onlyNames) {
+    for (let index = DEPLOY_PLAN.length - 1; index >= 0; index -= 1) {
+      if (!onlyNames.has(DEPLOY_PLAN[index].name)) DEPLOY_PLAN.splice(index, 1);
+    }
+    if (DEPLOY_PLAN.length === 0) {
+      console.error(`No services matched --only ${[...onlyNames].join(",")}.`);
+      process.exitCode = 1;
+      return;
+    }
+  }
 
   let fileEnv = {};
   if (dryRun) {
