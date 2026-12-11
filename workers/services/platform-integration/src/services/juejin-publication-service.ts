@@ -5,6 +5,7 @@ import type { PlatformCredentialService } from "./platform-credential-service.js
 import { PlatformCredentialError } from "./platform-credential-service.js";
 import { JuejinCatalogProviderError } from "../interfaces/juejin-catalog-port.js";
 import type { PlatformArticlePage } from "../interfaces/platform-article-page.js";
+import type { PublicationDelivery } from "../interfaces/publication-delivery.js";
 import { stripWechatHtmlToMarkdown } from "../mappers/wechat-html-utils.js";
 
 export interface JuejinPublicationRequest {
@@ -12,6 +13,8 @@ export interface JuejinPublicationRequest {
   postId: number;
   categoryId?: string | null;
   tagIds?: string[] | null;
+  /** 未指定时沿用原有行为：创建草稿后立即发布。 */
+  delivery?: PublicationDelivery;
   post: {
     id?: number | null;
     title: string;
@@ -38,8 +41,14 @@ export class JuejinPublicationService {
     private readonly provider: JuejinPublicationPort,
   ) {}
 
-  async publish(request: JuejinPublicationRequest): Promise<{ platform: "juejin"; externalId: string; url: string }> {
+  async publish(request: JuejinPublicationRequest): Promise<{
+    platform: "juejin";
+    externalId: string;
+    url: string;
+    delivery: PublicationDelivery;
+  }> {
     this.validate(request);
+    const delivery: PublicationDelivery = request.delivery === "draft" ? "draft" : "published";
     const credential = await this.credentials.require(request.userId, "juejin");
     try {
       try {
@@ -65,9 +74,23 @@ export class JuejinPublicationService {
         coverImage: request.post.coverImage?.trim() ?? "",
       });
       if (!draftId) throw new PlatformCredentialError(502, "掘金草稿创建失败");
+      if (delivery === "draft") {
+        // 草稿只在掘金草稿箱里，公开地址要等发布之后才有。
+        return {
+          platform: "juejin",
+          externalId: draftId,
+          url: `https://juejin.cn/editor/drafts/${encodeURIComponent(draftId)}`,
+          delivery,
+        };
+      }
       const articleId = await this.provider.publishDraft(credential, draftId);
       if (!articleId) throw new PlatformCredentialError(502, "掘金文章发布失败");
-      return { platform: "juejin", externalId: articleId, url: `https://juejin.cn/post/${encodeURIComponent(articleId)}` };
+      return {
+        platform: "juejin",
+        externalId: articleId,
+        url: `https://juejin.cn/post/${encodeURIComponent(articleId)}`,
+        delivery,
+      };
     } catch (error) {
       console.error("juejin publish failed", error instanceof Error ? error.message : "unknown error");
       if (error instanceof JuejinCatalogProviderError) {

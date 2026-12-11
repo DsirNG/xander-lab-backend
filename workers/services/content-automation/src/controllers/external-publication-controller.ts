@@ -104,17 +104,21 @@ export async function handleExternalPublicationRequest(
     const body = requestBody as Record<string, unknown>;
     const categoryId = body.juejinCategoryId;
     const tagIds = body.juejinTagIds;
+    const delivery = body.delivery;
     if ((categoryId !== undefined && categoryId !== null
         && (typeof categoryId !== "string" || categoryId.length > 200))
       || (tagIds !== undefined && tagIds !== null
         && (!Array.isArray(tagIds) || tagIds.length > 50
           || tagIds.some((value) => typeof value !== "string" || value.length > 200)))
+      || (delivery !== undefined && delivery !== null
+        && delivery !== "draft" && delivery !== "published")
       || (body.force !== undefined && typeof body.force !== "boolean")) {
       throw new ExternalPublicationError(400, "站外同步请求参数非法", "INVALID_PUBLICATION_REQUEST");
     }
     return jsonResponse(await service.sync(userId, postId, platform, {
       categoryId: categoryId as string | null | undefined,
       tagIds: tagIds as string[] | null | undefined,
+      delivery: delivery === "draft" || delivery === "published" ? delivery : undefined,
     }, { force: body.force === true }));
   } catch (error) {
     return errorResponse(error);

@@ -98,6 +98,7 @@ test("CSDN mapper uploads Markdown images and signs the legacy save request", as
     assert.deepEqual(result, {
       externalId: "1234567890123456789",
       url: "https://blog.csdn.net/alice/article/details/301",
+      delivery: "published",
     });
     assert.equal(calls.length, 2);
     assert.equal(calls[0].url.origin, "https://bizapi.csdn.net");
@@ -320,6 +321,7 @@ test("CSDN publication endpoint requires the internal service token and uses the
     const result = await published.json();
     assert.deepEqual(result, {
       platform: "csdn", externalId: "301", url: "https://blog.csdn.net/alice/301",
+      delivery: "published",
     });
     assert.equal(requestHeaders.get("cookie"), "UserToken=private-cookie");
     assert.doesNotMatch(JSON.stringify(result), /private-cookie/);
@@ -419,4 +421,15 @@ test("CSDN daily save quota is reported as a quota, not as an outage", async () 
   } finally {
     globalThis.fetch = previousFetch;
   }
+});
+
+test("CSDN refuses draft delivery instead of guessing what the console would do", async () => {
+  const service = new CsdnPublicationService(
+    { async require() { return { cookie: "CSDN=private-cookie" }; } },
+    { async publish() { throw new Error("the provider must not be reached"); } },
+  );
+  await assert.rejects(
+    () => service.publish(input({ delivery: "draft" })),
+    (error) => error.status === 409 && error.code === "CSDN_DRAFT_UNSUPPORTED",
+  );
 });

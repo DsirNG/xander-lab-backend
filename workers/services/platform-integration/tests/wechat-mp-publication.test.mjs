@@ -216,6 +216,7 @@ test("personal account sync uploads inline images, generates fallback cover, and
     platform: "wechat_mp",
     externalId: "draft-media-888",
     url: "https://mp.weixin.qq.com/",
+    delivery: "draft",
     coverSource: "inline_image",
     draftAction: "created",
     inlineImageCount: 1,
@@ -257,6 +258,7 @@ test("verified account with freepublish enabled submits the created draft for pu
     platform: "wechat_mp",
     externalId: "pub-9001",
     url: "https://mp.weixin.qq.com/",
+    delivery: "published",
     coverSource: "fallback",
     draftAction: "created",
     inlineImageCount: 0,
@@ -926,6 +928,7 @@ test("WechatMpPublicationMapper skips uploadimg for >1MB PNGs, uploads sequentia
     platform: "wechat_mp",
     externalId: "draft-large-1",
     url: "https://mp.weixin.qq.com/",
+    delivery: "draft",
     coverSource: "post_cover",
     draftAction: "created",
     inlineImageCount: 3,
@@ -980,4 +983,32 @@ test("draft box listing maps media_id, title and update time, and pages by offse
 
   const batch = calls.find((call) => call.pathname === "/cgi-bin/draft/batchget");
   assert.deepEqual(batch.body, { offset: 0, count: 20, no_content: 1 });
+});
+
+test("an unverified account refuses direct publishing instead of silently saving a draft", async (context) => {
+  const { service } = await createFixture(context, {}, async (input) => {
+    throw new Error(`Unexpected call: ${input}`);
+  });
+
+  await service.saveConfig(42, {
+    appId: "wx8fb8580b51eada51",
+    appSecret: "abcdef0123456789abcdef0123456789",
+    accountNickname: "因可-DinQor",
+    accountType: "personal",
+  }, "https://platform.test");
+
+  await assert.rejects(
+    () => service.publish({
+      userId: 42,
+      postId: 142,
+      title: "未认证账号",
+      summary: "",
+      content: "# 正文",
+      category: null,
+      coverImage: null,
+      tags: [],
+      delivery: "published",
+    }),
+    (error) => error.status === 409 && /未认证/.test(error.message),
+  );
 });

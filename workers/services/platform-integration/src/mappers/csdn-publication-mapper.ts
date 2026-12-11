@@ -312,13 +312,13 @@ export class CsdnPublicationMapper implements CsdnPublicationPort, PlatformAccou
 
     const data = root.data;
     if (typeof data === "string" && data === "成功") {
-      return { externalId: `accepted:${input.postId}`, url: originalUrl };
+      return { externalId: `accepted:${input.postId}`, url: originalUrl, delivery: "published" };
     }
     const payload = record(data);
     const id = articleId(payload?.article_id ?? payload?.id);
     const url = typeof payload?.url === "string" ? payload.url.trim() : "";
     if (!id || !url || !safeRemoteUrl(url)) throw new CsdnProviderError(false, "CSDN 发布响应缺少文章信息");
-    return { externalId: id, url };
+    return { externalId: id, url, delivery: "published" };
   }
 
   async remove(credential: Record<string, string>, externalId: string): Promise<void> {

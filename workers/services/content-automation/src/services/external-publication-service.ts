@@ -58,7 +58,11 @@ export class ExternalPublicationService {
     userId: number,
     postId: number,
     platform: ExternalPublicationPlatform,
-    juejinOptions: { categoryId?: string | null; tagIds?: string[] | null } = {},
+    juejinOptions: {
+      categoryId?: string | null;
+      tagIds?: string[] | null;
+      delivery?: "draft" | "published";
+    } = {},
     options: { force?: boolean } = {},
   ): Promise<BlogSyncResult> {
     this.validate(userId, postId, platform);
@@ -134,6 +138,7 @@ export class ExternalPublicationService {
           juejinTagIds: juejinOptions.tagIds,
         } : {}),
         ...(force && existing ? { existingExternalId: existing.externalId } : {}),
+        ...(juejinOptions.delivery ? { delivery: juejinOptions.delivery } : {}),
         post: {
           id: post.id,
           title: post.title,

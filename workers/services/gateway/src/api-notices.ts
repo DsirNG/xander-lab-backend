@@ -502,6 +502,8 @@ CSDN 文章标识非法|Invalid CSDN article identifier
 CSDN 列表参数非法|Invalid CSDN listing parameters
 掘金列表参数非法|Invalid Juejin listing parameters
 公众号列表参数非法|Invalid WeChat MP listing parameters
+当前公众号未认证，只能存草稿箱|This WeChat MP account is unverified, so articles can only be saved as drafts
+CSDN 存草稿尚未验证，暂不可用|Saving a CSDN draft is not verified yet and is unavailable
 读取微信公众号草稿箱请求超时或网络异常|Reading the WeChat MP draft box timed out or the network failed
 站外文章列表暂不可用|External article listing is temporarily unavailable
 站外文章列表返回了无效结果|The external article listing returned an invalid result

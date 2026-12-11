@@ -1,4 +1,5 @@
 import type { PlatformArticlePage } from "./platform-article-page.js";
+import type { PublicationDelivery } from "./publication-delivery.js";
 
 export type WechatMpAccountType = "personal" | "verified";
 export type WechatMpIntegrationMode = "publish_only" | "publish_and_reply";
@@ -30,12 +31,16 @@ export interface WechatMpArticleInput {
   tags: string[];
   /** Draft media_id from an earlier successful sync; when present the draft is updated in place. */
   existingDraftMediaId?: string | null;
+  /** 未指定时沿用账号配置里的 publishAction。 */
+  delivery?: PublicationDelivery;
 }
 
 export interface WechatMpPublicationResult {
   platform: "wechat_mp";
   externalId: string;
   url: string | null;
+  /** 实际落成的形态：草稿箱还是已群发。 */
+  delivery: PublicationDelivery;
   /** Which image became the WeChat cover; "fallback" means a generated placeholder was used. */
   coverSource?: "post_cover" | "inline_image" | "fallback";
   /** Whether an existing draft was overwritten or a new one created. */

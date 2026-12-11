@@ -4,6 +4,7 @@ import type { CsdnPublicationService } from "../services/csdn-publication-servic
 import type { JuejinPublicationService } from "../services/juejin-publication-service.js";
 import type { WechatMpService } from "../services/wechat-mp-service.js";
 import { PlatformCredentialError } from "../services/platform-credential-service.js";
+import { isPublicationDelivery } from "../interfaces/publication-delivery.js";
 import { publicationReadinessResponse } from "../services/platform-publishing-readiness.js";
 
 const PUBLICATION_PATH = /^\/internal\/platform-integration\/blog-posts\/([1-9]\d{0,17})\/sync\/(csdn|juejin|wechat_mp)$/;
@@ -42,6 +43,10 @@ export async function handleInternalPublicationRequest(
   if (!article) return apiError(400, "站外同步文章载荷非法");
   const userId = body.userId;
   if (!Number.isSafeInteger(userId) || (userId as number) < 1) return apiError(400, "站外同步请求参数非法");
+  if (body.delivery !== undefined && body.delivery !== null && !isPublicationDelivery(body.delivery)) {
+    return apiError(400, "站外同步请求参数非法");
+  }
+  const delivery = isPublicationDelivery(body.delivery) ? body.delivery : undefined;
 
   try {
     const owner = userId as number;
@@ -50,30 +55,38 @@ export async function handleInternalPublicationRequest(
         userId: owner, postId,
         title: article.title, summary: article.summary, content: article.content,
         category: article.category, coverImage: article.coverImage, tags: article.tags,
+        ...(delivery ? { delivery } : {}),
       });
-      return jsonResponse({ platform: "csdn", externalId: result.externalId, url: result.url });
+      return jsonResponse({
+        platform: "csdn", externalId: result.externalId, url: result.url, delivery: result.delivery,
+      });
     }
     if (platform === "juejin") {
       const result = await services.juejin.publish({
         userId: owner, postId,
         categoryId: optionalText(body.juejinCategoryId),
         tagIds: optionalTextArray(body.juejinTagIds),
+        ...(delivery ? { delivery } : {}),
         post: {
           id: postId, title: article.title, summary: article.summary, content: article.content,
           category: article.category, categoryName: article.categoryName,
           coverImage: article.coverImage, tags: article.tags,
         },
       });
-      return jsonResponse({ platform: "juejin", externalId: result.externalId, url: result.url });
+      return jsonResponse({
+        platform: "juejin", externalId: result.externalId, url: result.url, delivery: result.delivery,
+      });
     }
     const result = await services.wechat.publish({
       userId: owner, postId,
       title: article.title, summary: article.summary, content: article.content,
       category: article.category, coverImage: article.coverImage, tags: article.tags,
       existingDraftMediaId: optionalText(body.existingExternalId),
+      ...(delivery ? { delivery } : {}),
     });
     return jsonResponse({
       platform: "wechat_mp", externalId: result.externalId, url: result.url,
+      delivery: result.delivery,
       ...(result.coverSource ? { coverSource: result.coverSource } : {}),
       ...(result.draftAction ? { draftAction: result.draftAction } : {}),
       ...(typeof result.inlineImageCount === "number" ? { inlineImageCount: result.inlineImageCount } : {}),

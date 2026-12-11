@@ -17,9 +17,10 @@ type PublishRecordRow = {
   platform: string;
   externalId: string | null;
   url: string | null;
+  delivery?: string | null;
 };
 
-/** 云端同步的产物形态：CSDN 保存即公开，掘金直接发布，公众号推入草稿箱。 */
+/** 历史记录没有 delivery 时按平台默认形态兜底。 */
 const SYNC_KIND: Record<string, ManagedPlatformSync["kind"]> = {
   csdn: "published",
   juejin: "published",
@@ -37,7 +38,7 @@ const SELECT = `SELECT p.id, p.title, p.summary, p.content_inline AS contentInli
   EXISTS(SELECT 1 FROM blog_publish_record r WHERE r.task_id = -p.id
     AND r.platform = 'wechat_mp' AND r.status = 'SUCCEEDED') AS wechatMpSynced,
   (SELECT json_group_array(json_object('id', r.id, 'platform', r.platform,
-      'externalId', r.external_id, 'url', r.url))
+      'externalId', r.external_id, 'url', r.url, 'delivery', r.delivery))
      FROM blog_publish_record r WHERE r.task_id = -p.id AND r.status = 'SUCCEEDED') AS publishRecords,
   (SELECT GROUP_CONCAT(t.name, ',') FROM blog_post_tag pt JOIN blog_tag t ON t.id = pt.tag_id
     WHERE pt.post_id = p.id) AS tagsRaw
@@ -61,7 +62,9 @@ function platformSync(records: string | null): ManagedPlatformSync[] {
     platform: record.platform as ManagedPlatformSync["platform"],
     externalId: record.externalId as string,
     url: record.url,
-    kind: SYNC_KIND[record.platform] ?? null,
+    kind: record.delivery === "draft" || record.delivery === "published"
+      ? record.delivery
+      : SYNC_KIND[record.platform] ?? null,
   }));
 }
 

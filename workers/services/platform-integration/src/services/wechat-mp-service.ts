@@ -295,14 +295,26 @@ export class WechatMpService {
     if (saved.authMode !== "developer_api" || !saved.appId || !saved.appSecret) {
       throw new PlatformCredentialError(409, "请先在发布平台连接中配置微信公众号 AppID 与 AppSecret");
     }
+    const accountType: WechatMpAccountType = saved.accountType === "verified" ? "verified" : "personal";
+    let publishAction: WechatMpPublishAction =
+      accountType === "verified" && saved.publishAction === "freepublish" ? "freepublish" : "draft";
+    if (input.delivery === "draft") {
+      publishAction = "draft";
+    } else if (input.delivery === "published") {
+      // 群发接口只对已认证账号开放，未认证账号无法直接发布。
+      if (accountType !== "verified") {
+        throw new PlatformCredentialError(409, "当前公众号未认证，只能存草稿箱");
+      }
+      publishAction = "freepublish";
+    }
     const credential: WechatMpDeveloperCredential = {
       authMode: "developer_api",
       appId: saved.appId,
       appSecret: saved.appSecret,
       accountNickname: saved.accountNickname,
-      accountType: saved.accountType === "verified" ? "verified" : "personal",
+      accountType,
       integrationMode: saved.integrationMode === "publish_and_reply" ? "publish_and_reply" : "publish_only",
-      publishAction: saved.accountType === "verified" && saved.publishAction === "freepublish" ? "freepublish" : "draft",
+      publishAction,
     };
     try {
       return await this.wechatPort.publishArticle(credential, input);

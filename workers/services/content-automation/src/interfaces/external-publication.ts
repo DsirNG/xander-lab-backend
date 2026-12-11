@@ -1,5 +1,8 @@
 export type ExternalPublicationPlatform = "csdn" | "juejin" | "wechat_mp";
 
+/** 云端投放形态：存草稿还是直接公开。 */
+export type PublicationDelivery = "draft" | "published";
+
 export class ArticleContentTooLargeError extends Error {
   constructor() {
     super("Article content exceeds the Worker delivery limit");
@@ -11,6 +14,8 @@ export interface BlogSyncResult {
   platform: ExternalPublicationPlatform;
   externalId: string;
   url: string | null;
+  /** 实际落成的形态；平台能力不同，可能被服务端拒绝而不是降级。 */
+  delivery?: PublicationDelivery;
   /** Per-attempt receipt details (not persisted): cover source, draft action, and inline image upload counts. */
   coverSource?: "post_cover" | "inline_image" | "fallback";
   draftAction?: "updated" | "created";
@@ -116,6 +121,8 @@ export interface PlatformPublicationPort {
     juejinTagIds?: string[] | null;
     /** Earlier external ID to update in place (WeChat draft media_id). */
     existingExternalId?: string | null;
+    /** 未指定时按平台原有默认形态投放。 */
+    delivery?: PublicationDelivery;
     post: {
       id: number;
       title: string;

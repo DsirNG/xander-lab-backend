@@ -1,4 +1,5 @@
 import type { PlatformArticlePage } from "./platform-article-page.js";
+import type { PublicationDelivery } from "./publication-delivery.js";
 
 export interface CsdnArticleInput {
   userId: number;
@@ -9,11 +10,15 @@ export interface CsdnArticleInput {
   category: string | null;
   coverImage: string | null;
   tags: string[];
+  /** 未指定时沿用平台默认行为：直接发布。 */
+  delivery?: PublicationDelivery;
 }
 
 export interface CsdnPublicationResult {
   externalId: string;
   url: string;
+  /** 实际落成的形态；平台不支持草稿时这里会与请求不同。 */
+  delivery: PublicationDelivery;
 }
 
 export interface CsdnPublicationPort {

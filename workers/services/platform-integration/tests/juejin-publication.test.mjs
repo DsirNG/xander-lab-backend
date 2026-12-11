@@ -50,6 +50,7 @@ test("Juejin publication resolves catalog IDs, shapes its brief, and publishes a
   const result = await service.publish(requestFixture());
   assert.deepEqual(result, {
     platform: "juejin", externalId: "article-987", url: "https://juejin.cn/post/article-987",
+    delivery: "published",
   });
   const create = calls.find((call) => call.input);
   assert.equal(create.input.categoryId, "6809637767543259144");
@@ -217,4 +218,29 @@ test("Juejin controller routes a delete request to the removal path", async () =
   assert.equal(response.status, 200);
   assert.deepEqual(await response.json(), { platform: "juejin", externalId: "7717230298149453878" });
   assert.deepEqual(calls, [{ userId: 42, externalId: "7717230298149453878" }]);
+});
+
+test("Juejin draft delivery stops at the draft and links the editor", async () => {
+  const calls = [];
+  const credentials = { async require() { return { cookie: "sessionid=abc" }; } };
+  const catalog = {
+    async ensureFresh() {},
+    async resolveCategoryId() { return "6809637767543259144"; },
+    async resolveTagId() { return null; },
+  };
+  const provider = {
+    async searchTags() { return []; },
+    async createDraft() { return "draft-777"; },
+    async publishDraft() { calls.push("publish"); return "article-777"; },
+  };
+  const service = new JuejinPublicationService(credentials, catalog, provider);
+  const result = await service.publish(requestFixture({ delivery: "draft" }));
+  assert.deepEqual(result, {
+    platform: "juejin",
+    externalId: "draft-777",
+    url: "https://juejin.cn/editor/drafts/draft-777",
+    delivery: "draft",
+  });
+  // 存草稿绝不能顺手发布出去。
+  assert.deepEqual(calls, []);
 });

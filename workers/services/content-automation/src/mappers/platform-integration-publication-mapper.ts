@@ -147,6 +147,7 @@ export class PlatformIntegrationPublicationMapper implements PlatformPublication
     juejinCategoryId?: string | null;
     juejinTagIds?: string[] | null;
     existingExternalId?: string | null;
+    delivery?: "draft" | "published";
     post: {
       id: number;
       title: string;
@@ -191,6 +192,7 @@ export class PlatformIntegrationPublicationMapper implements PlatformPublication
             juejinTagIds: input.juejinTagIds,
           } : {}),
           ...(input.existingExternalId ? { existingExternalId: input.existingExternalId } : {}),
+          ...(input.delivery ? { delivery: input.delivery } : {}),
         }),
         redirect: "manual",
         signal: AbortSignal.timeout(90_000),
@@ -212,6 +214,7 @@ export class PlatformIntegrationPublicationMapper implements PlatformPublication
         platform: input.platform,
         externalId: data.externalId,
         url: typeof data.url === "string" ? data.url : null,
+        ...(data.delivery === "draft" || data.delivery === "published" ? { delivery: data.delivery } : {}),
         ...(data.coverSource === "post_cover" || data.coverSource === "inline_image" || data.coverSource === "fallback"
           ? { coverSource: data.coverSource } : {}),
         ...(data.draftAction === "updated" || data.draftAction === "created" ? { draftAction: data.draftAction } : {}),

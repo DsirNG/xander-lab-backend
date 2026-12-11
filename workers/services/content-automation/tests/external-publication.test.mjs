@@ -60,11 +60,15 @@ function environment() {
               return { success: true, meta: { changes: 1 } };
             }
             if (sql.startsWith("UPDATE blog_publish_record") && sql.includes("SET status = 'SUCCEEDED'")) {
-              if (state.publication?.status !== "PENDING" || state.publication.attemptToken !== values[7]) {
+              // 绑定顺序：externalId, url, delivery, publishedAt, publishedAt, -postId, userId, platform, attemptToken
+              if (state.publication?.status !== "PENDING" || state.publication.attemptToken !== values[8]) {
                 return { success: true, meta: { changes: 0 } };
               }
-              state.publication = { status: "SUCCEEDED", platform: values[6], externalId: values[0], url: values[1] };
-              if (values[6] === "csdn") state.csdnPublishedToday++;
+              state.publication = {
+                status: "SUCCEEDED", platform: values[7], externalId: values[0], url: values[1],
+                delivery: values[2],
+              };
+              if (values[7] === "csdn") state.csdnPublishedToday++;
               return { success: true, meta: { changes: 1 } };
             }
             if (sql.startsWith("UPDATE blog_publish_record") && sql.includes("SET status = 'FAILED'")) {
@@ -244,6 +248,63 @@ test("only one concurrent request can claim a publication attempt", async () => 
     releasePlatformCall();
     const first = await firstPromise;
     assert.equal(first.status, 200);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("a draft sync forwards the delivery choice and stores the actual form", async () => {
+  const env = environment();
+  const originalFetch = globalThis.fetch;
+  const requests = [];
+  globalThis.fetch = async (input, init = {}) => {
+    const url = new URL(input);
+    requests.push({ url, init });
+    if (url.hostname === "oss.example.test") return new Response("# Article body");
+    if (url.hostname === "platform.example.test") {
+      return Response.json({
+        platform: "juejin",
+        externalId: "draft-555",
+        url: "https://juejin.cn/editor/drafts/draft-555",
+        delivery: "draft",
+      });
+    }
+    throw new Error(`Unexpected host: ${url.hostname}`);
+  };
+
+  try {
+    const response = await contentWorker.fetch(
+      publicationRequest({ userId: 42, postId: 81, delivery: "draft" }),
+      env,
+    );
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), {
+      platform: "juejin",
+      externalId: "draft-555",
+      url: "https://juejin.cn/editor/drafts/draft-555",
+      delivery: "draft",
+    });
+    const forwarded = JSON.parse(requests[1].init.body);
+    assert.equal(forwarded.delivery, "draft");
+    // 账本要记住这次落成的是草稿，而不是按平台默认形态推断。
+    assert.equal(env.state.publication.delivery, "draft");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("an unknown delivery value is rejected before any platform call", async () => {
+  const env = environment();
+  const originalFetch = globalThis.fetch;
+  let called = false;
+  globalThis.fetch = async () => { called = true; return new Response("{}"); };
+  try {
+    const response = await contentWorker.fetch(
+      publicationRequest({ userId: 42, postId: 81, delivery: "publish" }),
+      env,
+    );
+    assert.equal(response.status, 400);
+    assert.equal(called, false);
   } finally {
     globalThis.fetch = originalFetch;
   }

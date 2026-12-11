@@ -23,6 +23,7 @@ interface SyncRow {
   platform: ExternalPublicationPlatform;
   externalId: string;
   url: string | null;
+  delivery?: string | null;
 }
 
 export class D1ContentPublicationMapper implements ContentPublicationRepository {
@@ -69,13 +70,19 @@ export class D1ContentPublicationMapper implements ContentPublicationRepository 
     platform: ExternalPublicationPlatform,
   ): Promise<BlogSyncResult | null> {
     const row = await this.db.prepare(`
-      SELECT platform, external_id AS externalId, url
+      SELECT platform, external_id AS externalId, url, delivery
         FROM blog_publish_record
        WHERE task_id = ? AND user_id = ? AND platform = ? AND status = 'SUCCEEDED'
          AND external_id IS NOT NULL AND external_id <> ''
        ORDER BY id DESC LIMIT 1
     `).bind(-postId, userId, platform).first<SyncRow>();
-    return row ? { platform: row.platform, externalId: row.externalId, url: row.url } : null;
+    if (!row) return null;
+    return {
+      platform: row.platform,
+      externalId: row.externalId,
+      url: row.url,
+      ...(row.delivery === "draft" || row.delivery === "published" ? { delivery: row.delivery } : {}),
+    };
   }
 
   async countCsdnPublishedSince(userId: number, startOfDay: string, startOfNextDay: string): Promise<number> {
@@ -145,13 +152,14 @@ export class D1ContentPublicationMapper implements ContentPublicationRepository 
   }): Promise<boolean> {
     const result = await this.db.prepare(`
       UPDATE blog_publish_record
-         SET status = 'SUCCEEDED', external_id = ?, url = ?, error_code = NULL,
+         SET status = 'SUCCEEDED', external_id = ?, url = ?, delivery = ?, error_code = NULL,
              error_message = NULL, attempt_token = NULL, lease_until = NULL,
              published_at = ?, updated_at = ?
        WHERE task_id = ? AND user_id = ? AND platform = ? AND status = 'PENDING'
          AND attempt_token = ?
     `).bind(
-      input.result.externalId, input.result.url, input.publishedAt, input.publishedAt,
+      input.result.externalId, input.result.url, input.result.delivery ?? null,
+      input.publishedAt, input.publishedAt,
       -input.postId, input.userId, input.platform, input.attemptToken,
     ).run();
     if (!result.success) throw new Error("Unable to store publication result");
