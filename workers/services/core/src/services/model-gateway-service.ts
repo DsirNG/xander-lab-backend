@@ -56,3 +56,25 @@ export async function resolveFeatureModelGateway(
   }
   return { managed: true, candidates };
 }
+
+/**
+ * Resolves model candidates for conversational image editing (`/images/edits`).
+ *
+ * When `blog_agent_image_edit` is explicitly enabled, only its own primary and fallback
+ * slots are used so administrators can pair a chat-based still-image generator with a
+ * dedicated `/images/edits` provider. When disabled, it falls back to `IMAGES_GENERATIONS`
+ * candidates configured under `blog_agent_image` to keep single-slot deployments working.
+ */
+export async function resolveImageEditModelGateway(
+  env: ModelGatewayEnvironment,
+): Promise<AgentModelGatewaySnapshot> {
+  if (env.ADMIN_MODEL_GATEWAY_ENABLED !== "true") return { managed: false, candidates: [] };
+  const mapper = new D1ModelGatewayMapper(env.DB);
+  const editConfig = await mapper.findFeatureConfig("blog_agent_image_edit");
+  const sourceKey = editConfig && editConfig.enabled === 1 ? "blog_agent_image_edit" : "blog_agent_image";
+  const snapshot = await resolveFeatureModelGateway(env, sourceKey);
+  return {
+    ...snapshot,
+    candidates: snapshot.candidates.filter((item) => item.apiStyle === "IMAGES_GENERATIONS"),
+  };
+}

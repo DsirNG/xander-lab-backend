@@ -252,7 +252,7 @@ export class AgentImageService {
     if (source.bytes.byteLength > MAX_EDIT_SOURCE_BYTES) throw new AgentImageError(413, "待修改的图片超过 20MB");
 
     let configured: Awaited<ReturnType<AgentImageModelGateway["candidates"]>>;
-    try { configured = await this.gateway.candidates("png"); }
+    try { configured = await this.gateway.candidates("edit"); }
     catch { throw new AgentImageError(503, "图片生成模型配置暂不可用"); }
     // Chat-style endpoints expose no edit route, so they cannot serve this tool.
     let endpoints = configured.endpoints.filter(endpoint => endpoint.apiStyle === "IMAGES_GENERATIONS");

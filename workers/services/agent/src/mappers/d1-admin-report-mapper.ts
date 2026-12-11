@@ -130,14 +130,14 @@ export class D1AdminReportMapper implements AdminReportRepository {
               AND json_extract(r.data_content,'$.invocationId')=json_extract(e.data_content,'$.invocationId')
             ORDER BY r.id DESC LIMIT 1) AS outcome
         FROM agent_event e JOIN agent_conversation c ON c.id=e.conversation_id
-        WHERE e.event_type='tool_start' AND json_extract(e.data_content,'$.tool')='image_generate'
+        WHERE e.event_type='tool_start' AND json_extract(e.data_content,'$.tool') IN ('image_generate','image_edit')
           AND e.created_at>=? AND e.created_at<?${userFilter}
         ORDER BY e.id DESC LIMIT ? OFFSET ?
       `).bind(...args, q.size, q.offset),
       this.db.prepare(`
         SELECT COUNT(*) AS total FROM agent_event e
         JOIN agent_conversation c ON c.id=e.conversation_id
-        WHERE e.event_type='tool_start' AND json_extract(e.data_content,'$.tool')='image_generate'
+        WHERE e.event_type='tool_start' AND json_extract(e.data_content,'$.tool') IN ('image_generate','image_edit')
           AND e.created_at>=? AND e.created_at<?${userFilter}
       `).bind(...args),
     ]);

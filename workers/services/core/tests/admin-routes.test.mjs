@@ -178,6 +178,53 @@ test("GIF admin configuration persists separately and the internal contract sele
   }
 });
 
+test("Image edit admin configuration falls back to IMAGES_GENERATIONS image slots when off and isolates its own candidates when enabled", async () => {
+  const environment = env();
+  const createdImage = await coreWorker.fetch(await request("/api/admin/model-providers", { method: "POST", body: {
+    name: "StillImage", vendor: "OPENAI_COMPATIBLE", baseUrl: "https://still.example/v1", apiKey: "still-secret-key",
+  } }), environment);
+  const createdEdit = await coreWorker.fetch(await request("/api/admin/model-providers", { method: "POST", body: {
+    name: "EditImage", vendor: "OPENAI_COMPATIBLE", baseUrl: "https://edit.example/v1", apiKey: "edit-secret-key",
+  } }), environment);
+  const stillProviderId = (await createdImage.json()).data.id;
+  const editProviderId = (await createdEdit.json()).data.id;
+
+  // Configure blog_agent_image with CHAT_COMPLETIONS primary + IMAGES_GENERATIONS fallback.
+  const saveStill = await coreWorker.fetch(await request("/api/admin/feature-model-configs/blog_agent_image", { method: "PUT", body: {
+    enabled: true,
+    primaryProviderId: stillProviderId, primaryModel: "chat-draw-v1", primaryApiStyle: "CHAT_COMPLETIONS",
+    fallbackProviderId: stillProviderId, fallbackModel: "gpt-image-still", fallbackApiStyle: "IMAGES_GENERATIONS",
+  } }), environment);
+  assert.equal(saveStill.status, 200);
+
+  const internal = async (body) => (await coreWorker.fetch(new Request("https://core.test/internal/agent/image-model-config", {
+    method: "POST", headers: { "content-type": "application/json", "x-dinqor-service-token": serviceToken }, body: JSON.stringify(body),
+  }), environment)).json();
+
+  // While blog_agent_image_edit is disabled, edit falls back only to IMAGES_GENERATIONS slots of blog_agent_image.
+  const fallbackEdit = await internal({ outputFormat: "edit" });
+  assert.deepEqual(fallbackEdit.candidates.map((c) => c.model), ["gpt-image-still"]);
+
+  for (const primaryApiStyle of ["CHAT_COMPLETIONS", "CHAT_PROMPT", "RESPONSES"]) {
+    const invalid = await coreWorker.fetch(await request("/api/admin/feature-model-configs/blog_agent_image_edit", { method: "PUT", body: {
+      enabled: true, primaryProviderId: editProviderId, primaryModel: "gpt-image-edit-pro", primaryApiStyle,
+    } }), environment);
+    assert.equal(invalid.status, 400);
+  }
+
+  const saveEdit = await coreWorker.fetch(await request("/api/admin/feature-model-configs/blog_agent_image_edit", { method: "PUT", body: {
+    enabled: true, primaryProviderId: editProviderId, primaryModel: "gpt-image-edit-pro", primaryApiStyle: "IMAGES_GENERATIONS",
+  } }), environment);
+  assert.equal(saveEdit.status, 200);
+
+  // Once enabled, edit uses its own dedicated slot without leaking into regular still-image generation.
+  const dedicatedEdit = await internal({ outputFormat: "edit" });
+  assert.deepEqual(dedicatedEdit.candidates.map((c) => c.model), ["gpt-image-edit-pro"]);
+  assert.equal(dedicatedEdit.candidates[0].apiKey, "edit-secret-key");
+  const still = await internal({ outputFormat: "png" });
+  assert.deepEqual(still.candidates.map((c) => c.model), ["chat-draw-v1", "gpt-image-still"]);
+});
+
 test("model providers encrypt keys and never return plaintext or ciphertext", async () => {
   const environment = env();
   const created = await coreWorker.fetch(await request("/api/admin/model-providers", {
@@ -202,7 +249,7 @@ test("feature model settings return stable defaults and enforce slot/provider ru
   const list = await coreWorker.fetch(await request("/api/admin/feature-model-configs"), environment);
   const defaults = (await list.json()).data;
   assert.deepEqual(defaults.map((item) => item.featureKey), [
-    "agent", "blog_agent", "blog_agent_image", "blog_agent_gif", "img2three_vision", "recitation_asr",
+    "agent", "blog_agent", "blog_agent_image", "blog_agent_gif", "blog_agent_image_edit", "img2three_vision", "recitation_asr",
   ]);
   assert.equal(defaults.every((item) => item.enabled === false), true);
 

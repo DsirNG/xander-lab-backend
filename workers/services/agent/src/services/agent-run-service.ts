@@ -867,23 +867,41 @@ export class AgentRunService {
     content: string,
     attachments: unknown[],
   ): Promise<number> {
-    const row = await this.repository.findOwnedConversation(userId, conversationId);
-    if (!row) throw new ResponseError(404, "会话不存在");
-    if (row.status === "running" || row.status === "awaiting_approval") throw new ResponseError(409, "当前会话正在执行或等待审批，请先完成当前操作");
-    let resolvedAttachments: AgentAttachmentReference[] = [];
-    if (attachments.length > 0) {
-      if (!this.attachments) throw new ResponseError(503, "附件服务尚未配置");
-      try {
-        resolvedAttachments = await this.attachments.resolveOwned(userId, attachments);
-      } catch (error) {
-        if (error instanceof AgentAttachmentError) throw new ResponseError(error.status, error.message);
-        throw error;
+    // 失败时上层只会回一句通用 503；这里按阶段留痕，才能分辨卡在读会话、附件还是计费。
+    const stage = { current: "read-conversation" as string };
+    try {
+      const row = await this.repository.findOwnedConversation(userId, conversationId);
+      if (!row) throw new ResponseError(404, "会话不存在");
+      if (row.status === "running" || row.status === "awaiting_approval") throw new ResponseError(409, "当前会话正在执行或等待审批，请先完成当前操作");
+      let resolvedAttachments: AgentAttachmentReference[] = [];
+      if (attachments.length > 0) {
+        stage.current = "resolve-attachments";
+        if (!this.attachments) throw new ResponseError(503, "附件服务尚未配置");
+        try {
+          resolvedAttachments = await this.attachments.resolveOwned(userId, attachments);
+        } catch (error) {
+          if (error instanceof AgentAttachmentError) throw new ResponseError(error.status, error.message);
+          throw error;
+        }
       }
+      stage.current = "billing-ensure-available";
+      if (!await this.billing.ensureAvailable(userId)) throw new ResponseError(402, "积分不足，请先获取积分");
+      stage.current = "claim-conversation";
+      const runVersion = await this.repository.claimTurn(userId, conversationId, content, resolvedAttachments);
+      if (runVersion === null) throw new ResponseError(409, "当前会话正在执行，请稍后重试");
+      return runVersion;
+    } catch (error) {
+      if (!(error instanceof ResponseError)) {
+        console.error("agent.claim-turn.failed", {
+          conversationId,
+          userId,
+          stage: stage.current,
+          errorName: error instanceof Error ? error.name : "UnknownError",
+          errorMessage: error instanceof Error ? error.message : String(error),
+        });
+      }
+      throw error;
     }
-    if (!await this.billing.ensureAvailable(userId)) throw new ResponseError(402, "积分不足，请先获取积分");
-    const runVersion = await this.repository.claimTurn(userId, conversationId, content, resolvedAttachments);
-    if (runVersion === null) throw new ResponseError(409, "当前会话正在执行，请稍后重试");
-    return runVersion;
   }
 
   async executeTurn(
@@ -2013,6 +2031,21 @@ export class AgentRunService {
           const editStart = { tool: toolName, invocationId: editInvocationId, phase: "start", startedAt: editStartedAt, outputType: "image" };
           const editStartId = await appendEvent(conversationId, runVersion, "tool_start", editStart);
           onEvent(editStartId, "tool_start", editStart);
+          let editProgressQueue = Promise.resolve();
+          const sendEditProgress = (progress: number, stage: string) => {
+            editProgressQueue = editProgressQueue.then(async () => {
+              const event = { tool: toolName, invocationId: editInvocationId, outputType: "image", progress, estimated: progress < 100, stage, startedAt: editStartedAt };
+              const id = await appendEvent(conversationId, runVersion, "tool_progress", event);
+              onEvent(id, "tool_progress", event);
+            });
+            return editProgressQueue;
+          };
+          await sendEditProgress(5, "generating");
+          const editStartedMs = Date.now();
+          const editProgressTimer = setInterval(() => {
+            const progress = Math.min(90, Math.floor(5 + 85 * (1 - Math.exp(-(Date.now() - editStartedMs) / 35_000))));
+            void sendEditProgress(progress, "generating").catch(() => {});
+          }, 2_000);
           let editResult: Record<string, unknown>;
           try {
             editResult = await this.images.edit(userId, conversationId, runVersion, {
@@ -2020,17 +2053,24 @@ export class AgentRunService {
               prompt: typeof editInput.prompt === "string" ? editInput.prompt : "",
               ...(typeof editInput.model === "string" ? { model: editInput.model } : {}),
             }, async (preview) => {
+              clearInterval(editProgressTimer);
               // Preview bytes stay on the live connection; only durable URLs enter D1.
               onEvent(0, "image_preview", { tool: toolName, invocationId: editInvocationId, result: preview });
+              await sendEditProgress(100, "generated");
             }, ensureActive);
           } catch (error) {
+            clearInterval(editProgressTimer);
+            await editProgressQueue.catch(() => {});
             const message = error instanceof AgentImageError ? error.message : "图片编辑失败，请重试。";
             const failure = { tool: toolName, invocationId: editInvocationId, error: message };
             const failureId = await appendEvent(conversationId, runVersion, "tool_error", failure);
             onEvent(failureId, "tool_error", failure);
             if (error instanceof AgentImageError) throw new ResponseError(error.status, message);
             throw error;
+          } finally {
+            clearInterval(editProgressTimer);
           }
+          await sendEditProgress(100, "completed");
           const editToolEvent = { tool: toolName, invocationId: editInvocationId, result: editResult };
           const editToolEventId = await appendEvent(conversationId, runVersion, "tool_result", editToolEvent);
           onEvent(editToolEventId, "tool_result", editToolEvent);
@@ -2077,7 +2117,7 @@ export class AgentRunService {
             image = savedImage;
           } else if (source === "latest_generated") {
             if (!this.images) throw new ResponseError(503, "图片素材服务尚未配置");
-            const generated = [...recentResults, ...runToolResults].reverse().find(item => isRecord(item) && item.tool === "image_generate" && isRecord(item.result) && Number.isSafeInteger(item.result.assetId));
+            const generated = [...recentResults, ...runToolResults].reverse().find(item => isRecord(item) && (item.tool === "image_generate" || item.tool === "image_edit") && isRecord(item.result) && Number.isSafeInteger(item.result.assetId));
             if (!isRecord(generated) || !isRecord(generated.result)) throw new ResponseError(400, "当前会话没有可重新发送的用户图片");
             try { image = await this.images.findOwned(userId, generated.result.assetId); }
             catch (error) {

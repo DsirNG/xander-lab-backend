@@ -7,5 +7,5 @@ export interface AgentImageModelEndpoint {
 }
 
 export interface AgentImageModelGateway {
-  candidates(outputFormat?: "png" | "gif"): Promise<{ managed: boolean; endpoints: AgentImageModelEndpoint[] }>;
+  candidates(outputFormat?: "png" | "gif" | "edit"): Promise<{ managed: boolean; endpoints: AgentImageModelEndpoint[] }>;
 }

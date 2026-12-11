@@ -368,6 +368,22 @@ MCP 服务器重定向已拒绝|The MCP server redirect was rejected
 图片已经保存到素材库，但积分扣费记录失败|The image was saved, but its points charge could not be recorded
 图片素材 ID 无效|Invalid image asset ID
 找不到属于当前用户的图片素材|No image asset belonging to you was found
+图片编辑参数无效|Invalid image edit parameters
+图片编辑工具缺少有效参数 prompt|The image edit tool requires a valid prompt
+读取待修改的图片失败|The source image could not be read
+找不到要修改的图片|No image to edit was found
+待修改的图片超过 20MB|The source image exceeds 20MB
+图片编辑模型尚未配置|The image edit model is not configured
+图片编辑功能只支持 IMAGES_GENERATIONS 接口风格|Image editing only supports the IMAGES_GENERATIONS API style
+指定的模型未配置图片编辑能力|The requested model is not configured for image editing
+图片编辑模型调用失败，请检查图片模型接口配置或供应商状态|Image editing failed. Check the model API configuration or provider status
+图片编辑服务尚未配置|The image edit service is not configured
+当前会话没有可修改的用户图片，请先上传原图|This conversation has no uploaded image to edit. Upload the original image first
+当前会话没有可修改的已生成图片|This conversation has no generated image to edit
+image_edit 缺少有效的 asset_id|The image_edit tool requires a valid asset_id
+image_edit 的 image_source 参数无效|Invalid image_source parameter for image_edit
+请同时提供待修改图片和掩膜|Provide both the source image and its mask
+图片编辑失败，请重试。|Image editing failed. Please try again.
 MCP 端点地址格式不正确|Invalid MCP endpoint URL format
 MCP 端点必须是无内嵌凭据的公网 HTTPS URL|The MCP endpoint must be a public HTTPS URL without embedded credentials
 MCP 端点必须使用公网 DNS 主机名|The MCP endpoint must use a public DNS hostname

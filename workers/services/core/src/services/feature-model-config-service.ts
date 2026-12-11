@@ -4,7 +4,7 @@ import type {
   FeatureModelConfigRepository,
 } from "../interfaces/feature-model-config-repository.js";
 
-export const MODEL_FEATURES = ["agent", "blog_agent", "blog_agent_image", "blog_agent_gif", "img2three_vision", "recitation_asr"];
+export const MODEL_FEATURES = ["agent", "blog_agent", "blog_agent_image", "blog_agent_gif", "blog_agent_image_edit", "img2three_vision", "recitation_asr"];
 const API_STYLES = ["IMAGES_GENERATIONS", "CHAT_COMPLETIONS", "CHAT_PROMPT", "RESPONSES", "DASHSCOPE_ASR"];
 
 export type FeatureModelConfigResult =
@@ -39,6 +39,10 @@ export class FeatureModelConfigService {
       .some(style => style && style !== "IMAGES_GENERATIONS")) {
       return { kind: "invalid", message: "GIF 生成功能只支持 IMAGES_GENERATIONS 接口风格" };
     }
+    if (input.featureKey === "blog_agent_image_edit" && [input.primaryApiStyle, input.fallbackApiStyle]
+      .some(style => style && style !== "IMAGES_GENERATIONS")) {
+      return { kind: "invalid", message: "图片编辑功能只支持 IMAGES_GENERATIONS 接口风格" };
+    }
     const styles = [input.primaryApiStyle, input.fallbackApiStyle];
     for (const style of styles) {
       if (style && !API_STYLES.includes(style)) {
@@ -47,7 +51,7 @@ export class FeatureModelConfigService {
       if (style && input.featureKey === "blog_agent_image" && style === "RESPONSES") {
         return { kind: "invalid", message: "图片生成功能不支持 RESPONSES 接口风格" };
       }
-      if (style && !["blog_agent_image", "blog_agent_gif"].includes(input.featureKey) && ["IMAGES_GENERATIONS", "CHAT_PROMPT"].includes(style)) {
+      if (style && !["blog_agent_image", "blog_agent_gif", "blog_agent_image_edit"].includes(input.featureKey) && ["IMAGES_GENERATIONS", "CHAT_PROMPT"].includes(style)) {
         return { kind: "invalid", message: "文本功能不支持图片专用接口风格" };
       }
       if (style && input.featureKey === "recitation_asr" && style !== "DASHSCOPE_ASR") {

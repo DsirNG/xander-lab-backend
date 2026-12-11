@@ -213,7 +213,8 @@ export class HttpModelProbeMapper implements ModelProbePort {
       || !host.includes(".") || host.endsWith(".local") || host.endsWith(".localhost")
       || host.endsWith(".internal") || host.includes(":") || /^[\d.]+$/.test(host)) return result(false, "invalid_url");
     const gif = input.featureKey === "blog_agent_gif";
-    const image = input.featureKey === "blog_agent_image" || gif;
+    const imageEdit = input.featureKey === "blog_agent_image_edit";
+    const image = input.featureKey === "blog_agent_image" || gif || imageEdit;
     const vision = input.featureKey === "img2three_vision";
     const style = input.apiStyle;
     if (gif && (style !== "IMAGES_GENERATIONS" || !Number.isInteger(input.frameCount ?? 9) || (input.frameCount ?? 9) < 2 || (input.frameCount ?? 9) > 16

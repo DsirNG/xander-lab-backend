@@ -6,6 +6,7 @@ import type { IdentityAuthService } from "../services/identity-auth-service.js";
 import {
   resolveAgentModelGateway,
   resolveFeatureModelGateway,
+  resolveImageEditModelGateway,
   type ModelGatewayEnvironment,
 } from "../services/model-gateway-service.js";
 
@@ -23,8 +24,11 @@ export async function handleInternalAgentModelConfig(
   if (url.pathname === "/internal/agent/image-model-config") {
     const body = await readJsonObject(request, 1024);
     if (body instanceof Response) return body;
-    if (body.outputFormat !== undefined && !["png", "gif"].includes(String(body.outputFormat))) {
+    if (body.outputFormat !== undefined && !["png", "gif", "edit"].includes(String(body.outputFormat))) {
       return apiError(400, "图片输出格式不支持");
+    }
+    if (body.outputFormat === "edit") {
+      return jsonResponse(await resolveImageEditModelGateway(env));
     }
     const gif = body.outputFormat === "gif";
     const result = await resolveFeatureModelGateway(env, gif ? "blog_agent_gif" : "blog_agent_image");

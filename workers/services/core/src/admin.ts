@@ -448,7 +448,7 @@ async function modelProbe(request: Request, env: AdminEnvironment, url: URL, pro
     return jsonResponse({ code: 200, message: result.ok ? "测试通过" : "测试未通过", data: result });
   }
   if (featureKey) {
-    const styles = featureKey === "blog_agent_gif" ? ["IMAGES_GENERATIONS"] : featureKey === "recitation_asr" ? ["DASHSCOPE_ASR"] : featureKey === "blog_agent_image"
+    const styles = featureKey === "blog_agent_gif" || featureKey === "blog_agent_image_edit" ? ["IMAGES_GENERATIONS"] : featureKey === "recitation_asr" ? ["DASHSCOPE_ASR"] : featureKey === "blog_agent_image"
       ? ["IMAGES_GENERATIONS", "CHAT_COMPLETIONS", "CHAT_PROMPT"] : ["CHAT_COMPLETIONS", "RESPONSES"];
     if (!MODEL_FEATURES.includes(featureKey) || !providerId || !model || model.length > 100 || !apiStyle || !styles.includes(apiStyle)) return apiError(400, "请完整填写供应商、模型和接口风格");
   }

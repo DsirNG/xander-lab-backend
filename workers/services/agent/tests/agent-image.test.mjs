@@ -286,13 +286,14 @@ test("Image edit refuses chat-style endpoints because they expose no edit route"
   });
 });
 
-test("Image edit reads the owned source, saves the result and charges it", async () => {
+test("Image edit reads the owned source, requests edit capability candidates, saves the result and charges it", async () => {
   const endpoint = { providerId: 8, baseUrl: "https://models.example/v1", apiKey: "k",
     model: "gpt-image-2.5-flare", apiStyle: "IMAGES_GENERATIONS" };
+  let requestedMode;
   let edited;
   let charged;
   const service = new AgentImageService(
-    { async candidates() { return { managed: true, endpoints: [endpoint] }; } },
+    { async candidates(mode) { requestedMode = mode; return { managed: true, endpoints: [endpoint] }; } },
     {
       async generate() { throw new Error("generate must not be used for an edit"); },
       async edit(_endpoint, input) {
@@ -316,12 +317,50 @@ test("Image edit reads the owned source, saves the result and charges it", async
     { async chargeTokens(input) { charged = input; } },
   );
   const result = await service.edit(42, 229, 3, { imageAssetId: 55, prompt: "erase the red answers" });
+  assert.equal(requestedMode, "edit");
   assert.equal(edited.image.bytes.byteLength, 3);
   assert.equal(edited.prompt, "erase the red answers");
   assert.equal(result.assetId, 77);
   assert.equal(charged.bizKey, "agent-image:77");
   assert.equal(charged.inputTokens, 5);
   assert.equal(charged.outputTokens, 7);
+});
+
+test("CoreAgentImageModelMapper passes edit mode to Core and restricts local fallback to IMAGES_GENERATIONS", async () => {
+  let receivedBody;
+  const managed = new CoreAgentImageModelMapper({
+    CORE_SERVICE_URL: "https://core.example",
+    CORE_SERVICE_TOKEN: "secret",
+    CORE_SERVICE: {
+      async fetch(req) {
+        receivedBody = await req.json();
+        return Response.json({
+          managed: true,
+          candidates: [{ providerId: 3, baseUrl: "https://models.example/v1", apiKey: "k", model: "gpt-image-edit", apiStyle: "IMAGES_GENERATIONS" }],
+        });
+      },
+    },
+  });
+  const resolved = await managed.candidates("edit");
+  assert.deepEqual(receivedBody, { outputFormat: "edit" });
+  assert.equal(resolved.endpoints[0].model, "gpt-image-edit");
+
+  const localChat = new CoreAgentImageModelMapper({
+    AGENT_IMAGE_MODEL_BASE_URL: "https://models.example/v1",
+    AGENT_IMAGE_MODEL_API_KEY: "k",
+    AGENT_IMAGE_MODEL_NAME: "chat-image",
+    AGENT_IMAGE_MODEL_API_STYLE: "CHAT_COMPLETIONS",
+  });
+  assert.equal((await localChat.candidates("png")).endpoints.length, 1);
+  assert.equal((await localChat.candidates("edit")).endpoints.length, 0);
+
+  const localImages = new CoreAgentImageModelMapper({
+    AGENT_IMAGE_MODEL_BASE_URL: "https://models.example/v1",
+    AGENT_IMAGE_MODEL_API_KEY: "k",
+    AGENT_IMAGE_MODEL_NAME: "gpt-image-local",
+    AGENT_IMAGE_MODEL_API_STYLE: "IMAGES_GENERATIONS",
+  });
+  assert.equal((await localImages.candidates("edit")).endpoints.length, 1);
 });
 
 test("Image edit reports a missing source image instead of calling the provider", async () => {

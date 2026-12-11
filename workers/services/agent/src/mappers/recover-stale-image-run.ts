@@ -90,7 +90,7 @@ export async function recoverStaleImageRun(
       AND EXISTS (SELECT 1 FROM agent_event e WHERE e.conversation_id = agent_conversation.id
         AND e.run_version = agent_conversation.run_version AND e.event_type = 'tool_start'
         AND json_valid(e.data_content)
-        AND json_extract(e.data_content, '$.tool') IN ('image_generate', 'prepare_presentation_image'))
+        AND json_extract(e.data_content, '$.tool') IN ('image_generate', 'image_edit', 'prepare_presentation_image'))
       AND NOT EXISTS (SELECT 1 FROM agent_event e WHERE e.conversation_id = agent_conversation.id
         AND e.run_version = agent_conversation.run_version AND e.event_type <> 'error' AND e.created_at >= ?)`;
     const imageParams = [row.id, row.userId, row.runVersion, imageCutoff, imageCutoff];
@@ -131,7 +131,7 @@ export async function recoverStaleImageRun(
       SELECT 1 FROM agent_event s WHERE s.conversation_id = agent_conversation.id
         AND s.run_version = agent_conversation.run_version AND s.event_type = 'tool_start'
         AND json_valid(s.data_content)
-        AND json_extract(s.data_content, '$.tool') IN ('image_generate', 'prepare_presentation_image', 'blog_generate')
+        AND json_extract(s.data_content, '$.tool') IN ('image_generate', 'image_edit', 'prepare_presentation_image', 'blog_generate')
         AND s.created_at >= ?
         AND NOT EXISTS (
           SELECT 1 FROM agent_event r WHERE r.conversation_id = s.conversation_id
