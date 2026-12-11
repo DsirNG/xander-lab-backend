@@ -293,6 +293,39 @@ test("a draft sync forwards the delivery choice and stores the actual form", asy
   }
 });
 
+test("CSDN draft delivery is forwarded and stored instead of assuming the platform default", async () => {
+  const env = environment();
+  const originalFetch = globalThis.fetch;
+  const requests = [];
+  globalThis.fetch = async (input, init = {}) => {
+    const url = new URL(input);
+    requests.push({ url, init });
+    if (url.hostname === "oss.example.test") return new Response("# Article body");
+    if (url.hostname === "platform.example.test") {
+      return Response.json({
+        platform: "csdn",
+        externalId: "172237936",
+        url: "https://mp.csdn.net/mp_blog/creation/editor/172237936",
+        delivery: "draft",
+      });
+    }
+    throw new Error(`Unexpected host: ${url.hostname}`);
+  };
+  try {
+    const response = await contentWorker.fetch(
+      publicationRequest({ userId: 42, postId: 81, delivery: "draft" }, contentToken, "csdn"),
+      env,
+    );
+    assert.equal(response.status, 200);
+    assert.equal((await response.json()).delivery, "draft");
+    // delivery 不是掘金专属参数，CSDN 和公众号也必须原样转发。
+    assert.equal(JSON.parse(requests[1].init.body).delivery, "draft");
+    assert.equal(env.state.publication.delivery, "draft");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test("an unknown delivery value is rejected before any platform call", async () => {
   const env = environment();
   const originalFetch = globalThis.fetch;
