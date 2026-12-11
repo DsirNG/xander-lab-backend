@@ -36,6 +36,8 @@ export class ContentBlogPublicationMapper implements PlatformBlogSyncPort {
             juejinCategoryId: input.juejinCategoryId,
             juejinTagIds: input.juejinTagIds,
           } : {}),
+          ...(input.delivery ? { delivery: input.delivery } : {}),
+          ...(input.force ? { force: true } : {}),
         }),
         redirect: "manual",
         signal: AbortSignal.timeout(90_000),
@@ -64,10 +66,15 @@ export class ContentBlogPublicationMapper implements PlatformBlogSyncPort {
       || !payload.externalId.trim() || (payload.url !== null && payload.url !== undefined && typeof payload.url !== "string")) {
       throw new PlatformBlogSyncError(502, "Content 发布服务返回了无效结果");
     }
+    const payloadDelivery = payload.delivery;
+    const delivery: "draft" | "published" | undefined =
+      payloadDelivery === "draft" || payloadDelivery === "published" ? payloadDelivery : undefined;
     return {
       platform: input.platform,
       externalId: payload.externalId,
       url: typeof payload.url === "string" ? payload.url : null,
+      // 形态由服务端账本决定，前端拿它判断这次落的是草稿还是已发布。
+      ...(delivery ? { delivery } : {}),
     };
   }
 

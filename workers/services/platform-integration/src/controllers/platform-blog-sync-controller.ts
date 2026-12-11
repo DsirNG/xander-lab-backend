@@ -1,5 +1,6 @@
 import { apiError, jsonResponse } from "@dinqor/worker-runtime";
 import { PlatformBlogSyncError } from "../interfaces/platform-blog-sync.js";
+import type { SyncableBlogPlatform } from "../interfaces/platform-blog-sync.js";
 import type { PlatformBlogSyncService } from "../services/platform-blog-sync-service.js";
 
 const MAX_BODY_BYTES = 8 * 1024;
@@ -14,7 +15,21 @@ function parseUserId(value: string | null): number | null {
   return Number.isSafeInteger(parsed) ? parsed : null;
 }
 
-async function readJuejinOptions(request: Request): Promise<{ categoryId?: string | null; tagIds?: string[] | null } | Response> {
+/**
+ * 读取同步选项。
+ *
+ * <p>投放形态和重新同步对三个平台都有效，所以不能只对掘金解析 body：早先只读掘金的分类/标签，
+ * 结果前端选的「存草稿」和「重新同步」在这条公开入口上被静默丢掉，请求退化成平台默认形态。</p>
+ */
+async function readSyncOptions(
+  request: Request,
+  platform: SyncableBlogPlatform,
+): Promise<{
+  juejinCategoryId?: string | null;
+  juejinTagIds?: string[] | null;
+  delivery?: "draft" | "published";
+  force?: boolean;
+} | Response> {
   const declared = request.headers.get("content-length");
   if (declared && (!/^\d+$/.test(declared) || Number(declared) > MAX_BODY_BYTES)) {
     return apiError(413, "请求内容过大");
@@ -43,6 +58,23 @@ async function readJuejinOptions(request: Request): Promise<{ categoryId?: strin
   try { value = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)) as unknown; }
   catch { return apiError(400, "请求内容格式不正确"); }
   if (!isObject(value)) return apiError(400, "请求内容格式不正确");
+
+  const delivery = value.delivery;
+  if (delivery !== undefined && delivery !== null && delivery !== "draft" && delivery !== "published") {
+    return apiError(400, "站外同步请求参数非法");
+  }
+  const force = value.force;
+  if (force !== undefined && typeof force !== "boolean") {
+    return apiError(400, "站外同步请求参数非法");
+  }
+  const normalizedDelivery: "draft" | "published" | undefined =
+    delivery === "draft" || delivery === "published" ? delivery : undefined;
+  const shared = {
+    ...(normalizedDelivery ? { delivery: normalizedDelivery } : {}),
+    ...(force === true ? { force: true as const } : {}),
+  };
+  if (platform !== "juejin") return shared;
+
   const categoryId = value.juejinCategoryId;
   const tagIds = value.juejinTagIds;
   if (categoryId !== undefined && categoryId !== null
@@ -51,8 +83,9 @@ async function readJuejinOptions(request: Request): Promise<{ categoryId?: strin
     && (!Array.isArray(tagIds) || tagIds.length > 50
       || tagIds.some((tag) => typeof tag !== "string" || tag.length > 200))) return apiError(400, "掘金标签参数非法");
   return {
-    categoryId: categoryId as string | null | undefined,
-    tagIds: tagIds as string[] | null | undefined,
+    ...shared,
+    juejinCategoryId: categoryId as string | null | undefined,
+    juejinTagIds: tagIds as string[] | null | undefined,
   };
 }
 
@@ -77,7 +110,7 @@ export async function handlePlatformBlogSyncRequest(
     if (request.method === "DELETE") {
       return success(await service.unsync({ userId, postId, platform }));
     }
-    const options = platform === "juejin" ? await readJuejinOptions(request) : {};
+    const options = await readSyncOptions(request, platform);
     if (options instanceof Response) return options;
     return success(await service.sync({ userId, postId, platform, ...options }));
   } catch (error) {

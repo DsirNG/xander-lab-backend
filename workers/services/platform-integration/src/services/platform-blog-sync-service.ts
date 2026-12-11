@@ -1,4 +1,9 @@
-import { PlatformBlogSyncError, type PlatformBlogSyncPort, type SyncableBlogPlatform } from "../interfaces/platform-blog-sync.js";
+import {
+  PlatformBlogSyncError,
+  type PlatformBlogSyncPort,
+  type SyncableBlogPlatform,
+  type SyncDelivery,
+} from "../interfaces/platform-blog-sync.js";
 
 export class PlatformBlogSyncService {
   constructor(private readonly publication: PlatformBlogSyncPort) {}
@@ -9,10 +14,14 @@ export class PlatformBlogSyncService {
     platform: SyncableBlogPlatform;
     juejinCategoryId?: string | null;
     juejinTagIds?: string[] | null;
+    delivery?: SyncDelivery;
+    force?: boolean;
   }) {
     if (!Number.isSafeInteger(input.userId) || input.userId < 1
       || !Number.isSafeInteger(input.postId) || input.postId < 1
-      || (input.platform !== "csdn" && input.platform !== "juejin" && input.platform !== "wechat_mp")) {
+      || (input.platform !== "csdn" && input.platform !== "juejin" && input.platform !== "wechat_mp")
+      || (input.delivery !== undefined && input.delivery !== "draft" && input.delivery !== "published")
+      || (input.force !== undefined && typeof input.force !== "boolean")) {
       throw new PlatformBlogSyncError(400, "站外同步请求参数非法");
     }
     if (input.platform === "juejin") {

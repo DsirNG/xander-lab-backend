@@ -29,9 +29,10 @@ test("public CSDN and Juejin sync routes use the Gateway owner and Content publi
     body: { juejinCategoryId: "6809637767543259144", juejinTagIds: ["6809640407484334093"] },
   }), service);
   assert.equal(juejin.status, 200);
+  // 字段名必须是 service 认识的那两个；曾经这里回的是 categoryId/tagIds，掘金分类和标签一直是空的。
   assert.deepEqual(calls[1], {
     userId: 42, postId: 81, platform: "juejin",
-    categoryId: "6809637767543259144", tagIds: ["6809640407484334093"],
+    juejinCategoryId: "6809637767543259144", juejinTagIds: ["6809640407484334093"],
   });
 
   const malformed = await handlePlatformBlogSyncRequest(request("/api/blog/posts/81/sync/juejin", {
@@ -39,6 +40,40 @@ test("public CSDN and Juejin sync routes use the Gateway owner and Content publi
   }), service);
   assert.equal(malformed.status, 400);
   assert.equal(calls.length, 2);
+});
+
+test("public sync forwards the delivery and force chosen in the modal", async () => {
+  const calls = [];
+  const service = new PlatformBlogSyncService({
+    async sync(input) {
+      calls.push(input);
+      return { platform: input.platform, externalId: "draft-9", url: null, delivery: "draft" };
+    },
+  });
+  for (const platform of ["csdn", "juejin", "wechat_mp"]) {
+    const response = await handlePlatformBlogSyncRequest(request(`/api/blog/posts/81/sync/${platform}`, {
+      body: { delivery: "draft", force: true },
+    }), service);
+    assert.equal(response.status, 200);
+    const payload = await response.json();
+    assert.equal(payload.data.delivery, "draft");
+  }
+  // 三个平台都要带，不能只对掘金解析 body。
+  assert.deepEqual(calls.map((call) => [call.platform, call.delivery, call.force]), [
+    ["csdn", "draft", true],
+    ["juejin", "draft", true],
+    ["wechat_mp", "draft", true],
+  ]);
+
+  const badDelivery = await handlePlatformBlogSyncRequest(request("/api/blog/posts/81/sync/csdn", {
+    body: { delivery: "scheduled" },
+  }), service);
+  assert.equal(badDelivery.status, 400);
+  const badForce = await handlePlatformBlogSyncRequest(request("/api/blog/posts/81/sync/csdn", {
+    body: { force: "yes" },
+  }), service);
+  assert.equal(badForce.status, 400);
+  assert.equal(calls.length, 3);
 });
 
 test("Content publication mapper protects the cross-account route and validates provider results", async () => {
@@ -66,6 +101,36 @@ test("Content publication mapper protects the cross-account route and validates 
     ...env, CONTENT_AUTOMATION_SERVICE_URL: "http://content.example.test",
   }, async () => { throw new Error("must not make an insecure request"); });
   await assert.rejects(insecure.sync({ userId: 42, postId: 81, platform: "csdn" }), /HTTPS/);
+});
+
+test("Content publication mapper carries delivery and force into the ledger call", async () => {
+  const requests = [];
+  const env = {
+    CONTENT_AUTOMATION_SERVICE_URL: "https://content.example.test",
+    CONTENT_AUTOMATION_SERVICE_TOKEN: "private-content-token",
+  };
+  const mapper = new ContentBlogPublicationMapper(env, async (url, init) => {
+    requests.push({ url, init });
+    return Response.json({
+      platform: "juejin", externalId: "draft-81", url: null, delivery: "draft",
+    });
+  });
+  const result = await mapper.sync({
+    userId: 42, postId: 81, platform: "juejin", delivery: "draft", force: true,
+  });
+  // 形态要从下游带回来，前端靠它判断这次落的是草稿还是已发布。
+  assert.equal(result.delivery, "draft");
+  assert.deepEqual(JSON.parse(requests[0].init.body), {
+    userId: 42, postId: 81, delivery: "draft", force: true,
+  });
+
+  const plain = await new ContentBlogPublicationMapper(env, async (url, init) => {
+    requests.push({ url, init });
+    return Response.json({ platform: "csdn", externalId: "1", url: "https://blog.csdn.net/x/article/details/1" });
+  }).sync({ userId: 42, postId: 81, platform: "csdn" });
+  // 没指定形态时不能凭空补一个，否则会把平台默认值盖掉。
+  assert.equal("delivery" in plain, false);
+  assert.deepEqual(JSON.parse(requests[1].init.body), { userId: 42, postId: 81 });
 });
 
 test("Content ownership, cooldown, and provider failures keep their HTTP status", async () => {
