@@ -864,6 +864,10 @@ GitHub Actions 触发地址发生重定向，已拒绝转发凭据|The GitHub Ac
 更新微信公众号草稿请求超时或网络异常|Updating the WeChat Official Account draft timed out or encountered a network error
 仅微信公众号支持更新已同步的草稿；CSDN 与掘金重复同步会产生重复文章|Only WeChat Official Account drafts can be updated after syncing; re-syncing to CSDN or Juejin would create duplicate articles
 目前仅微信公众号支持更新已同步的草稿；CSDN 与掘金重复同步会产生重复文章|Currently only WeChat Official Account drafts can be updated after syncing; re-syncing to CSDN or Juejin would create duplicate articles
+该同步工具只支持微信公众号原地更新；掘金请按草稿形态同步，CSDN 重复同步会新增一篇公开文章|This sync tool only supports in-place updates for WeChat Official Account drafts; sync Juejin as a draft, and re-syncing CSDN adds another public article
+CSDN 重复同步会新增一篇公开文章，暂不支持原地更新|Re-syncing to CSDN adds another public article, so in-place updates are not supported
+掘金只有草稿支持原地更新，已发布文章请先在平台侧处理|Only Juejin drafts support in-place updates; handle published articles on the platform first
+该文章在掘金已发布，不能改写为草稿；请先取消同步再重新存草稿|This article is already published on Juejin and cannot be turned back into a draft; cancel the sync first and then save a new draft
 微信公众号未返回草稿 ID|WeChat Official Account did not return a draft ID
 提交微信公众号正式发表请求失败|Failed to submit the WeChat Official Account publication request
 微信公众号接口响应过大|The WeChat Official Account API response is too large
@@ -943,6 +947,7 @@ AI 回复提示词长度不能超过 1000 个字符|The AI reply prompt must not
 插件服务商暂时不可用，请稍后重试|The plugin provider is temporarily unavailable. Please try again later
 无法读取插件凭据，请在插件页重新连接|The plugin credentials could not be read. Reconnect it on the plugins page
 CSDN 存草稿响应缺少文章信息|The CSDN draft response is missing article information
+掘金草稿标识无效|Invalid Juejin draft identifier
 `.trim().split("\n").map(line => {
   const separator = line.indexOf("|");
   return [line.slice(0, separator), line.slice(separator + 1)];

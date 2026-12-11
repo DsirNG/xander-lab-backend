@@ -3,7 +3,10 @@ import test from "node:test";
 import { ExternalPublicationService } from "../.test-build/services/external-publication-service.js";
 import { PlatformPublicationError } from "../.test-build/mappers/platform-integration-publication-mapper.js";
 
-function harness({ publishImpl, publishedToday = 0, alreadySynced = true, now } = {}) {
+function harness({
+  publishImpl, publishedToday = 0, alreadySynced = true, now,
+  recordPlatform = "wechat_mp", recordDelivery,
+} = {}) {
   const state = {
     record: {
       status: alreadySynced ? "SUCCEEDED" : "NONE",
@@ -19,7 +22,10 @@ function harness({ publishImpl, publishedToday = 0, alreadySynced = true, now } 
     },
     async findSucceeded() {
       return state.record.status === "SUCCEEDED"
-        ? { platform: "wechat_mp", externalId: state.record.externalId, url: state.record.url } : null;
+        ? {
+          platform: recordPlatform, externalId: state.record.externalId, url: state.record.url,
+          ...(recordDelivery ? { delivery: recordDelivery } : {}),
+        } : null;
     },
     async countCsdnPublishedSince(userId, startOfDay, startOfNextDay) {
       state.windows.push([startOfDay, startOfNextDay]);
@@ -77,10 +83,44 @@ test("a failed forced update restores the earlier successful record instead of m
   assert.equal(state.record.externalId, "old-draft-id");
 });
 
-test("force is rejected for CSDN and Juejin because re-publishing would duplicate articles", async () => {
+test("force is rejected for CSDN because re-publishing would duplicate a public article", async () => {
   const { service, state } = harness();
   await assert.rejects(service.sync(1, 132, "csdn", {}, { force: true }), (error) => error.status === 400);
-  await assert.rejects(service.sync(1, 132, "juejin", {}, { force: true }), (error) => error.status === 400);
+  assert.equal(state.publishCalls.length, 0);
+});
+
+test("forced Juejin draft sync overwrites the recorded draft instead of publishing again", async () => {
+  const { service, state } = harness({
+    recordPlatform: "juejin",
+    recordDelivery: "draft",
+    publishImpl: (input) => ({
+      platform: "juejin", externalId: input.existingExternalId, url: null, delivery: "draft",
+    }),
+  });
+  const result = await service.sync(1, 132, "juejin", { delivery: "draft" }, { force: true });
+  assert.equal(state.publishCalls.length, 1);
+  assert.equal(state.publishCalls[0].existingExternalId, "old-draft-id");
+  assert.equal(state.publishCalls[0].delivery, "draft");
+  assert.equal(result.externalId, "old-draft-id");
+  assert.equal(result.delivery, "draft");
+});
+
+test("forced Juejin sync without a draft delivery is still refused", async () => {
+  const { service, state } = harness({ recordPlatform: "juejin", recordDelivery: "published" });
+  await assert.rejects(
+    service.sync(1, 132, "juejin", { delivery: "published" }, { force: true }),
+    (error) => error.status === 400 && error.code === "FORCE_SYNC_UNSUPPORTED",
+  );
+  assert.equal(state.publishCalls.length, 0);
+});
+
+test("a Juejin article already published cannot be rewritten into a draft in place", async () => {
+  const { service, state } = harness({ recordPlatform: "juejin", recordDelivery: "published" });
+  await assert.rejects(
+    service.sync(1, 132, "juejin", { delivery: "draft" }, { force: true }),
+    (error) => error.status === 409 && error.code === "FORCE_SYNC_DELIVERY_MISMATCH",
+  );
+  // 已发布文章的 external_id 是文章 id，拿去当草稿 id 会改到别的东西上。
   assert.equal(state.publishCalls.length, 0);
 });
 

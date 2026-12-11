@@ -892,7 +892,9 @@ export class AgentToolApprovalService {
       throw new AgentApprovalError(400, "文章同步仅支持有效文章 ID 和受支持的发布平台");
     }
     if (row.force === true && row.platform !== "wechat_mp") {
-      throw new AgentApprovalError(400, "目前仅微信公众号支持更新已同步的草稿；CSDN 与掘金重复同步会产生重复文章");
+      // 这个工具不接受投放形态参数，所以只能保证公众号草稿的原地更新；
+      // 掘金要原地更新必须明确按草稿同步，走博客同步接口而不是这里。
+      throw new AgentApprovalError(400, "该同步工具只支持微信公众号原地更新；掘金请按草稿形态同步，CSDN 重复同步会新增一篇公开文章");
     }
     return {
       postId: row.postId,

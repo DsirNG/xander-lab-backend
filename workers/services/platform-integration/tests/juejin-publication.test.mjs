@@ -287,3 +287,142 @@ test("Juejin draft delivery stops at the draft and links the editor", async () =
   // 存草稿绝不能顺手发布出去。
   assert.deepEqual(calls, []);
 });
+
+test("Juejin re-sync overwrites the recorded draft instead of leaving a second copy", async () => {
+  const calls = [];
+  const credentials = { async require() { return { cookie: "sessionid=abc" }; } };
+  const catalog = {
+    async ensureFresh() {},
+    async resolveCategoryId() { return "6809637767543259144"; },
+    async resolveTagId() { return null; },
+  };
+  const provider = {
+    async searchTags() { return []; },
+    async createDraft(credential, input) { calls.push({ created: input }); return "draft-new"; },
+    async updateDraft(credential, draftId, input) { calls.push({ updated: draftId, input }); },
+    async publishDraft() { calls.push({ published: true }); return "article-999"; },
+  };
+  const service = new JuejinPublicationService(credentials, catalog, provider);
+  const result = await service.publish(requestFixture({ delivery: "draft", existingDraftId: "draft-777" }));
+  assert.deepEqual(result, {
+    platform: "juejin",
+    externalId: "draft-777",
+    url: "https://juejin.cn/editor/drafts/draft-777",
+    delivery: "draft",
+  });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].updated, "draft-777");
+  assert.equal(calls[0].created, undefined);
+  // 覆盖用的载荷必须和新建时一致，否则草稿会被清空正文。
+  assert.equal(calls[0].input.markdownContent, requestFixture().post.content);
+  assert.equal(calls[0].input.categoryId, "6809637767543259144");
+});
+
+test("Juejin published delivery ignores a recorded draft id", async () => {
+  const calls = [];
+  const credentials = { async require() { return { cookie: "sessionid=abc" }; } };
+  const catalog = {
+    async ensureFresh() {},
+    async resolveCategoryId() { return "1"; },
+    async resolveTagId() { return null; },
+  };
+  const provider = {
+    async searchTags() { return []; },
+    async createDraft() { calls.push("create"); return "draft-500"; },
+    async updateDraft() { calls.push("update"); },
+    async publishDraft() { return "article-500"; },
+  };
+  const service = new JuejinPublicationService(credentials, catalog, provider);
+  const result = await service.publish(requestFixture({ delivery: "published", existingDraftId: "draft-777" }));
+  // 已发布走的是新建草稿再发布；拿旧草稿 id 去覆盖会把别人的草稿改掉。
+  assert.deepEqual(calls, ["create"]);
+  assert.equal(result.delivery, "published");
+  assert.equal(result.externalId, "article-500");
+});
+
+test("Juejin API mapper updates a draft in place with the same payload shape as create", async () => {
+  const previousFetch = globalThis.fetch;
+  const calls = [];
+  globalThis.fetch = async (url, init) => {
+    calls.push({ url: new URL(url), init, body: JSON.parse(init.body) });
+    return Response.json({ err_no: 0, err_msg: "success", data: true });
+  };
+  try {
+    const mapper = new JuejinCatalogMapper({});
+    await mapper.updateDraft({ cookie: "sessionid=abc", aid: "2608" }, "7717605446487769130", {
+      title: "Title", briefContent: "a".repeat(50), markdownContent: "# body",
+      categoryId: "6809637767543259144", tagIds: ["6809640407484334093"],
+      coverImage: "https://cdn.example.test/cover.png",
+    });
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].url.pathname, "/content_api/v1/article_draft/update");
+    assert.equal(calls[0].body.draft_id, "7717605446487769130");
+    assert.equal(typeof calls[0].body.draft_id, "string");
+    assert.deepEqual(calls[0].body, {
+      draft_id: "7717605446487769130",
+      title: "Title", brief_content: "a".repeat(50), mark_content: "# body",
+      category_id: "6809637767543259144", tag_ids: ["6809640407484334093"],
+      link_url: "", cover_image: JSON.stringify({ image_url: "https://cdn.example.test/cover.png" }), edit_type: 10,
+      html_content: "deprecated", theme_ids: [], pics: [],
+    });
+  } finally {
+    globalThis.fetch = previousFetch;
+  }
+});
+
+test("Juejin API mapper refuses a draft id that is not numeric before calling out", async () => {
+  const previousFetch = globalThis.fetch;
+  let called = false;
+  globalThis.fetch = async () => { called = true; return Response.json({ err_no: 0, data: true }); };
+  try {
+    const mapper = new JuejinCatalogMapper({});
+    await assert.rejects(
+      mapper.updateDraft({ cookie: "sessionid=abc", aid: "2608" }, "draft-777", {
+        title: "Title", briefContent: "a".repeat(50), markdownContent: "# body",
+        categoryId: "1", tagIds: [], coverImage: "",
+      }),
+      /掘金草稿标识无效/,
+    );
+    assert.equal(called, false);
+  } finally {
+    globalThis.fetch = previousFetch;
+  }
+});
+
+test("Juejin controller forwards the recorded external id as the draft to overwrite", async () => {
+  const calls = [];
+  const service = {
+    async publish(value) {
+      calls.push(value);
+      return { platform: "juejin", externalId: value.existingDraftId, url: null, delivery: "draft" };
+    },
+  };
+  const response = await handleJuejinPublicationRequest(new Request(
+    "https://integration.test/internal/platform-integration/blog-posts/301/sync/juejin", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ ...requestFixture(), delivery: "draft", existingExternalId: "7717605446487769130" }),
+    },
+  ), service);
+  assert.equal(response.status, 200);
+  assert.equal(calls[0].existingDraftId, "7717605446487769130");
+  assert.equal(calls[0].delivery, "draft");
+
+  const blank = await handleJuejinPublicationRequest(new Request(
+    "https://integration.test/internal/platform-integration/blog-posts/301/sync/juejin", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ ...requestFixture(), delivery: "draft", existingExternalId: "   " }),
+    },
+  ), service);
+  assert.equal(blank.status, 200);
+  // 空白标识等于没给，不能当成“覆盖草稿 id 为空”。
+  assert.equal(calls[1].existingDraftId, undefined);
+
+  const invalid = await handleJuejinPublicationRequest(new Request(
+    "https://integration.test/internal/platform-integration/blog-posts/301/sync/juejin", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ ...requestFixture(), delivery: "draft", existingExternalId: 123 }),
+    },
+  ), service);
+  assert.equal(invalid.status, 400);
+  assert.equal(calls.length, 2);
+});

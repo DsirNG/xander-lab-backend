@@ -67,11 +67,21 @@ export class ExternalPublicationService {
   ): Promise<BlogSyncResult> {
     this.validate(userId, postId, platform);
     const force = options.force === true;
-    if (force && platform !== "wechat_mp") {
-      throw new ExternalPublicationError(400, "仅微信公众号支持更新已同步的草稿；CSDN 与掘金重复同步会产生重复文章", "FORCE_SYNC_UNSUPPORTED");
+    if (force && platform === "csdn") {
+      // CSDN 的保存接口没有可复用的文章标识，重复同步只会再发一篇。
+      throw new ExternalPublicationError(400, "CSDN 重复同步会新增一篇公开文章，暂不支持原地更新", "FORCE_SYNC_UNSUPPORTED");
     }
     const existing = await this.repository.findSucceeded(userId, postId, platform);
     if (existing && !force) return existing;
+    if (force && platform === "juejin") {
+      // 掘金只有草稿能原地覆盖；已发布的文章改不回去，硬走草稿接口会拿文章 id 当草稿 id。
+      if (juejinOptions.delivery !== "draft") {
+        throw new ExternalPublicationError(400, "掘金只有草稿支持原地更新，已发布文章请先在平台侧处理", "FORCE_SYNC_UNSUPPORTED");
+      }
+      if (existing && existing.delivery !== "draft") {
+        throw new ExternalPublicationError(409, "该文章在掘金已发布，不能改写为草稿；请先取消同步再重新存草稿", "FORCE_SYNC_DELIVERY_MISMATCH");
+      }
+    }
 
     const post = await this.repository.findOwnedPost(userId, postId);
     if (!post) throw new ExternalPublicationError(404, "文章不存在", "POST_NOT_FOUND");

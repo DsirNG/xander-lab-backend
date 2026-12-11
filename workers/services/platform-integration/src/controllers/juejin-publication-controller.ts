@@ -105,7 +105,9 @@ export async function handleJuejinPublicationRequest(
       && (typeof body.juejinCategoryId !== "string" || body.juejinCategoryId.length > 200))
     || (body.juejinTagIds !== undefined && body.juejinTagIds !== null
       && !optionalStringArray(body.juejinTagIds))
-    || (body.delivery !== undefined && body.delivery !== null && !isPublicationDelivery(body.delivery))) {
+    || (body.delivery !== undefined && body.delivery !== null && !isPublicationDelivery(body.delivery))
+    || (body.existingExternalId !== undefined && body.existingExternalId !== null
+      && (typeof body.existingExternalId !== "string" || body.existingExternalId.length > 200))) {
     return apiError(400, "站外同步文章载荷非法");
   }
   const delivery = isPublicationDelivery(body.delivery) ? body.delivery : undefined;
@@ -116,6 +118,8 @@ export async function handleJuejinPublicationRequest(
     categoryId: body.juejinCategoryId as string | null | undefined,
     tagIds: body.juejinTagIds as string[] | null | undefined,
     ...(delivery ? { delivery } : {}),
+    ...(typeof body.existingExternalId === "string" && body.existingExternalId.trim()
+      ? { existingDraftId: body.existingExternalId } : {}),
     post: {
       id: post.id as number | null | undefined,
       title: post.title,

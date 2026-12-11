@@ -223,8 +223,26 @@ export class JuejinCatalogMapper implements JuejinCatalogPort, JuejinPublication
     throw new ProviderError(false, "掘金草稿创建响应无效");
   }
 
-  async publishDraft(credential: Record<string, string>, draftId: string): Promise<string> {
-    const root = await this.post("/content_api/v1/article/publish", credential, {
+  async updateDraft(credential: Record<string, string>, draftId: string, input: JuejinDraftInput): Promise<void> {
+    if (!/^\d{1,20}$/.test(draftId)) throw new ProviderError(false, "掘金草稿标识无效");
+    // Same payload as create; the draft id is what turns the call into an in-place update.
+    await this.post("/content_api/v1/article_draft/update", credential, {
+      draft_id: draftId,
+      title: input.title,
+      brief_content: input.briefContent,
+      mark_content: input.markdownContent,
+      category_id: input.categoryId,
+      tag_ids: input.tagIds,
+      link_url: "",
+      cover_image: input.coverImage ? JSON.stringify({ image_url: input.coverImage }) : "",
+      edit_type: 10,
+      html_content: "deprecated",
+      theme_ids: [],
+      pics: [],
+    }, WRITE_TIMEOUT_MS);
+  }
+
+  async publishDraft(credential: Record<string, string>, draftId: string): Promise<string> {    const root = await this.post("/content_api/v1/article/publish", credential, {
       draft_id: draftId,
       sync_to_org: false,
       column_ids: [],

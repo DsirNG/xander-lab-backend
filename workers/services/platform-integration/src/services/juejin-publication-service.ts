@@ -15,6 +15,8 @@ export interface JuejinPublicationRequest {
   tagIds?: string[] | null;
   /** 未指定时沿用原有行为：创建草稿后立即发布。 */
   delivery?: PublicationDelivery;
+  /** 账本里已记录的草稿 id；给了就原地更新，不再新建一份。 */
+  existingDraftId?: string | null;
   post: {
     id?: number | null;
     title: string;
@@ -65,14 +67,23 @@ export class JuejinPublicationService {
       const categoryId = await this.catalog.resolveCategoryId(categoryCandidate);
       const tagIds = await this.resolveTags(request.tagIds ?? request.post.tags ?? []);
       const cleanMarkdown = stripWechatHtmlToMarkdown(request.post.content);
-      const draftId = await this.provider.createDraft(credential, {
+      const draftInput = {
         title: request.post.title.trim(),
         briefContent: this.buildBrief(request.post.summary ?? "", cleanMarkdown),
         markdownContent: cleanMarkdown,
         categoryId,
         tagIds,
         coverImage: request.post.coverImage?.trim() ?? "",
-      });
+      };
+      const reusableDraftId = delivery === "draft" ? request.existingDraftId?.trim() ?? "" : "";
+      let draftId: string;
+      if (reusableDraftId) {
+        // 原地更新：重复同步只覆盖草稿，不会在草稿箱里堆第二份。
+        await this.provider.updateDraft(credential, reusableDraftId, draftInput);
+        draftId = reusableDraftId;
+      } else {
+        draftId = await this.provider.createDraft(credential, draftInput);
+      }
       if (!draftId) throw new PlatformCredentialError(502, "掘金草稿创建失败");
       if (delivery === "draft") {
         // 草稿只在掘金草稿箱里，公开地址要等发布之后才有。

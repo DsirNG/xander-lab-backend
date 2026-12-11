@@ -17,6 +17,8 @@ export interface JuejinDraftInput {
 export interface JuejinPublicationPort {
   searchTags(keyword: string, limit: number): Promise<JuejinTagCandidate[]>;
   createDraft(credential: Record<string, string>, input: JuejinDraftInput): Promise<string>;
+  /** Overwrites an existing draft in place so a re-sync does not leave a second copy behind. */
+  updateDraft(credential: Record<string, string>, draftId: string, input: JuejinDraftInput): Promise<void>;
   publishDraft(credential: Record<string, string>, draftId: string): Promise<string>;
   /**
    * Removes a synced article; an already-absent one is not an error.
