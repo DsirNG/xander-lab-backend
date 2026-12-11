@@ -525,6 +525,36 @@ test("Attachment content reads require ownership and never accept caller storage
   assert.deepEqual([...new Uint8Array(await response.arrayBuffer())], [1, 2, 3]);
 });
 
+test("Attachment content reads support content-media image attachments with ownership checks", async () => {
+  const pngBytes = new Uint8Array([137, 80, 78, 71]);
+  mock.method(globalThis, "fetch", async (input) => {
+    assert.equal(String(input), "https://media.example/clean-math.png");
+    return new Response(pngBytes, { status: 200, headers: { "content-type": "image/png" } });
+  });
+  const mediaAssets = {
+    async uploadImage() { return { id: 73, url: "https://media.example/clean-math.png" }; },
+    async deleteAsset() {},
+    async findOwned(userId, id) {
+      return userId === 42 && id === 73 ? { id: 73, url: "https://media.example/clean-math.png" } : null;
+    },
+  };
+  const { service } = attachmentHarness(mediaAssets);
+  const uploaded = await service.upload(42, {
+    name: "数学练习_已去除答案.png", type: "image/png", size: pngBytes.byteLength, bytes: pngBytes,
+  });
+
+  const request = new Request(`https://agent.test/api/agent/conversations/attachments/${uploaded.id}/content`);
+  const forbidden = await handleAgentAttachmentRequest(request, service, async () => 99);
+  assert.equal(forbidden.status, 404);
+
+  const response = await handleAgentAttachmentRequest(request, service, async () => 42);
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get("content-type"), "image/png");
+  assert.equal(response.headers.get("cache-control"), "private, no-store");
+  assert.equal(response.headers.get("x-content-type-options"), "nosniff");
+  assert.deepEqual([...new Uint8Array(await response.arrayBuffer())], [...pngBytes]);
+});
+
 test("Attachment content maps missing ownership and incomplete bytes to HTTP errors", async () => {
   const { service } = attachmentHarness();
   const response = await handleAgentAttachmentRequest(

@@ -123,15 +123,9 @@ export class AgentAttachmentService {
     return this.reference(row, userId);
   }
 
-  /** Reads only the caller's document bytes; browser clients never need an OSS URL. */
-  async readOwned(userId: number, attachmentId: number) {
-    const row = await this.repository.findOwned(userId, attachmentId);
-    if (!row) throw new AgentAttachmentError("附件不存在或不属于当前用户", 404);
-    if (row.objectKey.startsWith("content-media/")) throw new AgentAttachmentError("请使用图片预览", 400);
-    if (row.size <= 0 || row.size > MAX_BYTES) throw new AgentAttachmentError("附件大小无效", 413);
-    const bytes = await this.storage.read(row.objectKey, row.size);
-    if (bytes.byteLength !== row.size) throw new AgentAttachmentError("附件内容不完整", 502);
-    return { bytes, name: row.name, contentType: row.contentType };
+  /** Reads the caller's owned attachment bytes (documents and images); browser clients never need an OSS URL. */
+  async readOwned(userId: number, attachmentId: number, signal?: AbortSignal) {
+    return this.readOwnedBytes(userId, attachmentId, signal);
   }
 
   /** Reads owner-verified bytes for any attachment (documents, PDFs, spreadsheets, or images) for isolated sandbox execution. */
