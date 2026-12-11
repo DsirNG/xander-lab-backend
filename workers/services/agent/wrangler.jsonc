@@ -21,9 +21,22 @@
   "vars": {
     "AGENT_OSS_OBJECT_PREFIX": "agent-attachments",
     "AGENT_MCP_CLIENT_ENABLED": "false",
+    // Turns run in the queue consumer so a closed browser stream cannot end them.
+    "AGENT_RUN_TRANSPORT": "queue",
     "PPT_RENDERER_URL": "https://api-ppt.dsircity.top",
     // Cross-account Worker hosted on dinqor-web (profile: aural-target).
     "CONTENT_AUTOMATION_SERVICE_URL": "https://dinqor-content-automation.dinqor-web.workers.dev"
+  },
+  "queues": {
+    "producers": [{ "binding": "AGENT_RUNS", "queue": "dinqor-agent-runs" }],
+    // Deliver immediately: a turn should not wait for a batch window before it starts.
+    "consumers": [{
+      "queue": "dinqor-agent-runs",
+      "max_batch_timeout": 0,
+      "max_batch_size": 1,
+      "max_retries": 3,
+      "dead_letter_queue": "dinqor-agent-runs-dlq"
+    }]
   },
   "services": [
     { "binding": "CORE_SERVICE", "service": "dinqor-core" }

@@ -6,10 +6,18 @@ import type { AgentImageModelEnvironment } from "./agent-image-model-environment
 import type { AgentWebResearchEnvironment } from "./agent-web-research-port.js";
 import type { ContentAgentPublicationEnvironment } from "../mappers/content-agent-publication-mapper.js";
 
+/** Cloudflare Queue producer binding: the turn is executed outside the request that started it. */
+export interface AgentRunQueueProducer {
+  send(message: unknown, options?: { contentType?: "json" | "text" | "bytes" | "v8" }): Promise<void>;
+}
+
 export interface AgentEnvironment extends ServiceEnvironment, AgentModelEnvironment, AgentImageModelEnvironment, AgentWebResearchEnvironment, ContentAgentPublicationEnvironment {
   DB: D1Binding;
   IMAGE_TASKS?: AgentImageTaskNamespace;
   PRESENTATION_TASKS?: PresentationNamespace;
+  /** Present only when the queue transport is configured; absence keeps turns inline in the request. */
+  AGENT_RUNS?: AgentRunQueueProducer;
+  AGENT_RUN_TRANSPORT?: string;
   PPT_RENDERER_URL?: string;
   PPT_RENDERER_TOKEN?: string;
   DOCUMENT_CONVERTER_URL?: string;

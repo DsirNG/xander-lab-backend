@@ -55,7 +55,7 @@ CREATE TABLE agent_conversation (
   id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, title TEXT, status TEXT NOT NULL DEFAULT 'ready',
   error_message TEXT, run_version INTEGER NOT NULL DEFAULT 1, cancel_requested INTEGER NOT NULL DEFAULT 0,
   plan_json TEXT, share_token TEXT, is_pinned INTEGER NOT NULL DEFAULT 0, last_read_at TEXT,
-  last_completed_at TEXT, run_started_at TEXT,
+  last_completed_at TEXT, run_started_at TEXT, run_lease_at TEXT,
   created_at TEXT NOT NULL DEFAULT (${NOW}), updated_at TEXT NOT NULL DEFAULT (${NOW}));
 CREATE TABLE agent_message (
   id INTEGER PRIMARY KEY AUTOINCREMENT, conversation_id INTEGER NOT NULL, run_version INTEGER,

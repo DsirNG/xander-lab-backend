@@ -74,6 +74,10 @@ export interface AgentTurnRepository {
   requestCancellation?(userId: number, conversationId: number, runVersion: number): Promise<boolean>;
   /** Refreshes updated_at while the turn orchestrator is actively reasoning or streaming so watchdogs do not reclaim live turns. */
   touchTurnLease?(userId: number, conversationId: number, runVersion: number): Promise<void>;
+  /** Takes exclusive ownership of one run version before a queued executor starts it; false means another executor owns it. */
+  claimRunLease?(userId: number, conversationId: number, runVersion: number): Promise<boolean>;
+  /** Returns the lease after a failed attempt so a queue retry can claim the same run version again. */
+  releaseRunLease?(userId: number, conversationId: number, runVersion: number): Promise<void>;
   cancelTurn(userId: number, conversationId: number, expectedRunVersion?: number): Promise<AgentConversationRecord | null>;
   isCancellationRequested(userId: number, conversationId: number, runVersion: number): Promise<boolean>;
   listEventsAfter(conversationId: number, runVersion: number, afterEventId: number): Promise<AgentRunEvent[]>;

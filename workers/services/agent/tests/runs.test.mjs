@@ -1727,6 +1727,75 @@ test("SSE emits heartbeats while the model is pending and clears the timer on di
   await tracked[0];
 });
 
+test("Queued transport enqueues the turn and streams its durable events without executing inline", async () => {
+  let executed = 0;
+  const enqueued = [];
+  const service = {
+    async claimTurn() { return 6; },
+    async executeTurn() { executed += 1; return { ok: true }; },
+    async listEventsAfter(_conversationId, runVersion, afterEventId) {
+      assert.equal(runVersion, 6);
+      return afterEventId === 0
+        ? [{ id: 11, eventType: "started", dataContent: '{"phase":"understanding"}', createdAt: "2026-01-01T00:00:00.000Z" }]
+        : [];
+    },
+    async getConversation() { return { runVersion: 6, status: "ready" }; },
+  };
+  const response = await handleAgentRunRequest(new Request(
+    "https://agent/api/agent/conversations/7/messages/stream", {
+      method: "POST", body: JSON.stringify({ content: "queue this turn" }),
+    }), service, async () => 42, { waitUntil() {} }, {
+    mode: "queue",
+    async enqueue(message) { enqueued.push(message); return true; },
+  });
+  const body = await response.text();
+  assert.equal(response.status, 200);
+  assert.equal(executed, 0);
+  assert.deepEqual(enqueued, [{
+    userId: 42, conversationId: 7, runVersion: 6, deepThinking: false,
+    language: { locale: undefined, replyLanguage: undefined, timeZone: undefined },
+  }]);
+  assert.match(body, /event: accepted\ndata: \{"runVersion":6\}/);
+  assert.match(body, /event: started/);
+});
+
+test("Queued transport falls back to inline execution when no producer takes the turn", async () => {
+  let executed = 0;
+  const response = await handleAgentRunRequest(new Request(
+    "https://agent/api/agent/conversations/7/messages/stream", {
+      method: "POST", body: JSON.stringify({ content: "run inline" }),
+    }), {
+    async claimTurn() { return 2; },
+    async executeTurn(_user, _conversation, _version, sink) {
+      executed += 1;
+      sink(1, "complete", { status: "ready" });
+      return { ok: true };
+    },
+  }, async () => 42, { waitUntil() {} }, { mode: "queue", async enqueue() { return false; } });
+  await response.text();
+  assert.equal(executed, 1);
+});
+
+test("A failed enqueue closes the claimed turn instead of leaving it running", async () => {
+  const failures = [];
+  let executed = 0;
+  const response = await handleAgentRunRequest(new Request(
+    "https://agent/api/agent/conversations/7/messages/stream", {
+      method: "POST", body: JSON.stringify({ content: "queue is down" }),
+    }), {
+    async claimTurn() { return 9; },
+    async executeTurn() { executed += 1; return { ok: true }; },
+    async failTurn(userId, conversationId, runVersion, message) {
+      failures.push([userId, conversationId, runVersion, message]);
+      return 1;
+    },
+  }, async () => 42, { waitUntil() {} }, { mode: "queue", async enqueue() { throw new Error("queue unavailable"); } });
+
+  assert.equal(response.status, 503);
+  assert.equal(executed, 0);
+  assert.deepEqual(failures, [[42, 7, 9, "任务被中断（连接断开或服务异常），请重试。"]]);
+});
+
 
 test("Agent starts independent context reads together and does not wait for the gateway to load memory", async () => {
   const { repository } = createRepository();

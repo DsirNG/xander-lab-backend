@@ -272,6 +272,37 @@ async function resolveAccountContext(targetKey, envMap) {
   return { extraEnv: {}, profileArgs };
 }
 
+async function listRemoteQueueNames(accountCtx) {
+  const { cmd, prefix } = wranglerInvocation();
+  try {
+    const stdout = await runCommand(cmd, [...prefix, "queues", "list", "--json", ...accountCtx.profileArgs], {
+      captureStdout: true,
+      extraEnv: accountCtx.extraEnv,
+    });
+    const parsed = JSON.parse(stdout);
+    return new Set((Array.isArray(parsed) ? parsed : []).map((item) => item?.queue_name).filter(Boolean));
+  } catch {
+    return null;
+  }
+}
+
+async function ensureQueue(name, accountCtx) {
+  const existing = await listRemoteQueueNames(accountCtx);
+  if (!existing) {
+    console.warn(`  queue ${name}: could not list remote queues, deploy will surface a missing binding`);
+    return;
+  }
+  if (existing.has(name)) {
+    console.log(`  queue ${name}: present`);
+    return;
+  }
+  const { cmd, prefix } = wranglerInvocation();
+  console.log(`  queue ${name}: creating`);
+  await runCommand(cmd, [...prefix, "queues", "create", name, ...accountCtx.profileArgs], {
+    extraEnv: accountCtx.extraEnv,
+  });
+}
+
 async function fetchRemoteD1Map(accountCtx) {
   const { cmd, prefix } = wranglerInvocation();
   const stdout = await runCommand(cmd, [...prefix, "d1", "list", "--json", ...accountCtx.profileArgs], {
@@ -311,10 +342,11 @@ async function writeEphemeralDeployConfig(step, baseConfig, remoteD1Id, tempFile
   const serviceDir = resolve(workspace, `services/${step.name}`);
   const deployConfig = structuredClone(baseConfig);
 
-  // Preserve live Dashboard vars, but keep cross-account *_SERVICE_URL vars so split-account routing stays intact.
+  // Preserve live Dashboard vars, but keep cross-account *_SERVICE_URL vars so split-account routing stays intact,
+  // plus the run-transport switch that decides whether turns execute in the queue consumer.
   deployConfig.keep_vars = true;
   const serviceUrlVars = Object.fromEntries(
-    Object.entries(baseConfig.vars ?? {}).filter(([key]) => key.endsWith("_SERVICE_URL")),
+    Object.entries(baseConfig.vars ?? {}).filter(([key]) => key.endsWith("_SERVICE_URL") || key === "AGENT_RUN_TRANSPORT"),
   );
   if (Object.keys(serviceUrlVars).length > 0) deployConfig.vars = serviceUrlVars;
   else delete deployConfig.vars;
@@ -513,6 +545,15 @@ async function main() {
             ...accountCtx.profileArgs,
           ], { cwd, stdinText: value, extraEnv: accountCtx.extraEnv });
         }
+      }
+    }
+
+    console.log("Ensuring agent run queues exist...");
+    const agentStep = DEPLOY_PLAN.find((step) => step.name === "agent");
+    if (agentStep) {
+      const queueAccountCtx = accountContexts.get(agentStep.accountTarget);
+      for (const queueName of ["dinqor-agent-runs", "dinqor-agent-runs-dlq"]) {
+        await ensureQueue(queueName, queueAccountCtx);
       }
     }
 

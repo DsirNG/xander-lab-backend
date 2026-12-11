@@ -357,7 +357,20 @@ export class AgentToolApprovalService {
     const runVersion = decision.approval.runVersion;
     const runDetachedOrAwait = async (task: () => Promise<ReturnType<typeof publicApproval>>) => {
       if (!approved || !scheduleBackground) return task();
-      const backgroundWork = task().catch(async (error) => {
+      // Detached continuation runs in waitUntil, which the runtime cuts shortly after the
+      // response ends; the pair of logs below tells a slow continuation from a killed one.
+      const trace = { conversationId, runVersion, approvalId, tool: decision.approval!.toolName };
+      const startedAt = Date.now();
+      console.info("agent.approval.continuation-start", trace);
+      const backgroundWork = task().then((result) => {
+        console.info("agent.approval.continuation-end", { ...trace, ok: true, durationMs: Date.now() - startedAt });
+        return result;
+      }).catch(async (error) => {
+        console.error("agent.approval.continuation-end", {
+          ...trace, ok: false, durationMs: Date.now() - startedAt,
+          errorName: error instanceof Error ? error.name : "UnknownError",
+          errorMessage: error instanceof Error ? error.message : String(error),
+        });
         const message = error instanceof Error ? error.message : "操作执行失败，请稍后重试";
         try {
           await this.repository.failInvocation(

@@ -1,5 +1,6 @@
 import { apiError, jsonResponse } from "@dinqor/worker-runtime";
 import { AgentRunService, ResponseError } from "../services/agent-run-service.js";
+import type { AgentRunDispatcher } from "../agent-run-queue.js";
 import type { WorkerExecutionContextLike } from "@dinqor/worker-runtime";
 import type { AgentLanguagePreferences } from "../services/response-language.js";
 
@@ -92,6 +93,67 @@ function timestampedEventData(value: string, createdAt: string): unknown {
     : data;
 }
 
+const SSE_HEADERS = {
+  "content-type": "text/event-stream; charset=utf-8",
+  "cache-control": "no-cache, no-transform",
+  "x-accel-buffering": "no",
+};
+
+/**
+ * Mirrors one run version's durable event log as SSE. The log is the source of truth,
+ * so this works both for reconnecting clients and for turns executed by a queue consumer
+ * that no request owns.
+ */
+function eventsResponse(
+  service: AgentRunService,
+  userId: number,
+  conversationId: number,
+  runVersion: number,
+  cursor: number,
+  acknowledge: boolean,
+): Response {
+  let open = true;
+  const stream = new ReadableStream<Uint8Array>({
+    async start(controller) {
+      const encoder = new TextEncoder();
+      let lastHeartbeat = Date.now();
+      let nextId = Number.isSafeInteger(cursor) && cursor > 0 ? cursor : 0;
+      try {
+        if (acknowledge) controller.enqueue(encoder.encode(sseFrame(null, "accepted", { runVersion })));
+        while (open) {
+          const events = await service.listEventsAfter(conversationId, runVersion, nextId);
+          for (const event of events) {
+            nextId = event.id;
+            controller.enqueue(encoder.encode(sseFrame(
+              event.id,
+              event.eventType,
+              timestampedEventData(event.dataContent, event.createdAt ?? new Date().toISOString()),
+            )));
+          }
+          const current = await service.getConversation(userId, conversationId);
+          if (!current || current.runVersion !== runVersion || current.status !== "running") break;
+          if (Date.now() - lastHeartbeat >= 15_000) {
+            controller.enqueue(encoder.encode(": heartbeat\n\n"));
+            lastHeartbeat = Date.now();
+          }
+          await new Promise((resolve) => setTimeout(resolve, 500));
+        }
+      } catch {
+        // The durable event log remains available to a later reconnect.
+      } finally {
+        if (open) {
+          open = false;
+          controller.close();
+        }
+      }
+    },
+    cancel() {
+      open = false;
+    },
+  });
+  return new Response(stream, { headers: SSE_HEADERS });
+}
+
 function streamResponse(
   run: (sink: (id: number, eventType: string, data: unknown) => void) => Promise<unknown>,
   context?: WorkerExecutionContextLike,
@@ -181,6 +243,7 @@ export async function handleAgentRunRequest(
   service: AgentRunService,
   resolveUser: UserResolver,
   context?: WorkerExecutionContextLike,
+  dispatcher?: AgentRunDispatcher,
 ): Promise<Response | null> {
   const url = new URL(request.url);
   const match = url.pathname.match(/^\/api\/agent\/conversations\/(\d+)\/(messages(?:\/stream)?|events|cancel)$/);
@@ -215,51 +278,7 @@ export async function handleAgentRunRequest(
       const queryCursor = url.searchParams.get("afterEventId");
       const cursorText = headerCursor?.trim() || queryCursor || "0";
       const cursor = /^\d+$/.test(cursorText) ? Number(cursorText) : 0;
-      let open = true;
-      const stream = new ReadableStream<Uint8Array>({
-        async start(controller) {
-          const encoder = new TextEncoder();
-          let lastHeartbeat = Date.now();
-          let nextId = Number.isSafeInteger(cursor) ? cursor : 0;
-          try {
-            while (open) {
-              const events = await service.listEventsAfter(conversationId, conversation.runVersion, nextId);
-              for (const event of events) {
-                nextId = event.id;
-                controller.enqueue(encoder.encode(sseFrame(
-                  event.id,
-                  event.eventType,
-                  timestampedEventData(event.dataContent, event.createdAt ?? new Date().toISOString()),
-                )));
-              }
-              const current = await service.getConversation(userId, conversationId);
-              if (!current || current.runVersion !== conversation.runVersion || current.status !== "running") break;
-              if (Date.now() - lastHeartbeat >= 15_000) {
-                controller.enqueue(encoder.encode(": heartbeat\n\n"));
-                lastHeartbeat = Date.now();
-              }
-              await new Promise((resolve) => setTimeout(resolve, 500));
-            }
-          } catch {
-            // The durable event log remains available to a later reconnect.
-          } finally {
-            if (open) {
-              open = false;
-              controller.close();
-            }
-          }
-        },
-        cancel() {
-          open = false;
-        },
-      });
-      return new Response(stream, {
-        headers: {
-          "content-type": "text/event-stream; charset=utf-8",
-          "cache-control": "no-cache, no-transform",
-          "x-accel-buffering": "no",
-        },
-      });
+      return eventsResponse(service, userId, conversationId, conversation.runVersion, cursor, false);
     }
 
     const turnRequest = await readTurnRequest(request);
@@ -271,6 +290,24 @@ export async function handleAgentRunRequest(
     const runVersion = await service.claimTurn(userId, conversationId, content, turnRequest.attachments);
     const scheduleBackground = context ? (task: Promise<unknown>) => context.waitUntil(task) : undefined;
     if (action === "messages/stream") {
+      if (dispatcher) {
+        let queued = false;
+        try {
+          queued = await dispatcher.enqueue({
+            userId, conversationId, runVersion, deepThinking: turnRequest.deepThinking, language,
+          });
+        } catch (error) {
+          console.error("agent.run.enqueue-failed", {
+            conversationId, runVersion,
+            errorName: error instanceof Error ? error.name : "UnknownError",
+            errorMessage: error instanceof Error ? error.message : String(error),
+          });
+          // The turn is already claimed; close it now instead of leaving it running until stale recovery.
+          await service.failTurn(userId, conversationId, runVersion, "任务被中断（连接断开或服务异常），请重试。").catch(() => {});
+          return apiError(503, "智能体服务暂不可用");
+        }
+        if (queued) return eventsResponse(service, userId, conversationId, runVersion, 0, true);
+      }
       return streamResponse(async (sink) => service.executeTurn(
         userId, conversationId, runVersion, sink, turnRequest.deepThinking, undefined, language, scheduleBackground,
       ), context, runVersion, conversationId);

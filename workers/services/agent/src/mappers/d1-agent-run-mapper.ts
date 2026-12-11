@@ -41,6 +41,7 @@ export class D1AgentRunMapper implements AgentTurnRepository {
       SET status = 'running', error_message = NULL, cancel_requested = 0,
           run_version = run_version + 1,
           run_started_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
+          run_lease_at = NULL,
           updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
       WHERE id = ? AND user_id = ? AND status NOT IN ('running', 'awaiting_approval')
       RETURNING run_version AS runVersion
@@ -279,6 +280,26 @@ export class D1AgentRunMapper implements AgentTurnRepository {
       WHERE id = ? AND user_id = ? AND run_version = ? AND status = 'running'`)
       .bind(conversationId, userId, runVersion).run();
     return result.meta.changes === 1;
+  }
+
+  /** Atomically takes ownership of one run version so a redelivered queue message cannot execute it twice. */
+  async claimRunLease(userId: number, conversationId: number, runVersion: number): Promise<boolean> {
+    const result = await this.db.prepare(`
+      UPDATE agent_conversation
+      SET run_lease_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+      WHERE id = ? AND user_id = ? AND run_version = ? AND status = 'running'
+        AND cancel_requested = 0 AND run_lease_at IS NULL
+    `).bind(conversationId, userId, runVersion).run();
+    return result.meta.changes === 1;
+  }
+
+  /** Gives the lease back after a failed attempt so the queue's retry can claim the same run version. */
+  async releaseRunLease(userId: number, conversationId: number, runVersion: number): Promise<void> {
+    await this.db.prepare(`
+      UPDATE agent_conversation
+      SET run_lease_at = NULL
+      WHERE id = ? AND user_id = ? AND run_version = ? AND status = 'running' AND cancel_requested = 0
+    `).bind(conversationId, userId, runVersion).run();
   }
 
   async touchTurnLease(userId: number, conversationId: number, runVersion: number): Promise<void> {

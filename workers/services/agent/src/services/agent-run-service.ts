@@ -846,6 +846,21 @@ export class AgentRunService {
     return this.repository.listEventsAfter(conversationId, runVersion, afterEventId);
   }
 
+  /** Claims the single executor slot for one run version; false means another delivery already owns it. */
+  async claimRunLease(userId: number, conversationId: number, runVersion: number): Promise<boolean> {
+    if (!this.repository.claimRunLease) return true;
+    return this.repository.claimRunLease(userId, conversationId, runVersion);
+  }
+
+  async releaseRunLease(userId: number, conversationId: number, runVersion: number): Promise<void> {
+    await this.repository.releaseRunLease?.(userId, conversationId, runVersion);
+  }
+
+  /** Publishes a terminal failure for a turn that could not be handed to an executor. */
+  failTurn(userId: number, conversationId: number, runVersion: number, message: string): Promise<number> {
+    return this.repository.failTurn(userId, conversationId, runVersion, message);
+  }
+
   async claimTurn(
     userId: number,
     conversationId: number,
