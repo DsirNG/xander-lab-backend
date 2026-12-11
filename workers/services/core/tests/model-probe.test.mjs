@@ -194,8 +194,7 @@ test("oversized provider responses are cancelled rather than buffered indefinite
   assert.equal(cancelled, true);
 });
 
-test("image edit probe posts a fixed image and mask to /images/edits", async () => {
-  const mapper = new HttpModelProbeMapper(async (url, init) => {
+test("image edit probe posts a fixed image and mask to /images/edits", async () => {  const mapper = new HttpModelProbeMapper(async (url, init) => {
     assert.ok(url.endsWith("/v1/images/edits"));
     assert.equal(init.method, "POST");
     assert.equal(init.redirect, "manual");
@@ -295,4 +294,39 @@ test("provider timeouts are reported and release their timer", async (t) => {
   const pending = mapper.probe(input);
   t.mock.timers.tick(60_000);
   assert.equal((await pending).reason, "timeout");
+});
+
+test("image edit probe forwards a caller-supplied page, mask and prompt", async () => {
+  const page = "data:image/jpeg;base64,/9j/4AAQSkZJRg==";
+  const mask = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUg==";
+  const mapper = new HttpModelProbeMapper(async (_url, init) => {
+    assert.ok(init.body instanceof FormData);
+    assert.equal(init.body.get("prompt"), "Erase every red mark on the page.");
+    const image = init.body.get("image");
+    const maskFile = init.body.get("mask");
+    assert.equal(image.type, "image/jpeg");
+    assert.equal(image.size, 10);
+    assert.equal(maskFile.type, "image/png");
+    assert.equal(maskFile.size, 16);
+    return json({ data: [{ b64_json: "iVBOR" }] });
+  });
+  const result = await mapper.probeImageEdit({
+    ...input,
+    model: "image-edit-model",
+    imageDataUrl: page,
+    maskDataUrl: mask,
+    editPrompt: "Erase every red mark on the page.",
+  });
+  assert.equal(result.ok, true);
+});
+
+test("image edit probe keeps the built-in pair when only a mask is supplied", async () => {
+  const mask = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUg==";
+  const mapper = new HttpModelProbeMapper(async (_url, init) => {
+    assert.ok(init.body.get("image").size > 100);
+    assert.equal(init.body.get("mask").size, 16);
+    assert.match(String(init.body.get("prompt")), /Remove the red square/);
+    return json({ data: [{ b64_json: "iVBOR" }] });
+  });
+  assert.equal((await mapper.probeImageEdit({ ...input, model: "m", maskDataUrl: mask })).ok, true);
 });

@@ -43,11 +43,13 @@ async function readBody(response: Response, limit: number): Promise<{ text: stri
 }
 
 function pngBlob(dataUrl: string): Blob {
+  const match = /^data:(image\/[a-z+]+);base64,/i.exec(dataUrl);
+  const type = match ? match[1].toLowerCase() : "image/png";
   const base64 = dataUrl.slice(dataUrl.indexOf(",") + 1);
   const binary = atob(base64);
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
-  return new Blob([bytes], { type: "image/png" });
+  return new Blob([bytes], { type });
 }
 
 function vendorError(body: Record<string, unknown>, response: Response, input: ModelProbeInput, plainText?: string): ModelProbeError | undefined {
@@ -116,7 +118,8 @@ export class HttpModelProbeMapper implements ModelProbePort {
   constructor(private readonly fetcher: typeof fetch = fetch.bind(globalThis)) {}
 
   /**
-   * Sends a fixed image and mask to `/images/edits`; no user image or provider key is accepted from the caller.
+   * Sends an image and mask to `/images/edits`; the provider key always comes from the stored
+   * provider record. Uses the built-in probe pair when the caller supplies no image.
    * Tries the standard OpenAI multipart form first, then an `images[].image_url` JSON body for
    * OpenAI-compatible relays that expose edits with a non-standard request shape.
    */
@@ -134,14 +137,16 @@ export class HttpModelProbeMapper implements ModelProbePort {
     if (!input.model || input.model.length > 100) return result(false, "invalid_response");
 
     const url = base.origin + base.pathname.replace(/\/+$/, "") + path;
-    const prompt = "Remove the red square and fill that area with plain white. Keep every black bar and the rest of the image unchanged.";
+    const sourceImage = input.imageDataUrl ?? IMAGE_EDIT_PROBE_IMAGE;
+    const sourceMask = input.maskDataUrl ?? IMAGE_EDIT_PROBE_MASK;
+    const prompt = input.editPrompt?.trim() || "Remove the red square and fill that area with plain white. Keep every black bar and the rest of the image unchanged.";
     const form = new FormData();
     form.append("model", input.model);
-    form.append("image", pngBlob(IMAGE_EDIT_PROBE_IMAGE), "probe.png");
-    form.append("mask", pngBlob(IMAGE_EDIT_PROBE_MASK), "mask.png");
+    form.append("image", pngBlob(sourceImage), "probe.png");
+    form.append("mask", pngBlob(sourceMask), "mask.png");
     form.append("prompt", prompt);
     form.append("n", "1");
-    const imageB64 = IMAGE_EDIT_PROBE_IMAGE.slice(IMAGE_EDIT_PROBE_IMAGE.indexOf(",") + 1);
+    const imageB64 = sourceImage.slice(sourceImage.indexOf(",") + 1);
     const jsonInit = (body: unknown): RequestInit => ({
       method: "POST",
       headers: { authorization: `Bearer ${input.apiKey}`, "content-type": "application/json" },

@@ -11,6 +11,10 @@ export interface ModelProbeInput {
   prompt?: string;
   messages?: ModelProbeMessage[];
   imageDataUrl?: string;
+  /** Inpainting mask for `probeImageEdit`; transparent pixels mark the region to repaint. */
+  maskDataUrl?: string;
+  /** Instruction for `probeImageEdit`; kept apart from `prompt`, which drives chat probes. */
+  editPrompt?: string;
   maxOutputTokens?: number;
   imageSize?: string;
   frameCount?: number;

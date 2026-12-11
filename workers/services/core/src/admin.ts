@@ -29,6 +29,8 @@ type UserResolver = (request: Request) => Promise<AdminUser | Response>;
 type JsonObject = Record<string, unknown>;
 
 const MAX_BODY_BYTES = 32 * 1024;
+const MAX_IMAGE_EDIT_BYTES = 12 * 1024 * 1024;
+const MAX_IMAGE_DATA_URL_LENGTH = 6 * 1024 * 1024;
 
 function success(data: unknown): Response {
   return jsonResponse({ code: 200, message: "success", data });
@@ -419,7 +421,7 @@ async function modelProbe(request: Request, env: AdminEnvironment, url: URL, pro
   const auth = await requireAdmin(request, env.resolveUser!);
   if (auth) return auth;
   if (!modelGatewayEnabled(env)) return apiError(503, "模型供应商管理尚未启用");
-  const body = await readObject(request, featureTest ? 3 * 1024 * 1024 : MAX_BODY_BYTES);
+  const body = await readObject(request, imageEditTest ? MAX_IMAGE_EDIT_BYTES : featureTest ? 3 * 1024 * 1024 : MAX_BODY_BYTES);
   if (body instanceof Response) return body;
   const providerId = positiveId(body.providerId);
   const baseUrl = text(body.baseUrl) || undefined;
@@ -431,7 +433,18 @@ async function modelProbe(request: Request, env: AdminEnvironment, url: URL, pro
   if (providerTest && !providerId && (!baseUrl || !apiKey)) return apiError(400, "请填写基础地址和 API 密钥");
   if (imageEditTest) {
     if (!providerId || !model || model.length > 100) return apiError(400, "请完整填写供应商和模型");
-    const result = await new ModelProbeService(providers, new HttpModelProbeMapper()).testImageEdit({ providerId, model }, env.MODEL_PROVIDER_ENCRYPTION_KEY);
+    const image = text(body.image) || undefined;
+    const mask = text(body.mask) || undefined;
+    const prompt = text(body.prompt) || undefined;
+    if ((image && !image.startsWith("data:image/")) || (mask && !mask.startsWith("data:image/"))) {
+      return apiError(400, "图片格式不正确");
+    }
+    if ((image?.length ?? 0) > MAX_IMAGE_DATA_URL_LENGTH || (mask?.length ?? 0) > MAX_IMAGE_DATA_URL_LENGTH) {
+      return apiError(413, "图片过大");
+    }
+    if (image && !mask) return apiError(400, "请同时提供待修改图片和掩膜");
+    const result = await new ModelProbeService(providers, new HttpModelProbeMapper())
+      .testImageEdit({ providerId, model, image, mask, prompt }, env.MODEL_PROVIDER_ENCRYPTION_KEY);
     return jsonResponse({ code: 200, message: result.ok ? "测试通过" : "测试未通过", data: result });
   }
   if (featureKey) {
