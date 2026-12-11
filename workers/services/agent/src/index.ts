@@ -35,7 +35,8 @@ import { handleAdminCodeSandboxRequest } from "./controllers/admin-code-sandbox-
 import { handleAdminStorageRequest } from "./controllers/admin-storage-controller.js";
 import { probeExternalServices } from "./services/external-service-diagnostics.js";
 import { createAgentRunGraph } from "./agent-run-graph.js";
-import { consumeAgentRuns, createAgentRunDispatcher, type AgentRunQueueBatchLike } from "./agent-run-queue.js";
+import { consumeAgentRuns, type AgentRunQueueBatchLike } from "./agent-run-queue.js";
+import { createAgentRunDispatcher } from "./agent-run-dispatcher.js";
 
 const agentService = createBusinessService<AgentEnvironment>("agent", async (request, env, context) => {
 

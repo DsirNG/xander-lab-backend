@@ -2,6 +2,7 @@ import type { D1Binding } from "@dinqor/worker-runtime";
 import type {
   AgentApprovalDecision,
   AgentApprovalRecord,
+  AgentApprovedExecution,
   AgentToolApprovalRepository,
   PendingAgentApprovalInput,
 } from "../interfaces/agent-tool-approval-repository.js";
@@ -214,6 +215,48 @@ export class D1AgentToolApprovalMapper implements AgentToolApprovalRepository {
       WHERE id = ? AND user_id = ? AND conversation_id = ?
     `).bind(approvalId, userId, conversationId).first<{ status: string }>();
     return existing ? { kind: "conflict" } : { kind: "not_found" };
+  }
+
+  async findApprovedExecution(
+    userId: number,
+    conversationId: number,
+    approvalId: number,
+  ): Promise<AgentApprovedExecution | null> {
+    const approval = await this.db.prepare(`
+      SELECT ${APPROVAL_COLUMNS} FROM agent_approval
+      WHERE id = ? AND user_id = ? AND conversation_id = ? AND status = 'APPROVED'
+    `).bind(approvalId, userId, conversationId).first<AgentApprovalRecord>();
+    if (!approval) return null;
+    const invocation = await this.db.prepare(`
+      SELECT arguments_json AS argumentsJson FROM agent_tool_invocation
+      WHERE invocation_id = ? AND conversation_id = ? AND run_version = ? AND status = 'RUNNING'
+    `).bind(approval.invocationId, conversationId, approval.runVersion)
+      .first<{ argumentsJson: string }>();
+    if (!invocation) return null;
+    return { approval, argumentsJson: invocation.argumentsJson };
+  }
+
+  async claimApprovedExecution(userId: number, conversationId: number, approvalId: number): Promise<boolean> {
+    const result = await this.db.prepare(`
+      UPDATE agent_tool_invocation
+      SET execution_lease_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+      WHERE invocation_id = (
+        SELECT invocation_id FROM agent_approval
+        WHERE id = ? AND user_id = ? AND conversation_id = ? AND status = 'APPROVED'
+      ) AND status = 'RUNNING' AND execution_lease_at IS NULL
+    `).bind(approvalId, userId, conversationId).run();
+    return result.meta.changes === 1;
+  }
+
+  async releaseApprovedExecution(userId: number, conversationId: number, approvalId: number): Promise<void> {
+    await this.db.prepare(`
+      UPDATE agent_tool_invocation
+      SET execution_lease_at = NULL
+      WHERE invocation_id = (
+        SELECT invocation_id FROM agent_approval
+        WHERE id = ? AND user_id = ? AND conversation_id = ? AND status = 'APPROVED'
+      ) AND status = 'RUNNING'
+    `).bind(approvalId, userId, conversationId).run();
   }
 
   async completeInvocation(

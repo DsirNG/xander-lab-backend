@@ -50,6 +50,7 @@ import { OpenAiAgentImageMapper } from "./mappers/openai-agent-image-mapper.js";
 import { OssAgentAttachmentStorageMapper } from "./mappers/oss-agent-attachment-storage-mapper.js";
 import { TavilyWebResearchMapper } from "./mappers/tavily-web-research-mapper.js";
 import type { AgentEnvironment } from "./interfaces/agent-environment.js";
+import { createAgentRunDispatcher } from "./agent-run-dispatcher.js";
 
 /**
  * Builds the conversation-turn service graph shared by the HTTP entry point and the
@@ -82,6 +83,7 @@ export function createAgentRunGraph(env: AgentEnvironment) {
     mcpService,
     contentTools,
     weather,
+    createAgentRunDispatcher(env),
   );
   const modelGateway = new CoreModelGatewayMapper(env);
   const pluginInstalls = new D1AgentPluginMapper(env.DB);

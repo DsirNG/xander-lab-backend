@@ -1,6 +1,6 @@
 import { apiError, jsonResponse } from "@dinqor/worker-runtime";
 import { AgentRunService, ResponseError } from "../services/agent-run-service.js";
-import type { AgentRunDispatcher } from "../agent-run-queue.js";
+import type { AgentRunDispatcher } from "../agent-run-dispatcher.js";
 import type { WorkerExecutionContextLike } from "@dinqor/worker-runtime";
 import type { AgentLanguagePreferences } from "../services/response-language.js";
 

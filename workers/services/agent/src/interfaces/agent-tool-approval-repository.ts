@@ -33,6 +33,12 @@ export interface AgentApprovalDecision {
   eventId?: number;
 }
 
+/** An approved invocation that has not produced a result yet, resumable from D1 alone. */
+export interface AgentApprovedExecution {
+  approval: AgentApprovalRecord;
+  argumentsJson: string;
+}
+
 /** Owns the durable tool invocation and immutable human approval state in Agent D1. */
 export interface AgentToolApprovalRepository {
   createPendingApproval(input: PendingAgentApprovalInput): Promise<{ approval: AgentApprovalRecord; eventId: number } | null>;
@@ -60,5 +66,11 @@ export interface AgentToolApprovalRepository {
     message: string,
     unknownOutcome: boolean,
   ): Promise<number>;
+  /** Loads an approved invocation that is still awaiting its result. */
+  findApprovedExecution?(userId: number, conversationId: number, approvalId: number): Promise<AgentApprovedExecution | null>;
+  /** Claims the single executor slot for one approved invocation; false means it already ran or is running elsewhere. */
+  claimApprovedExecution?(userId: number, conversationId: number, approvalId: number): Promise<boolean>;
+  /** Gives the slot back after a failed attempt so a queue retry can claim it again. */
+  releaseApprovedExecution?(userId: number, conversationId: number, approvalId: number): Promise<void>;
 }
 

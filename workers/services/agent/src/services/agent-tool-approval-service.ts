@@ -4,6 +4,7 @@ import type {
   AgentToolApprovalRepository,
 } from "../interfaces/agent-tool-approval-repository.js";
 import type { AgentTurnRepository } from "../interfaces/agent-run-repository.js";
+import type { AgentRunDispatcher } from "../agent-run-dispatcher.js";
 import { AgentPublicationError } from "../mappers/content-agent-publication-mapper.js";
 import type { AgentMcpToolDefinition, AgentMcpToolPort } from "../interfaces/agent-mcp-tool-port.js";
 import { AgentContentToolsError, AgentContentToolsService } from "./agent-content-tools-service.js";
@@ -111,6 +112,21 @@ export interface ApprovedTurnContinuationInput {
 
 export type ApprovedTurnContinuationRunner = (input: ApprovedTurnContinuationInput) => Promise<boolean>;
 
+/** Tools whose approved execution needs nothing beyond what is already stored in D1. */
+const CONTENT_MUTATION_TOOLS = new Set([
+  "schedule_plan", "email_reminder", "send_email", "update_plan", "update_email_reminder",
+  "activate_plan_series", "retry_plan_series",
+]);
+
+/** The article title captured when the approval was requested, used in the completion answer. */
+function postTitleFromSummary(summaryJson: string): string {
+  const summary = parseSummary(summaryJson);
+  return summary && typeof summary === "object" && !Array.isArray(summary)
+    && typeof (summary as { postTitle?: unknown }).postTitle === "string"
+    ? (summary as { postTitle: string }).postTitle.trim()
+    : "";
+}
+
 /** Coordinates owner approvals and Content-owned, idempotent publication attempts. */
 export class AgentToolApprovalService {
   private continuationRunner?: ApprovedTurnContinuationRunner;
@@ -122,6 +138,7 @@ export class AgentToolApprovalService {
     private readonly mcp?: AgentMcpToolPort,
     private readonly contentTools?: AgentContentToolsService,
     private readonly weather?: AgentWeatherService,
+    private readonly runs?: AgentRunDispatcher,
   ) {}
 
   setContinuationRunner(runner: ApprovedTurnContinuationRunner): void {
@@ -355,14 +372,33 @@ export class AgentToolApprovalService {
     }
 
     const runVersion = decision.approval.runVersion;
-    const runDetachedOrAwait = async (task: () => Promise<ReturnType<typeof publicApproval>>) => {
-      if (!approved || !scheduleBackground) return task();
-      // Detached continuation runs in waitUntil, which the runtime cuts shortly after the
-      // response ends; the pair of logs below tells a slow continuation from a killed one.
-      const trace = { conversationId, runVersion, approvalId, tool: decision.approval!.toolName };
+    const trace = { conversationId, runVersion, approvalId, tool: decision.approval.toolName };
+    // Approved work that can resume from D1 alone goes to the queue, so a browser that
+    // disconnects mid-execution can no longer cut it off. The claim below keeps exactly one
+    // executor when the queue redelivers, and it is shared with the consumer.
+    const runApproved = async (resume: () => Promise<ReturnType<typeof publicApproval>>) => {
+      if (this.runs?.mode === "queue") {
+        try {
+          if (await this.runs.enqueue({ kind: "approval", userId, conversationId, approvalId })) {
+            return publicApproval(decision.approval!);
+          }
+        } catch (error) {
+          console.error("agent.approval.enqueue-failed", {
+            ...trace,
+            errorName: error instanceof Error ? error.name : "UnknownError",
+            errorMessage: error instanceof Error ? error.message : String(error),
+          });
+          // The approval is already durable; run it here rather than lose it.
+        }
+      }
+      if (this.repository.claimApprovedExecution
+        && !await this.repository.claimApprovedExecution(userId, conversationId, approvalId)) {
+        return publicApproval(decision.approval!);
+      }
+      if (!scheduleBackground) return resume();
       const startedAt = Date.now();
       console.info("agent.approval.continuation-start", trace);
-      const backgroundWork = task().then((result) => {
+      const backgroundWork = resume().then((result) => {
         console.info("agent.approval.continuation-end", { ...trace, ok: true, durationMs: Date.now() - startedAt });
         return result;
       }).catch(async (error) => {
@@ -383,23 +419,23 @@ export class AgentToolApprovalService {
       return publicApproval(decision.approval!);
     };
     if (decision.approval.toolName.startsWith("mcp__")) {
-      return runDetachedOrAwait(() => this.decideRemoteTool(userId, conversationId, approvalId, approved, runVersion,
-        decision.approval!, decision.argumentsJson!));
+      return approved
+        ? runApproved(() => this.resumeApprovedBranch(userId, conversationId, approvalId, decision.approval!, decision.argumentsJson!))
+        : this.decideRemoteTool(userId, conversationId, approvalId, false, runVersion,
+          decision.approval, decision.argumentsJson!);
     }
-    if (["schedule_plan", "email_reminder", "send_email", "update_plan", "update_email_reminder", "activate_plan_series", "retry_plan_series"].includes(decision.approval.toolName)) {
-      return runDetachedOrAwait(() => this.decideContentMutation(userId, conversationId, approvalId, approved, runVersion,
-        decision.approval!, decision.argumentsJson!));
+    if (CONTENT_MUTATION_TOOLS.has(decision.approval.toolName)) {
+      return approved
+        ? runApproved(() => this.resumeApprovedBranch(userId, conversationId, approvalId, decision.approval!, decision.argumentsJson!))
+        : this.decideContentMutation(userId, conversationId, approvalId, false, runVersion,
+          decision.approval, decision.argumentsJson!);
     }
     if (decision.approval.toolName === "get_user_location") {
       return this.decideUserLocation(userId, conversationId, approvalId, approved, runVersion,
         decision.approval, decision.argumentsJson, location);
     }
     const args = this.validatePublishPost(JSON.parse(decision.argumentsJson) as unknown);
-    const savedSummary = parseSummary(decision.approval.summaryJson);
-    const savedPostTitle = savedSummary && typeof savedSummary === "object" && !Array.isArray(savedSummary)
-      && typeof (savedSummary as { postTitle?: unknown }).postTitle === "string"
-      ? (savedSummary as { postTitle: string }).postTitle.trim()
-      : "";
+    const savedPostTitle = postTitleFromSummary(decision.approval.summaryJson);
     if (!approved) {
       await this.repository.failInvocation(
         userId, conversationId, runVersion, decision.approval.invocationId,
@@ -442,9 +478,77 @@ export class AgentToolApprovalService {
       return this.latestApproval(userId, conversationId, approvalId, decision.approval);
     }
 
-    return runDetachedOrAwait(() => this.executeApprovedPublish(
+    return runApproved(() => this.executeApprovedPublish(
       userId, conversationId, approvalId, runVersion, decision.approval!, { postId: args.postId, platform: args.platform as AgentPublicationPlatform, force: args.force }, savedPostTitle,
     ));
+  }
+
+  /**
+   * Runs one approved invocation from its durable record alone. Only branches whose inputs are
+   * fully stored are accepted here, which is what makes queue execution safe.
+   */
+  private async resumeApprovedBranch(
+    userId: number,
+    conversationId: number,
+    approvalId: number,
+    approval: AgentApprovalRecord,
+    argumentsJson: string,
+  ): Promise<ReturnType<typeof publicApproval>> {
+    const runVersion = approval.runVersion;
+    if (approval.toolName.startsWith("mcp__")) {
+      return this.decideRemoteTool(userId, conversationId, approvalId, true, runVersion, approval, argumentsJson);
+    }
+    if (CONTENT_MUTATION_TOOLS.has(approval.toolName)) {
+      return this.decideContentMutation(userId, conversationId, approvalId, true, runVersion, approval, argumentsJson);
+    }
+    if (approval.toolName === "get_user_location") {
+      throw new AgentApprovalError(409, "审批请求或关联的执行状态已变化");
+    }
+    const args = this.validatePublishPost(JSON.parse(argumentsJson) as unknown);
+    if (isLocalPublishPlatform(args.platform)) {
+      // The browser extension supplies the delivery receipt, so this one cannot resume here.
+      throw new AgentApprovalError(409, "审批请求或关联的执行状态已变化");
+    }
+    return this.executeApprovedPublish(
+      userId, conversationId, approvalId, runVersion, approval,
+      { postId: args.postId, platform: args.platform as AgentPublicationPlatform, force: args.force },
+      postTitleFromSummary(approval.summaryJson),
+    );
+  }
+
+  /**
+   * Resumes a decided approval in the queue consumer. The invocation lease keeps the queue's
+   * at-least-once delivery from executing a publication or remote tool twice.
+   */
+  async executeApprovedDecision(userId: number, conversationId: number, approvalId: number): Promise<void> {
+    const execution = await this.repository.findApprovedExecution?.(userId, conversationId, approvalId);
+    if (!execution) return;
+    if (this.repository.claimApprovedExecution
+      && !await this.repository.claimApprovedExecution(userId, conversationId, approvalId)) return;
+    const { approval, argumentsJson } = execution;
+    const trace = { conversationId, runVersion: approval.runVersion, approvalId, tool: approval.toolName };
+    const startedAt = Date.now();
+    console.info("agent.approval.continuation-start", trace);
+    try {
+      await this.resumeApprovedBranch(userId, conversationId, approvalId, approval, argumentsJson);
+      console.info("agent.approval.continuation-end", { ...trace, ok: true, durationMs: Date.now() - startedAt });
+    } catch (error) {
+      console.error("agent.approval.continuation-end", {
+        ...trace, ok: false, durationMs: Date.now() - startedAt,
+        errorName: error instanceof Error ? error.name : "UnknownError",
+        errorMessage: error instanceof Error ? error.message : String(error),
+      });
+      const message = error instanceof Error ? error.message : "操作执行失败，请稍后重试";
+      // A business failure is terminal: retrying could publish or call the remote tool twice.
+      await this.repository.failInvocation(
+        userId, conversationId, approval.runVersion, approval.invocationId, message, true,
+      ).catch(() => {});
+      await this.turns.finishTurn(userId, conversationId, approval.runVersion, message).catch(() => {});
+    }
+  }
+
+  async releaseApprovedExecution(userId: number, conversationId: number, approvalId: number): Promise<void> {
+    await this.repository.releaseApprovedExecution?.(userId, conversationId, approvalId);
   }
 
   private async executeApprovedPublish(
