@@ -1,6 +1,7 @@
 import { Marked, Renderer, type Tokens } from "marked";
 import type { CsdnArticleInput, CsdnPublicationPort, CsdnPublicationResult } from "../interfaces/csdn-publication-port.js";
 import type { PlatformArticlePage, PlatformArticleSummary } from "../interfaces/platform-article-page.js";
+import type { PublicationDelivery } from "../interfaces/publication-delivery.js";
 import { CsdnProviderError } from "../interfaces/csdn-publication-port.js";
 import type { PlatformEnvironment } from "../interfaces/platform-environment.js";
 import type { PlatformAccountPort, PlatformAccountProfile } from "../interfaces/platform-account-port.js";
@@ -301,6 +302,7 @@ export class CsdnPublicationMapper implements CsdnPublicationPort, PlatformAccou
     const coverCandidate = input.coverImage?.trim();
     const coverUrl = coverCandidate ? safeRemoteUrl(coverCandidate) : hostedImages[0] ?? null;
     const coverImages = coverUrl ? [coverUrl] : [];
+    const delivery = input.delivery ?? "published";
     const root = await this.saveArticle(cookie, apiKey, webConsoleSecret, {
       title: input.title.trim(),
       description: normalizeDescription(input.summary),
@@ -308,17 +310,25 @@ export class CsdnPublicationMapper implements CsdnPublicationPort, PlatformAccou
       tags: input.tags,
       category: input.category ?? "",
       coverImages,
-    });
+    }, delivery);
 
     const data = root.data;
     if (typeof data === "string" && data === "成功") {
-      return { externalId: `accepted:${input.postId}`, url: originalUrl, delivery: "published" };
+      return { externalId: `accepted:${input.postId}`, url: originalUrl, delivery };
     }
     const payload = record(data);
     const id = articleId(payload?.article_id ?? payload?.id);
     const url = typeof payload?.url === "string" ? payload.url.trim() : "";
+    if (delivery === "draft") {
+      // 草稿没有公开地址，只能指到控制台编辑器；保存接口的 url 字段在草稿态不可靠。
+      if (!id) throw new CsdnProviderError(false, "CSDN 存草稿响应缺少文章信息");
+      const draftUrl = url && safeRemoteUrl(url)
+        ? url
+        : `https://editor.csdn.net/md/?articleId=${encodeURIComponent(id)}`;
+      return { externalId: id, url: draftUrl, delivery };
+    }
     if (!id || !url || !safeRemoteUrl(url)) throw new CsdnProviderError(false, "CSDN 发布响应缺少文章信息");
-    return { externalId: id, url, delivery: "published" };
+    return { externalId: id, url, delivery };
   }
 
   async remove(credential: Record<string, string>, externalId: string): Promise<void> {
@@ -440,6 +450,7 @@ export class CsdnPublicationMapper implements CsdnPublicationPort, PlatformAccou
     apiKey: string,
     secret: string,
     article: { title: string; description: string; content: string; tags: string[]; category: string; coverImages: string[] },
+    delivery: PublicationDelivery,
   ): Promise<Record<string, unknown>> {
     const nonce = crypto.randomUUID();
     const body = {
@@ -450,7 +461,8 @@ export class CsdnPublicationMapper implements CsdnPublicationPort, PlatformAccou
       tags: articleTags(article.tags, article.category),
       categories: article.category,
       type: "original",
-      status: 0,
+      // 控制台用 0 表示直接发布，2 表示草稿（与文章列表的 status 取值一致）。
+      status: delivery === "draft" ? 2 : 0,
       read_type: "public",
       authorized_status: true,
       original_link: "",

@@ -2,6 +2,7 @@ import { apiError, jsonResponse } from "@dinqor/worker-runtime";
 import type { JuejinPublicationRequest } from "../services/juejin-publication-service.js";
 import { JuejinPublicationService } from "../services/juejin-publication-service.js";
 import { PlatformCredentialError } from "../services/platform-credential-service.js";
+import { isPublicationDelivery } from "../interfaces/publication-delivery.js";
 
 const MAX_REQUEST_BYTES = 4 * 1024 * 1024;
 
@@ -101,15 +102,18 @@ export async function handleJuejinPublicationRequest(
     || (body.juejinCategoryId !== undefined && body.juejinCategoryId !== null
       && (typeof body.juejinCategoryId !== "string" || body.juejinCategoryId.length > 200))
     || (body.juejinTagIds !== undefined && body.juejinTagIds !== null
-      && !optionalStringArray(body.juejinTagIds))) {
+      && !optionalStringArray(body.juejinTagIds))
+    || (body.delivery !== undefined && body.delivery !== null && !isPublicationDelivery(body.delivery))) {
     return apiError(400, "站外同步文章载荷非法");
   }
+  const delivery = isPublicationDelivery(body.delivery) ? body.delivery : undefined;
 
   const publication: JuejinPublicationRequest = {
     userId: body.userId,
     postId,
     categoryId: body.juejinCategoryId as string | null | undefined,
     tagIds: body.juejinTagIds as string[] | null | undefined,
+    ...(delivery ? { delivery } : {}),
     post: {
       id: post.id as number | null | undefined,
       title: post.title,

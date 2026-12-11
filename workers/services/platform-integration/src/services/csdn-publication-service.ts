@@ -18,10 +18,6 @@ export class CsdnPublicationService {
     delivery: "draft" | "published";
   }> {
     this.validate(input);
-    if (input.delivery === "draft") {
-      // 控制台保存接口的草稿语义还没验证过：猜错就是把文章公开出去，所以先拒绝。
-      throw new PlatformCredentialError(409, "CSDN 存草稿尚未验证，暂不可用", false, "CSDN_DRAFT_UNSUPPORTED");
-    }
     const credential = await this.credentials.require(input.userId, "csdn");
     try {
       const result = await this.provider.publish(credential, input);

@@ -1,5 +1,6 @@
 import { apiError, jsonResponse } from "@dinqor/worker-runtime";
 import type { CsdnArticleInput } from "../interfaces/csdn-publication-port.js";
+import { isPublicationDelivery } from "../interfaces/publication-delivery.js";
 import { CsdnPublicationService } from "../services/csdn-publication-service.js";
 import { PlatformCredentialError } from "../services/platform-credential-service.js";
 
@@ -93,6 +94,11 @@ export async function handleCsdnPublicationRequest(
       throw new PlatformCredentialError(400, "站外同步文章载荷非法");
     }
 
+    if (body.delivery !== undefined && body.delivery !== null && !isPublicationDelivery(body.delivery)) {
+      throw new PlatformCredentialError(400, "站外同步请求参数非法");
+    }
+    const delivery = isPublicationDelivery(body.delivery) ? body.delivery : undefined;
+
     const input: CsdnArticleInput = {
       userId: body.userId,
       postId,
@@ -103,6 +109,7 @@ export async function handleCsdnPublicationRequest(
         : typeof post.category === "string" ? post.category : null,
       coverImage: typeof post.coverImage === "string" ? post.coverImage : null,
       tags: Array.isArray(post.tags) ? post.tags as string[] : [],
+      ...(delivery ? { delivery } : {}),
     };
     return jsonResponse(await service.publish(input));
   } catch (error) {

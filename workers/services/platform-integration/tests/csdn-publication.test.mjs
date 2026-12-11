@@ -178,6 +178,30 @@ test("CSDN controller forwards the quota code so the ledger can name the reason"
   assert.equal(body.data.outcomeUnknown, false);
 });
 
+test("CSDN controller hands the requested delivery to the service instead of dropping it", async () => {
+  const calls = [];
+  const service = {
+    async publish(value) {
+      calls.push(value);
+      return { platform: "csdn", externalId: "1", url: "https://editor.csdn.net/md/?articleId=1", delivery: value.delivery };
+    },
+  };
+  const path = "https://integration.test/internal/platform-integration/blog-posts/301/sync/csdn";
+  const draft = await handleCsdnPublicationRequest(new Request(path, {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ userId: 42, postId: 301, delivery: "draft", post: { ...input(), id: 301 } }),
+  }), service);
+  assert.equal(draft.status, 200);
+  assert.equal(calls[0].delivery, "draft");
+
+  const invalid = await handleCsdnPublicationRequest(new Request(path, {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ userId: 42, postId: 301, delivery: "later", post: { ...input(), id: 301 } }),
+  }), service);
+  assert.equal(invalid.status, 400);
+  assert.equal(calls.length, 1);
+});
+
 test("CSDN mapper deletes through the console endpoint with the shallow flag", async () => {
   const previousFetch = globalThis.fetch;
   const calls = [];
@@ -423,13 +447,55 @@ test("CSDN daily save quota is reported as a quota, not as an outage", async () 
   }
 });
 
-test("CSDN refuses draft delivery instead of guessing what the console would do", async () => {
-  const service = new CsdnPublicationService(
-    { async require() { return { cookie: "CSDN=private-cookie" }; } },
-    { async publish() { throw new Error("the provider must not be reached"); } },
-  );
-  await assert.rejects(
-    () => service.publish(input({ delivery: "draft" })),
-    (error) => error.status === 409 && error.code === "CSDN_DRAFT_UNSUPPORTED",
-  );
+test("CSDN draft delivery asks the console for a draft and links to the editor", async () => {
+  const previousFetch = globalThis.fetch;
+  let saveBody;
+  globalThis.fetch = async (_url, init) => {
+    saveBody = JSON.parse(init.body);
+    // 草稿态控制台不回 url，只回 article_id。
+    return Response.json({ code: 200, data: { article_id: "303" } });
+  };
+  try {
+    const mapper = new CsdnPublicationMapper({ PLATFORM_CSDN_API_KEY: "key", PLATFORM_CSDN_WEB_CONSOLE_SECRET: "secret" });
+    const result = await mapper.publish({ cookie: "CSDN=session" }, input({
+      postId: 303, delivery: "draft", content: "# no images",
+    }));
+    assert.equal(saveBody.status, 2);
+    assert.equal(result.externalId, "303");
+    assert.equal(result.delivery, "draft");
+    assert.equal(result.url, "https://editor.csdn.net/md/?articleId=303");
+  } finally {
+    globalThis.fetch = previousFetch;
+  }
+});
+
+test("CSDN publish delivery still sends status 0 so drafts never leak as public articles", async () => {
+  const previousFetch = globalThis.fetch;
+  let saveBody;
+  globalThis.fetch = async (_url, init) => {
+    saveBody = JSON.parse(init.body);
+    return Response.json({ code: 200, data: { article_id: "304", url: "https://blog.csdn.net/alice/article/details/304" } });
+  };
+  try {
+    const mapper = new CsdnPublicationMapper({ PLATFORM_CSDN_API_KEY: "key", PLATFORM_CSDN_WEB_CONSOLE_SECRET: "secret" });
+    const result = await mapper.publish({ cookie: "CSDN=session" }, input({ postId: 304, delivery: "published" }));
+    assert.equal(saveBody.status, 0);
+    assert.equal(result.delivery, "published");
+    assert.equal(result.url, "https://blog.csdn.net/alice/article/details/304");
+  } finally {
+    globalThis.fetch = previousFetch;
+  }
+});
+
+test("CSDN draft delivery keeps the url the console returns when it has one", async () => {
+  const previousFetch = globalThis.fetch;
+  globalThis.fetch = async () =>
+    Response.json({ code: 200, data: { article_id: "305", url: "https://blog.csdn.net/alice/article/details/305" } });
+  try {
+    const mapper = new CsdnPublicationMapper({ PLATFORM_CSDN_API_KEY: "key", PLATFORM_CSDN_WEB_CONSOLE_SECRET: "secret" });
+    const result = await mapper.publish({ cookie: "CSDN=session" }, input({ postId: 305, delivery: "draft" }));
+    assert.equal(result.url, "https://blog.csdn.net/alice/article/details/305");
+  } finally {
+    globalThis.fetch = previousFetch;
+  }
 });

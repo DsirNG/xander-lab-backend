@@ -144,6 +144,30 @@ test("Juejin publication controller validates internal payload ownership and ret
   assert.equal(oversized.status, 413);
 });
 
+test("Juejin controller hands the requested delivery to the service instead of dropping it", async () => {
+  const calls = [];
+  const service = {
+    async publish(value) {
+      calls.push(value);
+      return { platform: "juejin", externalId: "d1", url: null, delivery: value.delivery };
+    },
+  };
+  const path = "https://integration.test/internal/platform-integration/blog-posts/301/sync/juejin";
+  const draft = await handleJuejinPublicationRequest(new Request(path, {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ ...requestFixture(), delivery: "draft" }),
+  }), service);
+  assert.equal(draft.status, 200);
+  assert.equal(calls[0].delivery, "draft");
+
+  const invalid = await handleJuejinPublicationRequest(new Request(path, {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ ...requestFixture(), delivery: "scheduled" }),
+  }), service);
+  assert.equal(invalid.status, 400);
+  assert.equal(calls.length, 1);
+});
+
 test("expired Juejin catalog blocks draft creation even when catalog outages allow fallback", async () => {
   let drafts = 0;
   const service = new JuejinPublicationService(
