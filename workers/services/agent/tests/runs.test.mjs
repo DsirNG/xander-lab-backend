@@ -887,6 +887,7 @@ test("Agent persists remember results and injects matching owner memory into the
     assert.equal(input, "https://models.example/v1/chat/completions");
     const body = JSON.parse(init.body);
     assert.deepEqual(body.tools.map((tool) => tool.function.name), [
+      "read_skill",
       "remember", "recall_memory", "emit_quiz", "emit_artifact", "plan_tasks", "image_generate",
       "image_resend", "query_posts", "get_blog_post", "query_media_assets", "query_plans", "query_plan_series", "query_email_reminders", "query_unsynced_posts", "query_platform_connections",
       "create_blog_draft", "update_blog_draft", "create_plan_series", "update_plan_series", "activate_plan_series", "retry_plan_series",
@@ -1368,6 +1369,7 @@ test("Agent persists a Chat Completions publisher tool call as a durable approva
     async listActive(userId) {
       assert.equal(userId, 42);
       return [{
+        skillKey: "publisher",
         name: "Publisher",
         instructions: "Only publish when the user names the destination.",
         toolNamesJson: '["publish_post"]',
@@ -1488,7 +1490,7 @@ test("Agent parses a Responses API function call without executing it before app
       return { eventId: 71, approval: { id: 12, status: "PENDING" } };
     },
   }, {
-    async listActive() { return [{ instructions: "Use only when requested.", toolNamesJson: '["publish_post"]' }]; },
+    async listActive() { return [{ skillKey: "publisher", instructions: "Use only when requested.", toolNamesJson: '["publish_post"]' }]; },
   });
   mock.method(globalThis, "fetch", async (input, init) => {
     assert.equal(input, "https://models.example/v1/responses");

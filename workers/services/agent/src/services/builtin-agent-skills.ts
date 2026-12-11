@@ -97,7 +97,8 @@ export function mergeBuiltinSkills(userRecords: AgentSkillRecord[], userId: numb
   const seenKeys = new Set<string>();
 
   for (const record of userRecords) {
-    const normalizedKey = record.skillKey.trim().toLowerCase();
+    // 一条 skill_key 为空的历史记录不该让整轮对话崩掉，按"没有键"处理即可。
+    const normalizedKey = typeof record.skillKey === "string" ? record.skillKey.trim().toLowerCase() : "";
     if (normalizedKey) seenKeys.add(normalizedKey);
     if (record.source === "AUTO") {
       auto.push(record);

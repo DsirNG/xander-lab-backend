@@ -177,3 +177,13 @@ test("Agent skill archive is scoped to its owner and only archives active rows",
   assert.deepEqual(calls[0].values, [17, 42]);
   assert.match(calls[0].query, /user_id = \? AND status = 'ACTIVE'/);
 });
+
+test("builtin skill merge tolerates a legacy record with no skill key", async () => {
+  const { mergeBuiltinSkills } = await import("../.test-build/services/builtin-agent-skills.js");
+  // skill_key 为空的历史行不该让整轮对话崩掉：跳过它，内置技能照常出现。
+  const merged = mergeBuiltinSkills([
+    { id: 3, userId: 42, name: "Legacy", instructions: "x", toolNamesJson: "[]", source: "USER", status: "ACTIVE" },
+  ], 42);
+  assert.ok(merged.some((item) => item.name === "Legacy"));
+  assert.ok(merged.some((item) => item.skillKey === "editorial-cover-design"));
+});
