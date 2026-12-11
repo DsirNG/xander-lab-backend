@@ -147,13 +147,15 @@ export class HttpModelProbeMapper implements ModelProbePort {
       headers: { authorization: `Bearer ${input.apiKey}`, "content-type": "application/json" },
       body: JSON.stringify(body),
     });
-    // Relays disagree on the edits body shape: official OpenAI uses multipart files, while
-    // several new-api-style gateways accept JSON with an `image` field of raw base64 strings.
+    // Relays disagree on the edits body shape. Official OpenAI uses multipart files;
+    // new-api-style gateways validate an `images[].image_url` field whose value must be raw
+    // base64 (not a data URL). Candidates cover both layers of that contract.
     const requests: Array<{ style: string; init: RequestInit }> = [
       { style: "multipart", init: { method: "POST", headers: { authorization: `Bearer ${input.apiKey}` }, body: form } },
+      { style: "images_b64", init: jsonInit({ model: input.model, images: [{ image_url: imageB64 }], prompt, n: 1 }) },
+      { style: "images_dataurl", init: jsonInit({ model: input.model, images: [{ image_url: IMAGE_EDIT_PROBE_IMAGE }], prompt, n: 1 }) },
       { style: "image_b64", init: jsonInit({ model: input.model, image: imageB64, prompt, n: 1 }) },
       { style: "image_b64_array", init: jsonInit({ model: input.model, image: [imageB64], prompt, n: 1 }) },
-      { style: "images_url", init: jsonInit({ model: input.model, images: [{ image_url: IMAGE_EDIT_PROBE_IMAGE }], prompt, n: 1 }) },
     ];
 
     const attempts: Array<{ style: string; reason: string; status?: number; error?: ModelProbeError }> = [];
