@@ -1,4 +1,6 @@
 /** 平台账号下的文章，用于「按平台浏览」；是否由我们同步过去由 postId 表示。 */
+export type PlatformArticleSource = "csdn" | "juejin" | "wechat_mp";
+
 export interface PlatformArticleRecord {
   externalId: string;
   title: string;
@@ -12,7 +14,7 @@ export interface PlatformArticleRecord {
 }
 
 export interface PlatformArticlePage {
-  platform: "csdn" | "juejin";
+  platform: PlatformArticleSource;
   records: PlatformArticleRecord[];
   cursor: string | null;
   hasMore: boolean;
@@ -22,7 +24,7 @@ export interface PlatformArticlePage {
 export interface PlatformArticlePort {
   listArticles(input: {
     userId: number;
-    platform: "csdn" | "juejin";
+    platform: PlatformArticleSource;
     kind: "published" | "draft";
     cursor: string;
     size: number;

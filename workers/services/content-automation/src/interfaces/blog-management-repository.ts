@@ -57,5 +57,5 @@ export interface BlogManagementRepository {
   publishRhythm(userId: number, today: string): Promise<BlogPublishRhythm>;
   manageStats(userId: number, today: string): Promise<BlogManagementStats>;
   /** 平台文章标识 → 我们平台的文章 id，用于在平台列表里标出「本站同步」。 */
-  syncedExternalIds(userId: number, platform: "csdn" | "juejin"): Promise<Map<string, number>>;
+  syncedExternalIds(userId: number, platform: "csdn" | "juejin" | "wechat_mp"): Promise<Map<string, number>>;
 }

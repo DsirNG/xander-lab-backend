@@ -182,6 +182,12 @@ function stubServices() {
           return { records: [], cursor: null, hasMore: false };
         },
       },
+      wechat: {
+        async listDrafts(userId, cursor, size) {
+          calls.push({ platform: "wechat_mp", userId, cursor, size });
+          return { records: [], cursor: null, hasMore: false };
+        },
+      },
     },
   };
 }
@@ -189,7 +195,7 @@ function stubServices() {
 test("platform article route ignores unrelated paths", async () => {
   const { services } = stubServices();
   const response = await handlePlatformArticleRequest(
-    new Request("http://local/internal/platform-integration/articles/wechat_mp?userId=1"),
+    new Request("http://local/internal/platform-integration/articles/zhihu?userId=1"),
     services,
   );
   assert.equal(response, null);
@@ -221,6 +227,15 @@ test("platform article route forwards CSDN paging and Juejin kind", async () => 
   );
   assert.equal(juejin.status, 200);
   assert.deepEqual(calls[1], { platform: "juejin", userId: 7, kind: "draft", cursor: "abc" });
+
+  // 公众号只有草稿箱，kind 固定为 draft；WeChat 单页上限 20，超出按 20 传。
+  const wechat = await handlePlatformArticleRequest(
+    new Request("http://local/internal/platform-integration/articles/wechat_mp?userId=7&cursor=20&size=50"),
+    services,
+  );
+  assert.equal(wechat.status, 200);
+  assert.equal((await wechat.json()).kind, "draft");
+  assert.deepEqual(calls[2], { platform: "wechat_mp", userId: 7, cursor: "20", size: 20 });
 });
 
 test("platform article route turns a credential error into its own status", async () => {
@@ -231,6 +246,7 @@ test("platform article route turns a credential error into its own status", asyn
       },
     },
     juejin: { async listArticles() { throw new Error("unused"); } },
+    wechat: { async listDrafts() { throw new Error("unused"); } },
   };
   const response = await handlePlatformArticleRequest(
     new Request("http://local/internal/platform-integration/articles/csdn?userId=7"),

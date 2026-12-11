@@ -1,3 +1,5 @@
+import type { PlatformArticlePage } from "./platform-article-page.js";
+
 export type WechatMpAccountType = "personal" | "verified";
 export type WechatMpIntegrationMode = "publish_only" | "publish_and_reply";
 export type WechatMpPublishAction = "draft" | "freepublish";
@@ -59,6 +61,7 @@ export class WechatMpProviderError extends Error {
 export interface WechatMpPort {
   verifyAccessToken(appId: string, appSecret: string): Promise<void>;
   publishArticle(credential: WechatMpDeveloperCredential, input: WechatMpArticleInput): Promise<WechatMpPublicationResult>;
+  listDrafts(credential: WechatMpDeveloperCredential, cursor: string, size: number): Promise<PlatformArticlePage>;
 }
 
 export interface WechatMpWebhookBinding {

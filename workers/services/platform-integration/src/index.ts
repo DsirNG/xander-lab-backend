@@ -180,6 +180,7 @@ const platformWorker = createBusinessService<PlatformEnvironment>("platform-inte
   const platformArticles = await handlePlatformArticleRequest(request, {
     csdn: csdnPublicationService,
     juejin: publicationService,
+    wechat: wechatMpService,
   });
   if (platformArticles) return platformArticles;
 

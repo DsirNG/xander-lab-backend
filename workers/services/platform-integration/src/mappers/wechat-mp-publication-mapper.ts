@@ -8,6 +8,7 @@ import {
   type WechatMpPort,
   type WechatMpPublicationResult,
 } from "../interfaces/wechat-mp-port.js";
+import type { PlatformArticlePage, PlatformArticleSummary } from "../interfaces/platform-article-page.js";
 
 const DEFAULT_WECHAT_ORIGIN = "https://api.weixin.qq.com";
 const MAX_JSON_BYTES = 512 * 1024;
@@ -435,6 +436,69 @@ export class WechatMpPublicationMapper implements WechatMpPort {
 
   async verifyAccessToken(appId: string, appSecret: string): Promise<void> {
     await this.fetchStableToken(appId, appSecret, false);
+  }
+
+  /** Reads the account's draft box, newest first. WeChat has no public link for a draft. */
+  async listDrafts(
+    credential: WechatMpDeveloperCredential,
+    cursor: string,
+    size: number,
+  ): Promise<PlatformArticlePage> {
+    const parsed = Number.parseInt(cursor, 10);
+    const start = Number.isSafeInteger(parsed) && parsed > 0 ? parsed : 0;
+    const token = await this.fetchStableToken(credential.appId, credential.appSecret, false);
+    const { origin, proxyToken } = this.resolveOrigin();
+    const url = new URL("/cgi-bin/draft/batchget", origin);
+    url.searchParams.set("access_token", token);
+    const fetcher = this.fetcher;
+    let response: Response;
+    try {
+      response = await fetcher(url.toString(), {
+        method: "POST",
+        headers: this.proxyHeaders(proxyToken, { "content-type": "application/json; charset=utf-8" }),
+        body: JSON.stringify({ offset: start, count: size, no_content: 1 }),
+        redirect: "manual",
+        signal: AbortSignal.timeout(15_000),
+      });
+    } catch {
+      throw new WechatMpProviderError(503, "读取微信公众号草稿箱请求超时或网络异常");
+    }
+    const data = await this.readWechatJson(response);
+    const errcode = Number(data.errcode ?? 0);
+    if (errcode !== 0) throw mapWechatError(errcode, false);
+
+    const items = Array.isArray(data.item) ? data.item : [];
+    const records: PlatformArticleSummary[] = [];
+    for (const item of items) {
+      if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+      const row = item as Record<string, unknown>;
+      const mediaId = typeof row.media_id === "string" ? row.media_id.trim() : "";
+      if (!mediaId) continue;
+      const content = row.content && typeof row.content === "object" && !Array.isArray(row.content)
+        ? row.content as Record<string, unknown> : null;
+      const news = content && Array.isArray(content.news_item) ? content.news_item : [];
+      const first = news[0] && typeof news[0] === "object" && !Array.isArray(news[0])
+        ? news[0] as Record<string, unknown> : null;
+      const rawTitle = first?.title;
+      const updateTime = Number(row.update_time ?? 0);
+      records.push({
+        externalId: mediaId,
+        title: typeof rawTitle === "string" && rawTitle.trim()
+          ? rawTitle.trim().slice(0, 300) : "（无标题）",
+        url: null,
+        kind: "draft",
+        status: "草稿箱",
+        publishedAt: Number.isFinite(updateTime) && updateTime > 0
+          ? new Date(updateTime * 1000).toISOString() : null,
+      });
+    }
+    // 草稿箱按条数分页，一页里可能有多图文条目，用返回条数推进偏移。
+    const total = Number(data.total_count ?? 0);
+    const nextOffset = start + items.length;
+    const hasMore = Number.isFinite(total) && total > 0
+      ? nextOffset < total
+      : items.length >= size;
+    return { records, cursor: hasMore ? String(nextOffset) : null, hasMore };
   }
 
   async publishArticle(

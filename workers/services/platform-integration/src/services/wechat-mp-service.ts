@@ -12,6 +12,7 @@ import {
   type WechatMpPublicationResult,
   type WechatMpWebhookBindingRepository,
 } from "../interfaces/wechat-mp-port.js";
+import type { PlatformArticlePage } from "../interfaces/platform-article-page.js";
 import { PlatformCredentialError, type PlatformCredentialService } from "./platform-credential-service.js";
 
 const encoder = new TextEncoder();
@@ -311,6 +312,40 @@ export class WechatMpService {
         throw new PlatformCredentialError(error.status, error.message, error.outcomeUnknown);
       }
       throw error;
+    }
+  }
+
+  /** Lists the account's draft box. WeChat exposes no public URL for a draft. */
+  async listDrafts(userId: number, cursor: string, size: number): Promise<PlatformArticlePage> {
+    if (!Number.isSafeInteger(userId) || userId < 1
+      || typeof cursor !== "string" || cursor.length > 32
+      || !Number.isSafeInteger(size) || size < 1 || size > 20) {
+      throw new PlatformCredentialError(400, "公众号列表参数非法");
+    }
+    const saved = await this.credentials.require(userId, "wechat_mp");
+    if (saved.authMode !== "developer_api" || !saved.appId || !saved.appSecret) {
+      throw new PlatformCredentialError(409, "请先在发布平台连接中配置微信公众号 AppID 与 AppSecret");
+    }
+    const credential: WechatMpDeveloperCredential = {
+      authMode: "developer_api",
+      appId: saved.appId,
+      appSecret: saved.appSecret,
+      accountNickname: saved.accountNickname,
+      accountType: saved.accountType === "verified" ? "verified" : "personal",
+      integrationMode: saved.integrationMode === "publish_and_reply" ? "publish_and_reply" : "publish_only",
+      publishAction: saved.accountType === "verified" && saved.publishAction === "freepublish" ? "freepublish" : "draft",
+    };
+    try {
+      return await this.wechatPort.listDrafts(credential, cursor.trim(), size);
+    } catch (error) {
+      if (error instanceof WechatMpProviderError) {
+        if (error.sessionExpired) await this.credentials.markExpired(userId, "wechat_mp");
+        throw new PlatformCredentialError(error.status, error.message, error.outcomeUnknown);
+      }
+      if (error instanceof PlatformCredentialError) throw error;
+      console.error("wechat draft list failed", error instanceof Error ? error.message : "unknown error");
+      throw new PlatformCredentialError(503,
+        `公众号草稿箱获取失败：${error instanceof Error ? error.message : "未知原因"}`);
     }
   }
 

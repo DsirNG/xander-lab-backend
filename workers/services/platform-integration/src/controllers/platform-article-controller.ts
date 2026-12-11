@@ -1,9 +1,10 @@
 import { apiError, jsonResponse } from "@dinqor/worker-runtime";
 import type { CsdnPublicationService } from "../services/csdn-publication-service.js";
 import type { JuejinPublicationService } from "../services/juejin-publication-service.js";
+import type { WechatMpService } from "../services/wechat-mp-service.js";
 import { PlatformCredentialError } from "../services/platform-credential-service.js";
 
-const PATH = /^\/internal\/platform-integration\/articles\/(csdn|juejin)$/;
+const PATH = /^\/internal\/platform-integration\/articles\/(csdn|juejin|wechat_mp)$/;
 const DEFAULT_PAGE_SIZE = 20;
 const MAX_PAGE_SIZE = 50;
 
@@ -17,7 +18,7 @@ function positiveInteger(raw: string | null, fallback: number, max: number): num
 /** Serves the account's own platform articles to the blog console through the service binding. */
 export async function handlePlatformArticleRequest(
   request: Request,
-  services: { csdn: CsdnPublicationService; juejin: JuejinPublicationService },
+  services: { csdn: CsdnPublicationService; juejin: JuejinPublicationService; wechat: WechatMpService },
 ): Promise<Response | null> {
   const url = new URL(request.url);
   const match = url.pathname.match(PATH);
@@ -25,7 +26,7 @@ export async function handlePlatformArticleRequest(
   if (request.method !== "GET") return null;
 
   try {
-    const platform = match[1] as "csdn" | "juejin";
+    const platform = match[1] as "csdn" | "juejin" | "wechat_mp";
     const userId = positiveInteger(url.searchParams.get("userId"), 0, Number.MAX_SAFE_INTEGER);
     if (userId === null || userId < 1) throw new PlatformCredentialError(400, "站外文章列表参数非法");
     const size = positiveInteger(url.searchParams.get("size"), DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE);
@@ -36,6 +37,12 @@ export async function handlePlatformArticleRequest(
       if (page === null) throw new PlatformCredentialError(400, "站外文章列表参数非法");
       const result = await services.csdn.listArticles(userId, page, size);
       return jsonResponse({ platform, ...result });
+    }
+
+    if (platform === "wechat_mp") {
+      // The draft box only pages by count, so the page size must stay within WeChat's own cap.
+      const result = await services.wechat.listDrafts(userId, url.searchParams.get("cursor") ?? "", Math.min(size, 20));
+      return jsonResponse({ platform, kind: "draft", ...result });
     }
 
     const kind = url.searchParams.get("kind") === "draft" ? "draft" : "published";

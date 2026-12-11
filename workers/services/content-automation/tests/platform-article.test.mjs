@@ -86,13 +86,33 @@ test("the article list endpoint switches to the platform when asked", async () =
 test("the article list endpoint rejects a platform it cannot list", async () => {
   const { service } = setup();
   const response = await handleBlogManagementRequest(
-    new Request("http://local/api/blog/posts/mine?platform=wechat_mp", { headers: { "x-user-id": "42" } }),
+    new Request("http://local/api/blog/posts/mine?platform=zhihu", { headers: { "x-user-id": "42" } }),
     managementService(),
     service,
   );
   assert.equal(response.status, 400);
   const body = await response.json();
   assert.equal(body.message, "不支持的平台");
+});
+
+test("the article list endpoint lists the WeChat draft box as drafts", async () => {
+  const { service, calls } = setup({
+    records: [article({ externalId: "media-1", kind: "draft", status: "草稿箱", url: null })],
+    synced: new Map([["media-1", 88]]),
+  });
+  const response = await handleBlogManagementRequest(
+    new Request("http://local/api/blog/posts/mine?platform=wechat_mp&kind=published", { headers: { "x-user-id": "42" } }),
+    managementService(),
+    service,
+  );
+  assert.equal(response.status, 200);
+  // 公众号没有公开文章列表，请求 kind=published 也要落到草稿箱。
+  assert.equal(calls[0].kind, "draft");
+  assert.equal(calls[0].platform, "wechat_mp");
+  const body = await response.json();
+  assert.equal(body.data.platform, "wechat_mp");
+  assert.equal(body.data.records[0].postId, 88);
+  assert.equal(body.data.records[0].url, null);
 });
 
 test("the article list endpoint still lists local posts without a platform", async () => {

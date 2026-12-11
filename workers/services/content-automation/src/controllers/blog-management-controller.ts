@@ -94,7 +94,9 @@ export async function handleBlogManagementRequest(
         // 同一个入口按平台取数：带 platform 时列出该平台账号下的文章，而不是本站文章。
         const platform = searchParams.get("platform");
         if (platform) {
-          if (platform !== "csdn" && platform !== "juejin") return apiError(400, "不支持的平台");
+          if (platform !== "csdn" && platform !== "juejin" && platform !== "wechat_mp") {
+            return apiError(400, "不支持的平台");
+          }
           if (!platformArticles) return apiError(503, "站外文章列表暂不可用");
           const size = parseIntegerParameter(searchParams, "size", 20);
           if (size === null) return apiError(400, "Invalid page, size, or status");

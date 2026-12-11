@@ -5,7 +5,11 @@ import type {
   PublishingReadinessSnapshot,
 } from "../interfaces/external-publication.js";
 import { fetchWithServiceBinding, type WorkerServiceBinding } from "@dinqor/worker-runtime";
-import type { PlatformArticlePort, PlatformArticleRecord } from "../interfaces/platform-article.js";
+import type {
+  PlatformArticlePort,
+  PlatformArticleRecord,
+  PlatformArticleSource,
+} from "../interfaces/platform-article.js";
 
 export interface PlatformPublicationEnvironment {
   PLATFORM_INTEGRATION_SERVICE_URL?: string;
@@ -65,7 +69,7 @@ export class PlatformIntegrationPublicationMapper implements PlatformPublication
 
   async listArticles(input: {
     userId: number;
-    platform: "csdn" | "juejin";
+    platform: PlatformArticleSource;
     kind: "published" | "draft";
     cursor: string;
     size: number;

@@ -194,7 +194,7 @@ export class D1BlogManagementMapper implements BlogManagementRepository {
     return { weekStart, dailyAverage: Math.round(total / 7 * 10) / 10, days };
   }
 
-  async syncedExternalIds(userId: number, platform: "csdn" | "juejin"): Promise<Map<string, number>> {
+  async syncedExternalIds(userId: number, platform: "csdn" | "juejin" | "wechat_mp"): Promise<Map<string, number>> {
     const result = await this.db.prepare(`SELECT external_id AS externalId, task_id AS taskId
       FROM blog_publish_record
       WHERE user_id = ? AND platform = ? AND status = 'SUCCEEDED'

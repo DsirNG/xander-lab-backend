@@ -932,3 +932,52 @@ test("WechatMpPublicationMapper skips uploadimg for >1MB PNGs, uploads sequentia
     inlineImageUploadedCount: 2,
   });
 });
+
+test("draft box listing maps media_id, title and update time, and pages by offset", async (context) => {
+  const calls = [];
+  const { service } = await createFixture(context, {}, async (input, init = {}) => {
+    const url = new URL(input);
+    calls.push({ pathname: url.pathname, body: init.body ? JSON.parse(init.body) : null });
+    if (url.pathname === "/cgi-bin/stable_token") {
+      return Response.json({ access_token: "wx-token-1", expires_in: 7200 });
+    }
+    if (url.pathname === "/cgi-bin/draft/batchget") {
+      return Response.json({
+        total_count: 25,
+        item_count: 3,
+        item: [
+          { media_id: "media-1", update_time: 1796000000, content: { news_item: [{ title: "第一篇" }] } },
+          { media_id: "media-2", update_time: 1796000100, content: { news_item: [{ title: "   " }] } },
+          // 没有 media_id 的条目拿不到可操作身份，直接跳过。
+          { media_id: "", content: { news_item: [{ title: "no id" }] } },
+        ],
+      });
+    }
+    throw new Error(`Unexpected call: ${url.href}`);
+  });
+
+  await service.saveConfig(42, {
+    appId: "wx8fb8580b51eada51",
+    appSecret: "abcdef0123456789abcdef0123456789",
+    accountNickname: "因可-DinQor",
+    accountType: "personal",
+  }, "https://platform.test");
+
+  const page = await service.listDrafts(42, "0", 20);
+  assert.equal(page.records.length, 2);
+  assert.deepEqual(page.records[0], {
+    externalId: "media-1",
+    title: "第一篇",
+    url: null,
+    kind: "draft",
+    status: "草稿箱",
+    publishedAt: new Date(1796000000 * 1000).toISOString(),
+  });
+  assert.equal(page.records[1].title, "（无标题）");
+  // 25 条里只回了 3 条 ⇒ 下一页偏移 3
+  assert.equal(page.cursor, "3");
+  assert.equal(page.hasMore, true);
+
+  const batch = calls.find((call) => call.pathname === "/cgi-bin/draft/batchget");
+  assert.deepEqual(batch.body, { offset: 0, count: 20, no_content: 1 });
+});
