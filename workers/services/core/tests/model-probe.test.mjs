@@ -229,7 +229,7 @@ test("image edit probe reports missing endpoints and responses that contain no i
   }
 });
 
-test("image edit probe falls back to images[].image_url JSON when multipart is rejected", async () => {
+test("image edit probe falls back to a raw base64 image field when multipart is rejected", async () => {
   const seen = [];
   const mapper = new HttpModelProbeMapper(async (url, init) => {
     assert.ok(url.endsWith("/v1/images/edits"));
@@ -237,16 +237,24 @@ test("image edit probe falls back to images[].image_url JSON when multipart is r
       seen.push("multipart");
       return json({ error: { message: "Invalid image data.", code: "invalid_image_file", param: "images[0].image_url" } }, 400);
     }
-    seen.push("images_url");
     assert.equal(init.headers["content-type"], "application/json");
     const body = JSON.parse(init.body);
     assert.equal(body.model, "image-edit-model");
-    assert.equal(body.images[0].image_url.startsWith("data:image/png;base64,"), true);
     assert.equal(body.n, 1);
+    if (typeof body.image === "string") {
+      seen.push("image_b64");
+      assert.ok(body.image.length > 100 && !body.image.startsWith("data:"));
+    } else if (Array.isArray(body.image)) {
+      seen.push("image_b64_array");
+      assert.equal(body.image.length, 1);
+    } else {
+      seen.push("images_url");
+      assert.equal(body.images[0].image_url.startsWith("data:image/png;base64,"), true);
+    }
     return json({ data: [{ b64_json: "iVBOR" }] });
   });
   const result = await mapper.probeImageEdit({ ...input, model: "image-edit-model" });
-  assert.deepEqual(seen, ["multipart", "images_url"]);
+  assert.deepEqual(seen, ["multipart", "image_b64"]);
   assert.equal(result.ok, true);
   assert.equal(result.reason, "success");
   assert.deepEqual(result.output.images, ["data:image/png;base64,iVBOR"]);
@@ -259,12 +267,12 @@ test("image edit probe reports both attempts when no format succeeds", async () 
     return json({ error: { message: "bad", code: "invalid_image_file" } }, 400);
   });
   const result = await mapper.probeImageEdit({ ...input, model: "m" });
-  assert.equal(calls, 2);
+  assert.equal(calls, 4);
   assert.equal(result.ok, false);
   assert.equal(result.reason, "upstream_error");
   assert.equal(result.upstreamStatus, 400);
   const attempts = JSON.parse(result.rawResponse);
-  assert.deepEqual(attempts.map((a) => a.style), ["multipart", "images_url"]);
+  assert.deepEqual(attempts.map((a) => a.style), ["multipart", "image_b64", "image_b64_array", "images_url"]);
   assert.equal(attempts[0].error.code, "invalid_image_file");
 });
 

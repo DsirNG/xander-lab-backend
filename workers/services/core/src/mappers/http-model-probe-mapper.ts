@@ -141,13 +141,19 @@ export class HttpModelProbeMapper implements ModelProbePort {
     form.append("mask", pngBlob(IMAGE_EDIT_PROBE_MASK), "mask.png");
     form.append("prompt", prompt);
     form.append("n", "1");
+    const imageB64 = IMAGE_EDIT_PROBE_IMAGE.slice(IMAGE_EDIT_PROBE_IMAGE.indexOf(",") + 1);
+    const jsonInit = (body: unknown): RequestInit => ({
+      method: "POST",
+      headers: { authorization: `Bearer ${input.apiKey}`, "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    // Relays disagree on the edits body shape: official OpenAI uses multipart files, while
+    // several new-api-style gateways accept JSON with an `image` field of raw base64 strings.
     const requests: Array<{ style: string; init: RequestInit }> = [
       { style: "multipart", init: { method: "POST", headers: { authorization: `Bearer ${input.apiKey}` }, body: form } },
-      { style: "images_url", init: {
-        method: "POST",
-        headers: { authorization: `Bearer ${input.apiKey}`, "content-type": "application/json" },
-        body: JSON.stringify({ model: input.model, images: [{ image_url: IMAGE_EDIT_PROBE_IMAGE }], prompt, n: 1 }),
-      } },
+      { style: "image_b64", init: jsonInit({ model: input.model, image: imageB64, prompt, n: 1 }) },
+      { style: "image_b64_array", init: jsonInit({ model: input.model, image: [imageB64], prompt, n: 1 }) },
+      { style: "images_url", init: jsonInit({ model: input.model, images: [{ image_url: IMAGE_EDIT_PROBE_IMAGE }], prompt, n: 1 }) },
     ];
 
     const attempts: Array<{ style: string; reason: string; status?: number; error?: ModelProbeError }> = [];
