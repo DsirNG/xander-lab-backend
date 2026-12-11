@@ -115,7 +115,11 @@ function textOutput(body: Record<string, unknown>, choice: Record<string, unknow
 export class HttpModelProbeMapper implements ModelProbePort {
   constructor(private readonly fetcher: typeof fetch = fetch.bind(globalThis)) {}
 
-  /** Sends a fixed image and mask to `/images/edits`; no user image or provider key is accepted from the caller. */
+  /**
+   * Sends a fixed image and mask to `/images/edits`; no user image or provider key is accepted from the caller.
+   * Tries the standard OpenAI multipart form first, then an `images[].image_url` JSON body for
+   * OpenAI-compatible relays that expose edits with a non-standard request shape.
+   */
   async probeImageEdit(input: ModelProbeInput): Promise<ModelProbeResult> {
     const started = Date.now();
     const path = "/images/edits";
@@ -128,35 +132,61 @@ export class HttpModelProbeMapper implements ModelProbePort {
       || !host.includes(".") || host.endsWith(".local") || host.endsWith(".localhost")
       || host.endsWith(".internal") || host.includes(":") || /^[\d.]+$/.test(host)) return result(false, "invalid_url");
     if (!input.model || input.model.length > 100) return result(false, "invalid_response");
+
+    const url = base.origin + base.pathname.replace(/\/+$/, "") + path;
+    const prompt = "Remove the red square while keeping the white background unchanged.";
     const form = new FormData();
     form.append("model", input.model);
     form.append("image", pngBlob(IMAGE_EDIT_PROBE_IMAGE), "probe.png");
     form.append("mask", pngBlob(IMAGE_EDIT_PROBE_MASK), "mask.png");
-    form.append("prompt", "Remove the red square while keeping the white background unchanged.");
+    form.append("prompt", prompt);
     form.append("n", "1");
+    const requests: Array<{ style: string; init: RequestInit }> = [
+      { style: "multipart", init: { method: "POST", headers: { authorization: `Bearer ${input.apiKey}` }, body: form } },
+      { style: "images_url", init: {
+        method: "POST",
+        headers: { authorization: `Bearer ${input.apiKey}`, "content-type": "application/json" },
+        body: JSON.stringify({ model: input.model, images: [{ image_url: IMAGE_EDIT_PROBE_IMAGE }], prompt, n: 1 }),
+      } },
+    ];
+
+    const attempts: Array<{ style: string; reason: string; status?: number; error?: ModelProbeError }> = [];
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 180_000);
     try {
-      const response = await this.fetcher(base.origin + base.pathname.replace(/\/+$/, "") + path, {
-        method: "POST", headers: { authorization: `Bearer ${input.apiKey}` }, body: form, redirect: "manual", signal: controller.signal,
-      });
-      const read = await readBody(response, response.ok ? MAX_RESPONSE_BYTES : MAX_ERROR_BYTES);
-      let body: Record<string, unknown> = {};
-      let validJson = false;
-      try { body = record(JSON.parse(read.text)); validJson = true; } catch { /* Non-JSON provider errors are handled below. */ }
-      const diagnostic = vendorError(body, response, input, !validJson && response.headers.get("content-type")?.includes("text/plain") && !/<[a-z!]/i.test(read.text) ? read.text.split("\n")[0] : undefined);
-      if (!response.ok || body.error) {
-        const reason = response.status === 401 || response.status === 403 ? "authentication"
-          : response.status === 429 ? "rate_limited" : response.status === 404 ? "not_found" : "upstream_error";
-        return result(false, reason, response, diagnostic ? { error: diagnostic } : {});
+      for (const request of requests) {
+        if (controller.signal.aborted) return result(false, "timeout");
+        let response: Response;
+        try {
+          response = await this.fetcher(url, { ...request.init, redirect: "manual", signal: controller.signal });
+        } catch {
+          return result(false, controller.signal.aborted ? "timeout" : "connection");
+        }
+        const read = await readBody(response, response.ok ? MAX_RESPONSE_BYTES : MAX_ERROR_BYTES);
+        let body: Record<string, unknown> = {};
+        let validJson = false;
+        try { body = record(JSON.parse(read.text)); validJson = true; } catch { /* Non-JSON provider errors are handled below. */ }
+        const diagnostic = vendorError(body, response, input, !validJson && response.headers.get("content-type")?.includes("text/plain") && !/<[a-z!]/i.test(read.text) ? read.text.split("\n")[0] : undefined);
+        if (!response.ok || body.error) {
+          const reason = response.status === 401 || response.status === 403 ? "authentication"
+            : response.status === 429 ? "rate_limited" : response.status === 404 ? "not_found" : "upstream_error";
+          attempts.push({ style: request.style, reason, status: response.status, ...(diagnostic ? { error: diagnostic } : {}) });
+          // Authentication, rate limit and missing endpoint are transport facts, not a request-shape problem.
+          if (reason === "authentication" || reason === "rate_limited" || reason === "not_found") break;
+          continue;
+        }
+        if (read.exceeded) return result(false, "response_too_large", response);
+        if (!validJson) { attempts.push({ style: request.style, reason: "invalid_response" }); continue; }
+        const images = imageOutput(body, {});
+        if (!images.length) { attempts.push({ style: request.style, reason: "invalid_response" }); continue; }
+        return result(true, "success", response, { output: { images } });
       }
-      if (read.exceeded) return result(false, "response_too_large", response);
-      if (!validJson) return result(false, "invalid_response", response);
-      const images = imageOutput(body, {});
-      if (!images.length) return result(false, "invalid_response", response);
-      return result(true, "success", response, { output: { images } });
-    } catch {
-      return result(false, controller.signal.aborted ? "timeout" : "connection");
+      const last = attempts[attempts.length - 1];
+      const lastResponse = last?.status ? new Response(null, { status: last.status }) : undefined;
+      return result(false, last?.reason ?? "invalid_response", lastResponse, {
+        ...(last?.error ? { error: last.error } : {}),
+        rawResponse: JSON.stringify(attempts),
+      });
     } finally { clearTimeout(timer); }
   }
 

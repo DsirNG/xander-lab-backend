@@ -942,6 +942,7 @@ AI 回复提示词长度不能超过 1000 个字符|The AI reply prompt must not
 插件授权已被撤销，请在插件页重新连接|The plugin authorization was revoked. Reconnect it on the plugins page
 插件服务商暂时不可用，请稍后重试|The plugin provider is temporarily unavailable. Please try again later
 无法读取插件凭据，请在插件页重新连接|The plugin credentials could not be read. Reconnect it on the plugins page
+CSDN 存草稿响应缺少文章信息|The CSDN draft response is missing article information
 `.trim().split("\n").map(line => {
   const separator = line.indexOf("|");
   return [line.slice(0, separator), line.slice(separator + 1)];
