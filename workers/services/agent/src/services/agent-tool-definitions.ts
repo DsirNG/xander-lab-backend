@@ -232,7 +232,7 @@ export const IMAGE_GENERATION_TOOLS: AgentFunctionTool[] = [{
   },
 }, {
   name: "image_edit",
-  description: "修改一张已经存在的图片并保存结果到素材库：去掉画面里的某个东西、擦掉手写标注、替换背景、局部重绘。仅在用户明确要求改动一张已有图片时调用；要凭空生成新画面必须用 image_generate。用户上传图片后说“把这里的红字去掉”“把背景换成白色”“把这个人去掉”都属于本工具。prompt 必须同时写清两件事：改什么（要移除或替换的对象），以及必须保留什么（其余文字、线条、排版、比例），否则模型会把整张图重画。image_source 默认 latest_uploaded 表示用户最近上传的那张图；要改之前生成过的图用 latest_generated；用户给出明确素材编号时用 asset_id 并填写 asset_id。",
+  description: "基于已有图片进行 AI 视觉重绘与局部编辑并保存结果到素材库：适合需要自然纹理补全、光影融合、替换复杂背景、照片中移除物体/路人、或处理带复杂阴影/褶皱/彩色插画遮挡的实拍图片。仅在用户明确要求改动一张已有图片时调用；凭空生成新画面请用 image_generate。注意：若原图是白底/纯色底的清晰印刷试卷、表格、电子文档或截图，且要求密集小字、算式和线条 100% 零失真（如清空答题框、去红笔标注、裁黑边并导出打印 PDF），请优先自行评估使用 run_python 做像素级精确处理并结合视觉预览核验，而非直接整图 AI 重绘。调用本工具时，prompt 必须同时写清两件事：改什么（要移除或替换的对象），以及必须原样保留什么（其余主体、文字、排版、比例），否则模型容易把整张图重画。image_source 默认 latest_uploaded 表示用户最近上传的那张图；要改之前生成过的图用 latest_generated；用户给出明确素材编号时用 asset_id 并填写 asset_id。",
   parameters: {
     type: "object",
     properties: {
