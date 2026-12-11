@@ -230,6 +230,20 @@ export const IMAGE_GENERATION_TOOLS: AgentFunctionTool[] = [{
     required: ["prompt"],
     additionalProperties: false,
   },
+}, {
+  name: "image_edit",
+  description: "修改一张已经存在的图片并保存结果到素材库：去掉画面里的某个东西、擦掉手写标注、替换背景、局部重绘。仅在用户明确要求改动一张已有图片时调用；要凭空生成新画面必须用 image_generate。用户上传图片后说“把这里的红字去掉”“把背景换成白色”“把这个人去掉”都属于本工具。prompt 必须同时写清两件事：改什么（要移除或替换的对象），以及必须保留什么（其余文字、线条、排版、比例），否则模型会把整张图重画。image_source 默认 latest_uploaded 表示用户最近上传的那张图；要改之前生成过的图用 latest_generated；用户给出明确素材编号时用 asset_id 并填写 asset_id。",
+  parameters: {
+    type: "object",
+    properties: {
+      prompt: { type: "string", minLength: 1, maxLength: 2_000, description: "修改指令：明确要移除或替换什么，并列出必须原样保留的内容" },
+      image_source: { type: "string", enum: ["latest_uploaded", "latest_generated", "asset_id"], description: "要修改哪张图，默认 latest_uploaded" },
+      asset_id: { type: "integer", minimum: 1, description: "仅当 image_source=asset_id 时填写用户素材库中的图片编号" },
+      model: { type: "string", maxLength: 100, description: "仅当用户明确指定模型时填写；否则省略，由平台按能力选择支持图片编辑的已配置模型" },
+    },
+    required: ["prompt"],
+    additionalProperties: false,
+  },
 }];
 
 export const IMAGE_RESEND_TOOLS: AgentFunctionTool[] = [{

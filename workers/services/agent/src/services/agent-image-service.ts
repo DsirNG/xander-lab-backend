@@ -1,14 +1,15 @@
 import type { AgentBillingPort } from "../interfaces/agent-billing-port.js";
 import type { AgentImageGenerationPort } from "../interfaces/agent-image-generation-port.js";
-import type { AgentImageMediaPort } from "../interfaces/agent-image-media-port.js";
+import type { AgentImageAsset, AgentImageMediaPort } from "../interfaces/agent-image-media-port.js";
 import type { AgentImageModelGateway } from "../interfaces/agent-image-model-gateway.js";
 import { AgentImageProviderError } from "../interfaces/agent-image-provider-error.js";
 import type { AgentImagePreview } from "../interfaces/agent-image-preview.js";
-import type { AgentImageGenerationOptions } from "../interfaces/agent-image-generation-port.js";
+import type { AgentImageGenerationOptions, AgentGeneratedImage } from "../interfaces/agent-image-generation-port.js";
 import { inspectAnimatedGif } from "@dinqor/worker-runtime/gif";
 
 const IMAGE_STYLE = "生成一张完整、清晰、符合用户指定主题与用途的图片，遵循指定风格、构图和画幅，不添加水印；如包含文字，按提示词准确呈现。用户要求：";
 export const MAX_IMAGE_BATCH_COUNT = 10;
+const MAX_EDIT_SOURCE_BYTES = 20 * 1024 * 1024;
 
 const ASPECT_RATIO_SIZES: Record<string, string> = {
   "1:1": "1024x1024",
@@ -204,29 +205,7 @@ export class AgentImageService {
       title: resolvedTitle, prompt, style: "tool", model: generated.model, size: generated.size, aspectRatio,
       ...(gif ? { outputFormat, animation: generated.animation } : {}),
     });
-    let asset: Awaited<ReturnType<AgentImageMediaPort["recordGenerated"]>>;
-    await ensureActive();
-    try {
-      asset = await this.media.recordGenerated(userId, originalName, generated.contentType, generated.bytes, generationMeta);
-    } catch {
-      throw new AgentImageError(503, "图片已经生成，但保存到素材库失败");
-    }
-    await ensureActive();
-    try {
-      await this.billing.chargeTokens({
-        userId,
-        bizType: "blog-agent-illustration",
-        bizKey: `agent-image:${asset.id}`,
-        bizRef: `asset:${asset.id}`,
-        inputTokens: generated.usage.inputTokens,
-        outputTokens: generated.usage.outputTokens,
-        cachedTokens: generated.usage.cachedTokens,
-        model: generated.model,
-        remark: "智能体生成图片",
-      });
-    } catch {
-      throw new AgentImageError(503, "图片已经保存到素材库，但积分扣费记录失败");
-    }
+    const asset = await this.storeAndCharge({ userId, generated, originalName, generationMeta, ensureActive });
     return {
       ok: true, assetId: asset.id, url: asset.url,
       ...(asset.publicUrl ? { publicUrl: asset.publicUrl } : {}),
@@ -245,6 +224,142 @@ export class AgentImageService {
       hint: "图片已生成并保存到你的素材库。如需生成其他图片，请继续描述要求。",
       conversationId, runVersion,
     };
+  }
+
+  /**
+   * Repaints part of an image the user already owns.
+   *
+   * The provider receives the original bytes plus the instruction, so the result keeps the
+   * page, photo or artwork it started from instead of being drawn again from text.
+   */
+  async edit(userId: number, conversationId: number, runVersion: number,
+    input: { imageAssetId: number; prompt: string; model?: string },
+    onPreview?: (preview: AgentImagePreview) => Promise<void>,
+    ensureActive: () => Promise<void> = async () => {}) {
+    if (!Number.isSafeInteger(userId) || userId < 1
+      || !Number.isSafeInteger(input.imageAssetId) || input.imageAssetId < 1) {
+      throw new AgentImageError(400, "图片编辑参数无效");
+    }
+    const prompt = input.prompt.trim();
+    if (!prompt || prompt.length > 2_000) throw new AgentImageError(400, "图片编辑工具缺少有效参数 prompt");
+    if (input.model !== undefined && (typeof input.model !== "string" || !input.model.trim() || input.model.length > 100)) {
+      throw new AgentImageError(400, "指定的图片模型无效");
+    }
+    let source: Awaited<ReturnType<AgentImageMediaPort["readOwned"]>>;
+    try { source = await this.media.readOwned(userId, input.imageAssetId); }
+    catch { throw new AgentImageError(503, "读取待修改的图片失败"); }
+    if (!source) throw new AgentImageError(404, "找不到要修改的图片");
+    if (source.bytes.byteLength > MAX_EDIT_SOURCE_BYTES) throw new AgentImageError(413, "待修改的图片超过 20MB");
+
+    let configured: Awaited<ReturnType<AgentImageModelGateway["candidates"]>>;
+    try { configured = await this.gateway.candidates("png"); }
+    catch { throw new AgentImageError(503, "图片生成模型配置暂不可用"); }
+    // Chat-style endpoints expose no edit route, so they cannot serve this tool.
+    let endpoints = configured.endpoints.filter(endpoint => endpoint.apiStyle === "IMAGES_GENERATIONS");
+    if (!endpoints.length) throw new AgentImageError(503, "图片编辑模型尚未配置");
+    if (input.model) {
+      const requested = input.model.trim().toLowerCase();
+      endpoints = endpoints.filter(endpoint => endpoint.model.toLowerCase() === requested
+        || /^\d+\.\d+$/.test(requested) && (endpoint.model.toLowerCase() === `gpt-image-${requested}`
+          || endpoint.model.toLowerCase().startsWith(`gpt-image-${requested}-`)));
+      if (!endpoints.length) throw new AgentImageError(400, "指定的模型未配置图片编辑能力");
+    }
+
+    let edited: AgentGeneratedImage | null = null;
+    const attempts: Array<Record<string, unknown>> = [];
+    for (const endpoint of endpoints) {
+      await ensureActive();
+      const attemptStarted = Date.now();
+      try {
+        edited = await this.generator.edit(endpoint, { image: source, prompt });
+        break;
+      } catch (error) {
+        const stage = error instanceof AgentImageProviderError ? error.stage : "unknown";
+        const providerStatus = error instanceof AgentImageProviderError ? error.providerStatus : undefined;
+        attempts.push({
+          providerId: endpoint.providerId, model: endpoint.model, apiStyle: endpoint.apiStyle,
+          stage, ...(providerStatus !== undefined ? { providerStatus } : {}),
+          durationMs: Math.max(0, Date.now() - attemptStarted),
+        });
+        console.warn("Agent image edit provider failed", {
+          conversationId, runVersion, providerId: endpoint.providerId, stage, providerStatus,
+        });
+      }
+    }
+    if (!edited) {
+      throw new AgentImageError(502, "图片编辑模型调用失败，请检查图片模型接口配置或供应商状态", {
+        upstreamRequest: { models: endpoints.map(endpoint => endpoint.model) },
+        upstreamResponse: { status: "failed", attempts },
+      });
+    }
+    await ensureActive();
+
+    const resolvedTitle = "编辑后的图片";
+    if (onPreview) {
+      const chunks: string[] = [];
+      for (let offset = 0; offset < edited.bytes.length; offset += 8192) {
+        chunks.push(String.fromCharCode(...edited.bytes.subarray(offset, offset + 8192)));
+      }
+      await onPreview({ url: `data:${edited.contentType};base64,${btoa(chunks.join(""))}`,
+        title: resolvedTitle, contentType: edited.contentType, storageStatus: "saving" });
+    }
+    const asset = await this.storeAndCharge({
+      userId, generated: edited, ensureActive,
+      originalName: `agent-edit-${Date.now()}.${edited.extension}`,
+      generationMeta: JSON.stringify({
+        title: resolvedTitle, prompt, style: "edit", model: edited.model,
+        sourceAssetId: input.imageAssetId, size: edited.size,
+      }),
+    });
+    return {
+      ok: true, assetId: asset.id, url: asset.url,
+      ...(asset.publicUrl ? { publicUrl: asset.publicUrl } : {}),
+      title: resolvedTitle,
+      width: asset.width ?? -1, height: asset.height ?? -1, contentType: asset.contentType,
+      model: edited.model,
+      upstreamRequest: { model: edited.model, sourceAssetId: input.imageAssetId },
+      upstreamResponse: {
+        status: "success", model: edited.model, size: edited.size,
+        contentType: edited.contentType, usage: edited.usage,
+      },
+      hint: "图片已按你的要求修改并保存到素材库。",
+      conversationId, runVersion,
+    };
+  }
+
+  /** Persists generated bytes then records the charge; both steps must not be silently skipped. */
+  private async storeAndCharge(input: {
+    userId: number;
+    generated: AgentGeneratedImage;
+    originalName: string;
+    generationMeta: string;
+    ensureActive: () => Promise<void>;
+  }): Promise<AgentImageAsset> {
+    await input.ensureActive();
+    let asset: AgentImageAsset;
+    try {
+      asset = await this.media.recordGenerated(input.userId, input.originalName,
+        input.generated.contentType, input.generated.bytes, input.generationMeta);
+    } catch {
+      throw new AgentImageError(503, "图片已经生成，但保存到素材库失败");
+    }
+    await input.ensureActive();
+    try {
+      await this.billing.chargeTokens({
+        userId: input.userId,
+        bizType: "blog-agent-illustration",
+        bizKey: `agent-image:${asset.id}`,
+        bizRef: `asset:${asset.id}`,
+        inputTokens: input.generated.usage.inputTokens,
+        outputTokens: input.generated.usage.outputTokens,
+        cachedTokens: input.generated.usage.cachedTokens,
+        model: input.generated.model,
+        remark: "智能体生成图片",
+      });
+    } catch {
+      throw new AgentImageError(503, "图片已经保存到素材库，但积分扣费记录失败");
+    }
+    return asset;
   }
 
   async findOwned(userId: number, rawId: unknown) {

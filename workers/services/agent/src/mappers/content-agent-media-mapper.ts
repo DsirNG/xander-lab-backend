@@ -165,4 +165,24 @@ export class ContentAgentMediaMapper implements AgentMediaAssetPort, AgentImageM
       size: typeof result.size === "number" ? result.size : undefined,
     };
   }
+
+  async readOwned(userId: number, id: number): Promise<{ bytes: Uint8Array; contentType: string } | null> {
+    if (!this.env.CONTENT_AUTOMATION_SERVICE_TOKEN) throw new Error("Content media contract is not configured");
+    let response: Response;
+    try {
+      response = await fetchWithServiceBinding(this.env.CONTENT_AUTOMATION_SERVICE, internalEndpoint(this.env.CONTENT_AUTOMATION_SERVICE_URL,
+        "/internal/content/media/read-owned"), {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-dinqor-service-token": this.env.CONTENT_AUTOMATION_SERVICE_TOKEN },
+        body: JSON.stringify({ userId, id }),
+        redirect: "manual",
+        signal: AbortSignal.timeout(30_000),
+      });
+    } catch { throw new Error("Content media read failed"); }
+    if (response.status === 404) { await response.body?.cancel().catch(() => {}); return null; }
+    if (!response.ok) { await response.body?.cancel().catch(() => {}); throw new Error("Content media read failed"); }
+    const contentType = (response.headers.get("content-type") ?? "").split(";")[0].trim().toLowerCase();
+    if (!contentType.startsWith("image/")) { await response.body?.cancel().catch(() => {}); throw new Error("Content media read returned a non-image"); }
+    return { bytes: new Uint8Array(await response.arrayBuffer()), contentType };
+  }
 }

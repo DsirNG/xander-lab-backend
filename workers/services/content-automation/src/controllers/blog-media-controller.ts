@@ -318,6 +318,22 @@ export async function handleBlogMediaRequest(
     }
     catch (error) { return errorResponse(error); }
   }
+  if (request.method === "POST" && url.pathname === "/internal/content/media/read-owned") {
+    const body = await readJson(request);
+    const userId = parsePositive(body?.userId);
+    const id = parsePositive(body?.id);
+    if (userId === null || id === null) return apiError(400, "媒体 ID 无效");
+    try {
+      const image = await service.readOwned(userId, id);
+      if (!image) return apiError(404, "图片不存在");
+      return new Response(image.body, { headers: {
+        "content-type": image.contentType,
+        "content-length": String(image.size),
+        "x-content-type-options": "nosniff",
+      } });
+    }
+    catch (error) { return errorResponse(error); }
+  }
   if (request.method === "POST" && url.pathname === "/internal/content/media/list-by-task") {
     const body = await readJson(request);
     const userId = parsePositive(body?.userId);

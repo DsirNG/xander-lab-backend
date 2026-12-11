@@ -1,5 +1,5 @@
 import { inspectAnimatedGif } from "@dinqor/worker-runtime/gif";
-import type { AgentGeneratedImage, AgentImageGenerationOptions, AgentImageGenerationPort } from "../interfaces/agent-image-generation-port.js";
+import type { AgentGeneratedImage, AgentImageEditInput, AgentImageGenerationOptions, AgentImageGenerationPort } from "../interfaces/agent-image-generation-port.js";
 import type { AgentImageModelEndpoint } from "../interfaces/agent-image-model-gateway.js";
 import { AgentImageProviderError } from "../interfaces/agent-image-provider-error.js";
 
@@ -104,6 +104,12 @@ function extension(contentType: string): string {
   throw new Error("Image model returned an unsupported image type");
 }
 
+function imageBlob(image: { bytes: Uint8Array; contentType: string }): Blob {
+  const copy = new Uint8Array(image.bytes.byteLength);
+  copy.set(image.bytes);
+  return new Blob([copy.buffer], { type: image.contentType });
+}
+
 async function readProviderJson(response: Response): Promise<unknown> {
   const declared = response.headers.get("content-length");
   if (declared && (!/^\d+$/.test(declared) || Number(declared) > MAX_PROVIDER_RESPONSE_BYTES)) {
@@ -184,6 +190,45 @@ export class OpenAiAgentImageMapper implements AgentImageGenerationPort {
     return {
       bytes: parsed.bytes, contentType: parsed.contentType, extension: extension(parsed.contentType),
       model: endpoint.model, size, usage, ...(animation ? { animation } : {}),
+    };
+  }
+
+  async edit(endpoint: AgentImageModelEndpoint, input: AgentImageEditInput): Promise<AgentGeneratedImage> {
+    // Only the images API exposes an edit route; chat-style endpoints have no equivalent.
+    if (endpoint.apiStyle !== "IMAGES_GENERATIONS" || !input.prompt.trim()) throw new AgentImageProviderError("request");
+    const form = new FormData();
+    form.append("model", endpoint.model);
+    form.append("image", imageBlob(input.image), `source.${extension(input.image.contentType)}`);
+    if (input.mask) form.append("mask", imageBlob(input.mask), `mask.${extension(input.mask.contentType)}`);
+    form.append("prompt", input.prompt);
+    form.append("n", "1");
+    if (input.size) form.append("size", input.size);
+
+    let response: Response;
+    try {
+      response = await this.fetcher(endpoint.baseUrl.replace(/\/+$/, "") + "/images/edits", {
+        method: "POST", headers: { authorization: `Bearer ${endpoint.apiKey}` },
+        body: form, redirect: "manual",
+      });
+    } catch (error) {
+      const timeout = error instanceof Error && ["TimeoutError", "AbortError"].includes(error.name);
+      throw new AgentImageProviderError("request", undefined, timeout ? "timeout" : "connection");
+    }
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => {});
+      throw new AgentImageProviderError("http", response.status);
+    }
+    let value: unknown;
+    try { value = await readProviderJson(response); }
+    catch { throw new AgentImageProviderError("response", response.status); }
+    const parsed = decodedImage(value);
+    const root = record(value);
+    const data = record(Array.isArray(root.data) ? root.data[0] : null);
+    return {
+      bytes: parsed.bytes, contentType: parsed.contentType, extension: extension(parsed.contentType),
+      model: typeof data.model === "string" ? data.model : endpoint.model,
+      size: typeof data.size === "string" ? data.size : input.size ?? "",
+      usage: parsed.usage,
     };
   }
 }

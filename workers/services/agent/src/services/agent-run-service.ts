@@ -1978,6 +1978,77 @@ export class AgentRunService {
           }
           return { ok: true };
         }
+        if (toolName === "image_edit") {
+          if (!this.images) throw new ResponseError(503, "图片编辑服务尚未配置");
+          if (stoppedByUser || await this.repository.isCancellationRequested(userId, conversationId, runVersion)) {
+            const message = "好的，已停止当前任务。你可以继续说新的需求。";
+            const terminal = await finishTurn(message);
+            onEvent(terminal.completeEventId, "complete", { status: "ready" });
+            return { ok: true };
+          }
+          const editInput = isRecord(args) ? args : {};
+          const editSource = typeof editInput.image_source === "string" ? editInput.image_source : "latest_uploaded";
+          let imageAssetId: number | null = null;
+          if (editSource === "latest_uploaded") {
+            const attachment = [...messages].reverse()
+              .filter((message) => message.role === "user")
+              .flatMap((message) => message.attachments ?? [])
+              .find((item) => item.contentType.toLowerCase().startsWith("image/"));
+            imageAssetId = attachment?.mediaAssetId ?? null;
+            if (!imageAssetId) throw new ResponseError(400, "当前会话没有可修改的用户图片，请先上传原图");
+          } else if (editSource === "latest_generated") {
+            const produced = [...recentResults, ...runToolResults].reverse()
+              .find(item => isRecord(item) && (item.tool === "image_generate" || item.tool === "image_edit")
+                && isRecord(item.result) && Number.isSafeInteger(item.result.assetId));
+            imageAssetId = isRecord(produced) && isRecord(produced.result) ? produced.result.assetId as number : null;
+            if (!imageAssetId) throw new ResponseError(400, "当前会话没有可修改的已生成图片");
+          } else if (editSource === "asset_id") {
+            imageAssetId = Number.isSafeInteger(editInput.asset_id) ? editInput.asset_id as number : null;
+            if (!imageAssetId) throw new ResponseError(400, "image_edit 缺少有效的 asset_id");
+          } else {
+            throw new ResponseError(400, "image_edit 的 image_source 参数无效");
+          }
+          const editInvocationId = callInvocationId;
+          const editStartedAt = new Date().toISOString();
+          const editStart = { tool: toolName, invocationId: editInvocationId, phase: "start", startedAt: editStartedAt, outputType: "image" };
+          const editStartId = await appendEvent(conversationId, runVersion, "tool_start", editStart);
+          onEvent(editStartId, "tool_start", editStart);
+          let editResult: Record<string, unknown>;
+          try {
+            editResult = await this.images.edit(userId, conversationId, runVersion, {
+              imageAssetId,
+              prompt: typeof editInput.prompt === "string" ? editInput.prompt : "",
+              ...(typeof editInput.model === "string" ? { model: editInput.model } : {}),
+            }, async (preview) => {
+              // Preview bytes stay on the live connection; only durable URLs enter D1.
+              onEvent(0, "image_preview", { tool: toolName, invocationId: editInvocationId, result: preview });
+            }, ensureActive);
+          } catch (error) {
+            const message = error instanceof AgentImageError ? error.message : "图片编辑失败，请重试。";
+            const failure = { tool: toolName, invocationId: editInvocationId, error: message };
+            const failureId = await appendEvent(conversationId, runVersion, "tool_error", failure);
+            onEvent(failureId, "tool_error", failure);
+            if (error instanceof AgentImageError) throw new ResponseError(error.status, message);
+            throw error;
+          }
+          const editToolEvent = { tool: toolName, invocationId: editInvocationId, result: editResult };
+          const editToolEventId = await appendEvent(conversationId, runVersion, "tool_result", editToolEvent);
+          onEvent(editToolEventId, "tool_result", editToolEvent);
+          toolObservations.push({
+            tool: toolName,
+            invocationId: editInvocationId,
+            ok: true,
+            result: editResult,
+            hint: "图片已按用户要求修改并保存到素材库。若用户还要继续调整同一张图，可再次调用 image_edit 并用 image_source=latest_generated；不要在回复里贴出裸存储链接。",
+          });
+          const editMarkdown = `![${String(editResult.title || "编辑后的图片")}](${String(editResult.url || "")})`;
+          const editTerminal = await finishTurn(stepSummary && /^!\[/.test(stepSummary) ? `${stepSummary}\n\n${editMarkdown}` : editMarkdown);
+          onEvent(editTerminal.completeEventId, "complete", { status: "ready" });
+          if (callsExecuted === 1) {
+            await this.chargeTurnQuietly(userId, conversationId, runVersion, modelResult);
+          }
+          return { ok: true };
+        }
         if (toolName === "image_resend") {
           const input = isRecord(args) ? args : {};
           const source = typeof input.source === "string" ? input.source : "";

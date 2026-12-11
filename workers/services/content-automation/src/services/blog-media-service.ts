@@ -161,6 +161,16 @@ export class BlogMediaService {
     return this.repository.findOwned(userId, id);
   }
 
+  /** Streams one owned asset back to an internal caller that needs the original bytes. */
+  async readOwned(userId: number, id: number) {
+    safeUserId(userId);
+    const asset = await this.repository.findOwned(userId, id);
+    if (!asset || !asset.storedName) return null;
+    const stored = await this.storage.read(asset.storedName);
+    if (!stored) return null;
+    return { body: stored.body, contentType: asset.contentType, size: asset.size };
+  }
+
   async deleteOwned(userId: number, id: number): Promise<boolean> {
     safeUserId(userId);
     const asset = await this.repository.findOwned(userId, id);

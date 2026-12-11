@@ -888,7 +888,7 @@ test("Agent persists remember results and injects matching owner memory into the
     const body = JSON.parse(init.body);
     assert.deepEqual(body.tools.map((tool) => tool.function.name), [
       "read_skill",
-      "remember", "recall_memory", "emit_quiz", "emit_artifact", "plan_tasks", "image_generate",
+      "remember", "recall_memory", "emit_quiz", "emit_artifact", "plan_tasks", "image_generate", "image_edit",
       "image_resend", "query_posts", "get_blog_post", "query_media_assets", "query_plans", "query_plan_series", "query_email_reminders", "query_unsynced_posts", "query_platform_connections",
       "create_blog_draft", "update_blog_draft", "create_plan_series", "update_plan_series", "activate_plan_series", "retry_plan_series",
       "schedule_plan", "update_plan", "send_email", "email_reminder", "update_email_reminder", "delegate_subtask",

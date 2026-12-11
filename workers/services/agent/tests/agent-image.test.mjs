@@ -240,3 +240,103 @@ test("OpenAiAgentImageMapper extracts Markdown-wrapped base64 data URLs from CHA
   assert.ok(generated.bytes.byteLength > 20);
   assert.deepEqual(generated.usage, { inputTokens: 120, outputTokens: 450, cachedTokens: 0 });
 });
+
+test("Image edit posts the original bytes as multipart to /images/edits", async () => {
+  const endpoint = { providerId: 8, baseUrl: "https://models.example/v1/", apiKey: "secret-key",
+    model: "gpt-image-2.5-flare", apiStyle: "IMAGES_GENERATIONS" };
+  let seen;
+  const mapper = new OpenAiAgentImageMapper(async (url, init) => {
+    seen = { url, init };
+    return Response.json({ data: [{ b64_json: "aGVsbG8=" }], usage: { input_tokens: 11, output_tokens: 22 } });
+  });
+  const result = await mapper.edit(endpoint, {
+    image: { bytes: new Uint8Array([1, 2, 3]), contentType: "image/png" },
+    mask: { bytes: new Uint8Array([4, 5]), contentType: "image/png" },
+    prompt: "remove the red marks",
+  });
+  assert.equal(seen.url, "https://models.example/v1/images/edits");
+  assert.equal(seen.init.method, "POST");
+  assert.equal(seen.init.headers.authorization, "Bearer secret-key");
+  assert.equal(seen.init.headers["content-type"], undefined);
+  const form = seen.init.body;
+  assert.ok(form instanceof FormData);
+  assert.equal(form.get("model"), "gpt-image-2.5-flare");
+  assert.equal(form.get("prompt"), "remove the red marks");
+  assert.equal(form.get("n"), "1");
+  assert.ok(form.get("image") instanceof Blob);
+  assert.ok(form.get("mask") instanceof Blob);
+  assert.equal(result.contentType, "image/png");
+  assert.deepEqual(result.usage, { inputTokens: 11, outputTokens: 22, cachedTokens: 0 });
+});
+
+test("Image edit refuses chat-style endpoints because they expose no edit route", async () => {
+  const mapper = new OpenAiAgentImageMapper(async () => {
+    throw new Error("provider must not be called");
+  });
+  await assert.rejects(mapper.edit({
+    providerId: 8, baseUrl: "https://models.example/v1", apiKey: "k",
+    model: "chat-image", apiStyle: "CHAT_COMPLETIONS",
+  }, {
+    image: { bytes: new Uint8Array([1]), contentType: "image/png" },
+    prompt: "remove the red marks",
+  }), error => {
+    assert.ok(error instanceof AgentImageProviderError);
+    assert.equal(error.stage, "request");
+    return true;
+  });
+});
+
+test("Image edit reads the owned source, saves the result and charges it", async () => {
+  const endpoint = { providerId: 8, baseUrl: "https://models.example/v1", apiKey: "k",
+    model: "gpt-image-2.5-flare", apiStyle: "IMAGES_GENERATIONS" };
+  let edited;
+  let charged;
+  const service = new AgentImageService(
+    { async candidates() { return { managed: true, endpoints: [endpoint] }; } },
+    {
+      async generate() { throw new Error("generate must not be used for an edit"); },
+      async edit(_endpoint, input) {
+        edited = input;
+        return { bytes: new Uint8Array([9, 9]), contentType: "image/png", extension: "png",
+          model: "gpt-image-2.5-flare", size: "1024x1024",
+          usage: { inputTokens: 5, outputTokens: 7, cachedTokens: 0 } };
+      },
+    },
+    {
+      async recordGenerated() {
+        return { id: 77, url: "https://cdn.example/77.png", width: 100, height: 200, contentType: "image/png" };
+      },
+      async findOwned() { return null; },
+      async readOwned(userId, id) {
+        assert.equal(userId, 42);
+        assert.equal(id, 55);
+        return { bytes: new Uint8Array([1, 2, 3]), contentType: "image/png" };
+      },
+    },
+    { async chargeTokens(input) { charged = input; } },
+  );
+  const result = await service.edit(42, 229, 3, { imageAssetId: 55, prompt: "erase the red answers" });
+  assert.equal(edited.image.bytes.byteLength, 3);
+  assert.equal(edited.prompt, "erase the red answers");
+  assert.equal(result.assetId, 77);
+  assert.equal(charged.bizKey, "agent-image:77");
+  assert.equal(charged.inputTokens, 5);
+  assert.equal(charged.outputTokens, 7);
+});
+
+test("Image edit reports a missing source image instead of calling the provider", async () => {
+  let called = false;
+  const service = new AgentImageService(
+    { async candidates() { return { managed: true, endpoints: [] }; } },
+    { async generate() { called = true; throw new Error("unused"); },
+      async edit() { called = true; throw new Error("unused"); } },
+    { async recordGenerated() { throw new Error("unused"); }, async findOwned() { return null; },
+      async readOwned() { return null; } },
+    { async chargeTokens() {} },
+  );
+  await assert.rejects(service.edit(42, 229, 3, { imageAssetId: 55, prompt: "erase" }), error => {
+    assert.equal(error.status, 404);
+    return true;
+  });
+  assert.equal(called, false);
+});

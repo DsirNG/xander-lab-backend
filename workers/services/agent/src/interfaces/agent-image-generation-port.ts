@@ -19,4 +19,14 @@ export interface AgentGeneratedImage {
 
 export interface AgentImageGenerationPort {
   generate(endpoint: AgentImageModelEndpoint, prompt: string, options?: AgentImageGenerationOptions): Promise<AgentGeneratedImage>;
+  /** Edits an existing image; the provider repaints the mask region and keeps the rest. */
+  edit(endpoint: AgentImageModelEndpoint, input: AgentImageEditInput): Promise<AgentGeneratedImage>;
+}
+
+export interface AgentImageEditInput {
+  image: { bytes: Uint8Array; contentType: string };
+  /** Transparent pixels mark the region to repaint. Omit to let the model decide from the prompt. */
+  mask?: { bytes: Uint8Array; contentType: string };
+  prompt: string;
+  size?: string;
 }
