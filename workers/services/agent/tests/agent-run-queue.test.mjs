@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import worker from '../.test-build/index.js';
 import { createAgentRunDispatcher, runAgentRunBatch } from '../.test-build/agent-run-queue.js';
 
 const TURN = { userId: 42, conversationId: 7, runVersion: 4, deepThinking: true, language: { locale: 'en' } };
@@ -121,4 +123,24 @@ test('the dispatcher only queues when the transport is enabled and a producer is
   assert.equal(await enqueue(queued), true);
 
   assert.deepEqual(sent, [TURN, TURN]);
+});
+
+test('the worker exports a queue handler so enqueued turns are actually consumed', () => {
+  assert.equal(typeof worker.fetch, 'function');
+  assert.equal(typeof worker.queue, 'function');
+});
+
+test('the deployed config pairs the run queue producer with a consumer that drains it', () => {
+  // Comments in this file are full-line only, so stripping those lines leaves valid JSON.
+  const raw = readFileSync(new URL('../wrangler.jsonc', import.meta.url), 'utf8')
+    .replace(/^\s*\/\/.*$/gm, '');
+  const config = JSON.parse(raw);
+  const producers = config.queues?.producers ?? [];
+  const consumers = config.queues?.consumers ?? [];
+
+  const producer = producers.find((entry) => entry.binding === 'AGENT_RUNS');
+  assert.ok(producer, 'AGENT_RUNS producer binding is required');
+  const consumer = consumers.find((entry) => entry.queue === producer.queue);
+  assert.ok(consumer, `no consumer drains ${producer.queue}, so queued turns would never run`);
+  assert.equal(consumer.max_batch_timeout, 0, 'a turn must start immediately, not after a batch window');
 });
