@@ -104,6 +104,27 @@ test("probe normalizes upstream failures without disclosing response bodies", as
   assert.equal((await new HttpModelProbeMapper(async () => { throw new Error("secret-host"); }).probe(input)).reason, "connection");
 });
 
+test("probe classifies WAF and security-policy 403 responses separately from authentication errors", async () => {
+  const securityPolicy = await new HttpModelProbeMapper(async () => new Response(JSON.stringify({
+    error: { message: "Request denied by a security policy (403). Contact support and provide the request ID for help. (IP: 2a06:98c0:3600::103)" },
+  }), { status: 403, headers: { "content-type": "application/json", "x-oneapi-request-id": "MA20261211065127" } })).probe(input);
+  assert.equal(securityPolicy.ok, false);
+  assert.equal(securityPolicy.reason, "security_blocked");
+  assert.equal(securityPolicy.upstreamStatus, 403);
+  assert.equal(securityPolicy.error.requestId, "MA20261211065127");
+
+  const cfChallenge = await new HttpModelProbeMapper(async () => new Response("<html>Attention Required! | Cloudflare</html>", {
+    status: 403,
+    headers: { "content-type": "text/html", "cf-mitigated": "challenge" },
+  })).probe(input);
+  assert.equal(cfChallenge.ok, false);
+  assert.equal(cfChallenge.reason, "security_blocked");
+  assert.equal(cfChallenge.upstreamStatus, 403);
+
+  const keyForbidden = await new HttpModelProbeMapper(async () => json({ error: { message: "Model permission denied for this API key" } }, 403)).probe(input);
+  assert.equal(keyForbidden.reason, "authentication");
+});
+
 test("saved provider key is reused while draft URL and key overrides are never persisted", async () => {
   const encryptionKey = Buffer.alloc(32, 9).toString("base64");
   const encryptedApiKey = await encryptSecret("saved-key", encryptionKey);

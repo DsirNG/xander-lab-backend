@@ -60,9 +60,31 @@ function vendorError(body: Record<string, unknown>, response: Response, input: M
   const code = safeText(error.code ?? firstError.code ?? body.code, input.apiKey, 120);
   const type = safeText(error.type ?? body.type, input.apiKey, 120);
   const param = safeText(error.param ?? body.param, input.apiKey, 160);
-  const requestId = safeText(response.headers.get("x-request-id") ?? response.headers.get("request-id") ?? body.request_id, input.apiKey, 160);
+  const requestId = safeText(response.headers.get("x-request-id") ?? response.headers.get("request-id") ?? response.headers.get("x-oneapi-request-id") ?? body.request_id, input.apiKey, 160);
   if (!message && !code && !requestId) return undefined;
   return { message: message ?? "", ...(code ? { code } : {}), ...(type ? { type } : {}), ...(param ? { param } : {}), ...(requestId ? { requestId } : {}) };
+}
+
+const SECURITY_BLOCK_PATTERNS = [
+  /\bsecurity\s+policy\b/i,
+  /\b(?:waf|firewall)\b/i,
+  /\b(?:ip|region|country|geo)\b[^.\n]{0,40}\b(?:blocked|denied|restricted|not\s+allowed|forbidden|unsupported)\b/i,
+  /\b(?:blocked|denied|restricted)\b[^.\n]{0,40}\b(?:ip|region|country|geo|policy)\b/i,
+  /\b(?:attention\s+required|just\s+a\s+moment|cf-chl|cloudflare)\b/i,
+];
+
+/** Separates WAF/egress-IP 403 blocks from API key or model-permission 403 failures. */
+function classifyUpstreamFailure(response: Response, diagnostic?: ModelProbeError, rawBody = ""): string {
+  if (response.status === 403) {
+    if (response.headers.get("cf-mitigated")) return "security_blocked";
+    const sample = `${diagnostic?.message ?? ""}\n${diagnostic?.code ?? ""}\n${rawBody.slice(0, 2000)}`;
+    if (SECURITY_BLOCK_PATTERNS.some((pattern) => pattern.test(sample))) return "security_blocked";
+    return "authentication";
+  }
+  if (response.status === 401) return "authentication";
+  if (response.status === 429) return "rate_limited";
+  if (response.status === 404) return "not_found";
+  return "upstream_error";
 }
 
 function safeImage(value: unknown): string | undefined {
@@ -179,11 +201,10 @@ export class HttpModelProbeMapper implements ModelProbePort {
         try { body = record(JSON.parse(read.text)); validJson = true; } catch { /* Non-JSON provider errors are handled below. */ }
         const diagnostic = vendorError(body, response, input, !validJson && response.headers.get("content-type")?.includes("text/plain") && !/<[a-z!]/i.test(read.text) ? read.text.split("\n")[0] : undefined);
         if (!response.ok || body.error) {
-          const reason = response.status === 401 || response.status === 403 ? "authentication"
-            : response.status === 429 ? "rate_limited" : response.status === 404 ? "not_found" : "upstream_error";
+          const reason = classifyUpstreamFailure(response, diagnostic, read.text);
           attempts.push({ style: request.style, reason, status: response.status, ...(diagnostic ? { error: diagnostic } : {}) });
-          // Authentication, rate limit and missing endpoint are transport facts, not a request-shape problem.
-          if (reason === "authentication" || reason === "rate_limited" || reason === "not_found") break;
+          // Authentication, security policy blocks, rate limit and missing endpoint are transport facts, not a request-shape problem.
+          if (reason === "authentication" || reason === "security_blocked" || reason === "rate_limited" || reason === "not_found") break;
           continue;
         }
         if (read.exceeded) return result(false, "response_too_large", response);
@@ -257,8 +278,7 @@ export class HttpModelProbeMapper implements ModelProbePort {
       try { body = record(JSON.parse(read.text)); validJson = true; } catch { /* Non-JSON provider errors are handled below. */ }
       const diagnostic = vendorError(body, response, input, !validJson && response.headers.get("content-type")?.includes("text/plain") && !/<[a-z!]/i.test(read.text) ? read.text.split("\n")[0] : undefined);
       if (!response.ok || body.error) {
-        const reason = response.status === 401 || response.status === 403 ? "authentication"
-          : response.status === 429 ? "rate_limited" : response.status === 404 ? "not_found" : "upstream_error";
+        const reason = classifyUpstreamFailure(response, diagnostic, read.text);
         return result(false, reason, response, diagnostic ? { error: diagnostic } : {});
       }
       if (read.exceeded) return result(false, "response_too_large", response);
