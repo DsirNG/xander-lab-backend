@@ -427,6 +427,21 @@ export const ACCESS_POLICY =
       "versions": [
         "v1"
       ]
+    },
+    {
+      "id": "blog-post-mine-platform-article-delete",
+      "match": {
+        "method": "DELETE",
+        "path_pattern": "/api/blog/posts/mine/*/articles"
+      },
+      "access": "authenticated",
+      "identity_mode": "required",
+      "token_location": "header",
+      "owner": "publishing",
+      "versions": [
+        "v1"
+      ],
+      "note": "删除平台账号下的文章；平台上的文章可能从没经过本站，所以不按本站文章 id 路由。"
     }
   ],
   "explicit_public_write": [

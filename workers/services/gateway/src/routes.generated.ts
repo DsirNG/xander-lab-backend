@@ -733,6 +733,11 @@ export const ROUTES =
     "service": "content-automation"
   },
   {
+    "method": "DELETE",
+    "path": "/api/blog/posts/mine/{platform}/articles",
+    "service": "content-automation"
+  },
+  {
     "method": "GET",
     "path": "/api/blog/posts/publish-rhythm",
     "service": "content-automation"

@@ -188,11 +188,19 @@ function stubServices() {
           calls.push({ platform: "csdn", userId, page, size });
           return { records: [], cursor: null, hasMore: false };
         },
+        async remove(userId, externalId) {
+          calls.push({ platform: "csdn", action: "remove", userId, externalId });
+          return { platform: "csdn", externalId };
+        },
       },
       juejin: {
         async listArticles(userId, kind, cursor) {
           calls.push({ platform: "juejin", userId, kind, cursor });
           return { records: [], cursor: null, hasMore: false };
+        },
+        async remove(userId, externalId, kind) {
+          calls.push({ platform: "juejin", action: "remove", userId, externalId, kind });
+          return { platform: "juejin", externalId };
         },
       },
       wechat: {
@@ -282,4 +290,40 @@ test("platform article route turns a credential error into its own status", asyn
     services,
   );
   assert.equal(response.status, 409);
+});
+
+test("platform article route deletes through the right platform and refuses WeChat", async () => {
+  const { services, calls } = stubServices();
+  const csdn = await handlePlatformArticleRequest(new Request(
+    "http://local/internal/platform-integration/articles/csdn?userId=7&externalId=172237936",
+    { method: "DELETE" },
+  ), services);
+  assert.equal(csdn.status, 200);
+  assert.deepEqual(await csdn.json(), { platform: "csdn", externalId: "172237936" });
+
+  const juejin = await handlePlatformArticleRequest(new Request(
+    "http://local/internal/platform-integration/articles/juejin?userId=7&externalId=7717605446487769130&kind=draft",
+    { method: "DELETE" },
+  ), services);
+  assert.equal(juejin.status, 200);
+  // 草稿必须带 kind，否则会打到已发布删除接口，平台回成功但草稿还在。
+  assert.deepEqual(calls.filter((call) => call.action === "remove"), [
+    { platform: "csdn", action: "remove", userId: 7, externalId: "172237936" },
+    { platform: "juejin", action: "remove", userId: 7, externalId: "7717605446487769130", kind: "draft" },
+  ]);
+
+  const wechat = await handlePlatformArticleRequest(new Request(
+    "http://local/internal/platform-integration/articles/wechat_mp?userId=7&externalId=media-1",
+    { method: "DELETE" },
+  ), services);
+  assert.equal(wechat.status, 400);
+  assert.match((await wechat.json()).message, /公众号不支持/);
+
+  const missing = await handlePlatformArticleRequest(new Request(
+    "http://local/internal/platform-integration/articles/csdn?userId=7",
+    { method: "DELETE" },
+  ), services);
+  assert.equal(missing.status, 400);
+  assert.match((await missing.json()).message, /删除参数非法/);
+  assert.equal(calls.filter((call) => call.action === "remove").length, 2);
 });

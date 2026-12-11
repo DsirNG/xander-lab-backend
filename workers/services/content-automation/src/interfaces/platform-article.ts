@@ -29,4 +29,17 @@ export interface PlatformArticlePort {
     cursor: string;
     size: number;
   }): Promise<{ records: Omit<PlatformArticleRecord, "postId">[]; cursor: string | null; hasMore: boolean }>;
+
+  /**
+   * 删除平台账号下的一篇文章。
+   *
+   * 这条路不经过同步账本：平台上的文章可能从没经过本站，所以只按平台 id 删。
+   * 公众号没有可用的删除接口，由实现方明确拒绝。
+   */
+  removeArticle(input: {
+    userId: number;
+    platform: PlatformArticleSource;
+    externalId: string;
+    kind: "published" | "draft";
+  }): Promise<{ platform: PlatformArticleSource; externalId: string }>;
 }

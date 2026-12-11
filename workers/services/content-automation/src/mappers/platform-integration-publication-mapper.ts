@@ -140,6 +140,59 @@ export class PlatformIntegrationPublicationMapper implements PlatformPublication
     };
   }
 
+  async removeArticle(input: {
+    userId: number;
+    platform: PlatformArticleSource;
+    externalId: string;
+    kind: "published" | "draft";
+  }): Promise<{ platform: PlatformArticleSource; externalId: string }> {
+    const baseUrl = this.env.PLATFORM_INTEGRATION_SERVICE_URL?.trim();
+    const token = this.env.PLATFORM_INTEGRATION_SERVICE_TOKEN;
+    if (!baseUrl || !token) throw new PlatformPublicationError(503, "站外同步服务尚未配置内网凭证");
+
+    let endpoint: URL;
+    try {
+      endpoint = new URL(`/internal/platform-integration/articles/${input.platform}`, baseUrl);
+    } catch {
+      throw new PlatformPublicationError(503, "站外同步服务配置无效");
+    }
+    endpoint.searchParams.set("userId", String(input.userId));
+    endpoint.searchParams.set("externalId", input.externalId);
+    if (input.platform !== "csdn") endpoint.searchParams.set("kind", input.kind);
+    if (endpoint.username || endpoint.password || endpoint.hash
+      || (endpoint.protocol !== "https:"
+        && !(endpoint.protocol === "http:" && (endpoint.hostname === "127.0.0.1" || endpoint.hostname === "localhost")))) {
+      throw new PlatformPublicationError(503, "站外同步服务必须使用 HTTPS");
+    }
+
+    let response: Response;
+    try {
+      response = await fetchWithServiceBinding(this.env.PLATFORM_INTEGRATION_SERVICE, endpoint, {
+        method: "DELETE",
+        headers: { "x-dinqor-service-token": token },
+        redirect: "manual",
+        signal: AbortSignal.timeout(60_000),
+      });
+    } catch {
+      throw new PlatformPublicationError(503, "站外同步服务暂时无法连接");
+    }
+    if (!response.ok) throw await this.failure(response);
+
+    let payload: unknown;
+    try {
+      payload = await readJsonWithinLimit(response);
+    } catch {
+      throw new PlatformPublicationError(502, "站外文章删除返回了无效结果");
+    }
+    const root = payload && typeof payload === "object" && !Array.isArray(payload)
+      ? payload as Record<string, unknown> : null;
+    // 平台已经删掉时仍返回成功，调用方据此刷新列表即可。
+    if (!root || root.platform !== input.platform || typeof root.externalId !== "string") {
+      throw new PlatformPublicationError(502, "站外文章删除返回了无效结果");
+    }
+    return { platform: input.platform, externalId: root.externalId };
+  }
+
   async publish(input: {
     userId: number;
     postId: number;

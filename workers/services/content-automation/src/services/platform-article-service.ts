@@ -4,6 +4,7 @@ import type {
   PlatformArticlePort,
   PlatformArticleSource,
 } from "../interfaces/platform-article.js";
+import { PlatformPublicationError } from "../mappers/platform-integration-publication-mapper.js";
 
 const MAX_PAGE_SIZE = 50;
 
@@ -35,5 +36,24 @@ export class PlatformArticleService {
       cursor: page.cursor,
       hasMore: page.hasMore,
     };
+  }
+
+  /** 删除平台账号下的一篇文章；不碰同步账本，因为这篇文章可能从没经过本站。 */
+  async remove(
+    userId: number,
+    platform: PlatformArticleSource,
+    input: { externalId: string; kind: "published" | "draft" },
+  ): Promise<{ platform: PlatformArticleSource; externalId: string }> {
+    const externalId = typeof input.externalId === "string" ? input.externalId.trim() : "";
+    if (!Number.isSafeInteger(userId) || userId < 1
+      || !externalId || externalId.length > 200
+      || (input.kind !== "published" && input.kind !== "draft")) {
+      throw new PlatformPublicationError(400, "站外文章删除参数非法");
+    }
+    if (platform === "wechat_mp") {
+      // 公众号没有可用的删除接口，站内不提供删除。
+      throw new PlatformPublicationError(400, "当前公众号不支持站内删除文章");
+    }
+    return this.platform.removeArticle({ userId, platform, externalId, kind: input.kind });
   }
 }

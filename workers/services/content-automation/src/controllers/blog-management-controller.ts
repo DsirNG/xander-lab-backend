@@ -1,6 +1,7 @@
 import { apiError, jsonResponse } from "@dinqor/worker-runtime";
 import { BlogManagementError, BlogManagementService } from "../services/blog-management-service.js";
 import type { PlatformArticleService } from "../services/platform-article-service.js";
+import { PlatformPublicationError } from "../mappers/platform-integration-publication-mapper.js";
 
 const MAX_REQUEST_BYTES = 4 * 1024 * 1024;
 
@@ -67,6 +68,13 @@ async function readJson(request: Request): Promise<unknown> {
 
 function errorResponse(error: unknown): Response {
   if (error instanceof BlogManagementError) return apiError(error.status, error.message);
+  // 平台侧的错误（授权失效、无权限、删除失败）必须原样透出，不能一律折成 503。
+  if (error instanceof PlatformPublicationError) {
+    return apiError(error.status, error.message, {
+      outcomeUnknown: error.outcomeUnknown,
+      ...(error.code ? { code: error.code } : {}),
+    });
+  }
   console.error("blog.management.unexpected_error", {
     errorName: error instanceof Error ? error.name : "UnknownError",
     message: error instanceof Error ? error.message.slice(0, 200) : String(error).slice(0, 200),
@@ -81,6 +89,27 @@ export async function handleBlogManagementRequest(
 ): Promise<Response | null> {
   const { pathname, searchParams } = new URL(request.url);
   const userId = userIdFromGateway(request);
+
+  // 平台账号下的文章删除：平台上的文章可能从没经过本站，所以不按本站文章 id 删。
+  const platformDeleteMatch = pathname.match(
+    /^\/api\/blog\/posts\/mine\/(csdn|juejin|wechat_mp)\/articles$/,
+  );
+  if (request.method === "DELETE" && platformDeleteMatch) {
+    if (userId === null) return apiError(401, "未登录或登录已过期");
+    if (!platformArticles) return apiError(503, "站外文章删除暂不可用");
+    try {
+      return success(await platformArticles.remove(
+        userId,
+        platformDeleteMatch[1] as "csdn" | "juejin" | "wechat_mp",
+        {
+          externalId: searchParams.get("externalId") ?? "",
+          kind: searchParams.get("kind") === "draft" ? "draft" : "published",
+        },
+      ));
+    } catch (error) {
+      return errorResponse(error);
+    }
+  }
 
   if (request.method === "GET" && (
     pathname === "/api/blog/posts/mine" || /^\/api\/blog\/posts\/mine\/\d+$/.test(pathname)

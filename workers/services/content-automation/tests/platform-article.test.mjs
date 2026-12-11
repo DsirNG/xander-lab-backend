@@ -16,12 +16,17 @@ function article(overrides = {}) {
   };
 }
 
-function setup({ records = [], synced = new Map(), page = {} } = {}) {
+function setup({ records = [], synced = new Map(), page = {}, removeError = null } = {}) {
   const calls = [];
   const platform = {
     async listArticles(input) {
       calls.push(input);
       return { records, cursor: page.cursor ?? null, hasMore: page.hasMore ?? false };
+    },
+    async removeArticle(input) {
+      calls.push({ remove: input });
+      if (removeError) throw removeError;
+      return { platform: input.platform, externalId: input.externalId };
     },
   };
   const repository = {
@@ -153,4 +158,67 @@ test("the article list endpoint still lists local posts without a platform", asy
   const body = await response.json();
   assert.equal(body.data.platform, undefined);
   assert.equal(calls.length, 0);
+});
+
+test("deleting a platform article goes by platform id, not by a local post", async () => {
+  const { service, calls } = setup();
+  const response = await handleBlogManagementRequest(
+    new Request("http://local/api/blog/posts/mine/juejin/articles?externalId=7717605446487769130&kind=draft", {
+      method: "DELETE",
+      headers: { "x-user-id": "42" },
+    }),
+    managementService(),
+    service,
+  );
+  assert.equal(response.status, 200);
+  assert.deepEqual((await response.json()).data, {
+    platform: "juejin", externalId: "7717605446487769130",
+  });
+  assert.deepEqual(calls, [{
+    remove: { userId: 42, platform: "juejin", externalId: "7717605446487769130", kind: "draft" },
+  }]);
+});
+
+test("WeChat deletion is refused here instead of pretending the article is gone", async () => {
+  const { service, calls } = setup();
+  const response = await handleBlogManagementRequest(
+    new Request("http://local/api/blog/posts/mine/wechat_mp/articles?externalId=media-1", {
+      method: "DELETE",
+      headers: { "x-user-id": "42" },
+    }),
+    managementService(),
+    service,
+  );
+  assert.equal(response.status, 400);
+  assert.match((await response.json()).message, /公众号不支持/);
+  assert.equal(calls.length, 0);
+});
+
+test("deleting without an external id is rejected before any platform call", async () => {
+  const { service, calls } = setup();
+  const response = await handleBlogManagementRequest(
+    new Request("http://local/api/blog/posts/mine/csdn/articles", {
+      method: "DELETE",
+      headers: { "x-user-id": "42" },
+    }),
+    managementService(),
+    service,
+  );
+  assert.equal(response.status, 400);
+  assert.equal(calls.length, 0);
+});
+
+test("a platform rejection keeps its own status instead of collapsing into 503", async () => {
+  const { PlatformPublicationError } = await import("../.test-build/mappers/platform-integration-publication-mapper.js");
+  const { service } = setup({ removeError: new PlatformPublicationError(409, "CSDN 授权已失效，请重新授权") });
+  const response = await handleBlogManagementRequest(
+    new Request("http://local/api/blog/posts/mine/csdn/articles?externalId=172237936", {
+      method: "DELETE",
+      headers: { "x-user-id": "42" },
+    }),
+    managementService(),
+    service,
+  );
+  assert.equal(response.status, 409);
+  assert.match((await response.json()).message, /重新授权/);
 });

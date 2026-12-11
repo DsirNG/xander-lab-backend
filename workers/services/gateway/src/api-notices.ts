@@ -509,6 +509,10 @@ CSDN 存草稿尚未验证，暂不可用|Saving a CSDN draft is not verified ye
 请完整填写供应商和模型|Please fill in both the provider and the model
 站外文章列表暂不可用|External article listing is temporarily unavailable
 站外文章列表返回了无效结果|The external article listing returned an invalid result
+站外文章删除参数非法|Invalid external article deletion parameters
+站外文章删除暂不可用|External article deletion is temporarily unavailable
+站外文章删除返回了无效结果|The external article deletion returned an invalid result
+当前公众号不支持站内删除文章|This WeChat MP account does not support deleting articles from here
 不支持的平台|That platform is not supported
 掘金文章标识非法|Invalid Juejin article identifier
 掘金文章标识无效|Invalid Juejin article identifier

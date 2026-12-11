@@ -172,6 +172,8 @@ const workersOwnedRoutes = [
   { method: "GET", path: "/api/blog-plan-series", service: "content-automation" },
   { method: "POST", path: "/api/blog-plan-series", service: "content-automation" },
   { method: "ANY", path: "/api/blog-plan-series/**", service: "content-automation" },
+  // 平台账号下的文章删除：平台上的文章可能从没经过本站，所以不挂在本站文章 id 上。
+  { method: "DELETE", path: "/api/blog/posts/mine/{platform}/articles", service: "content-automation" },
   { method: "POST", path: "/api/publishing/csdn/connection/test", service: "platform-integration" },
   { method: "POST", path: "/api/publishing/juejin/connection/test", service: "platform-integration" },
   { method: "POST", path: "/api/publishing/wechat_mp/connection/test", service: "platform-integration" },

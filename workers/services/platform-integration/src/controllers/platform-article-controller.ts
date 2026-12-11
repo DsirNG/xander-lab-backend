@@ -23,12 +23,30 @@ export async function handlePlatformArticleRequest(
   const url = new URL(request.url);
   const match = url.pathname.match(PATH);
   if (!match) return null;
-  if (request.method !== "GET") return null;
+  if (request.method !== "GET" && request.method !== "DELETE") return null;
 
   try {
     const platform = match[1] as "csdn" | "juejin" | "wechat_mp";
     const userId = positiveInteger(url.searchParams.get("userId"), 0, Number.MAX_SAFE_INTEGER);
     if (userId === null || userId < 1) throw new PlatformCredentialError(400, "站外文章列表参数非法");
+
+    if (request.method === "DELETE") {
+      const externalId = url.searchParams.get("externalId")?.trim() ?? "";
+      if (!externalId || externalId.length > 200) {
+        throw new PlatformCredentialError(400, "站外文章删除参数非法");
+      }
+      if (platform === "wechat_mp") {
+        // 公众号没有可用的删除接口，站内不提供删除。
+        throw new PlatformCredentialError(400, "当前公众号不支持站内删除文章");
+      }
+      if (platform === "csdn") {
+        // CSDN 的删除接口不区分草稿与已发布，一个 id 一条命令。
+        return jsonResponse(await services.csdn.remove(userId, externalId));
+      }
+      const kind = url.searchParams.get("kind") === "draft" ? "draft" : "published";
+      return jsonResponse(await services.juejin.remove(userId, externalId, kind));
+    }
+
     const size = positiveInteger(url.searchParams.get("size"), DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE);
     if (size === null) throw new PlatformCredentialError(400, "站外文章列表参数非法");
 

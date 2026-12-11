@@ -20,7 +20,7 @@ export const SERVICE_CATALOG =
     "supportsRuntimeSettings": true,
     "configOwner": "gateway",
     "inheritsSharedSettings": false,
-    "publicRouteCount": 376,
+    "publicRouteCount": 377,
     "routePrefixes": [],
     "sampleRoutes": []
   },
@@ -384,7 +384,7 @@ export const SERVICE_CATALOG =
     "supportsRuntimeSettings": true,
     "configOwner": "content-automation",
     "inheritsSharedSettings": true,
-    "publicRouteCount": 70,
+    "publicRouteCount": 71,
     "routePrefixes": [
       "/api/admin/domain-providers",
       "/api/admin/domains",
@@ -445,8 +445,8 @@ export const SERVICE_CATALOG =
         "path": "/api/blog-agent/tasks/{id}/publish"
       },
       {
-        "method": "GET",
-        "path": "/api/blog/posts/publish-rhythm"
+        "method": "DELETE",
+        "path": "/api/blog/posts/mine/{platform}/articles"
       }
     ]
   },
