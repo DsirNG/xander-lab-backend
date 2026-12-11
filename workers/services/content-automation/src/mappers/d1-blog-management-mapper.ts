@@ -19,11 +19,11 @@ type PublishRecordRow = {
   url: string | null;
 };
 
-/** 同步当时产生的形态：CSDN 只建草稿，掘金建草稿后立即发布，公众号取决于账号配置。 */
+/** 云端同步的产物形态：CSDN 保存即公开，掘金直接发布，公众号推入草稿箱。 */
 const SYNC_KIND: Record<string, ManagedPlatformSync["kind"]> = {
-  csdn: "draft",
+  csdn: "published",
   juejin: "published",
-  wechat_mp: null,
+  wechat_mp: "draft",
 };
 
 const SELECT = `SELECT p.id, p.title, p.summary, p.content_inline AS contentInline,
