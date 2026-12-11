@@ -267,12 +267,12 @@ test("image edit probe reports both attempts when no format succeeds", async () 
     return json({ error: { message: "bad", code: "invalid_image_file" } }, 400);
   });
   const result = await mapper.probeImageEdit({ ...input, model: "m" });
-  assert.equal(calls, 6);
+  assert.equal(calls, 2);
   assert.equal(result.ok, false);
   assert.equal(result.reason, "upstream_error");
   assert.equal(result.upstreamStatus, 400);
   const attempts = JSON.parse(result.rawResponse);
-  assert.deepEqual(attempts.map((a) => a.style), ["multipart", "images_and_image_b64", "images_and_image_array", "images_dataurl_and_image_b64", "images_b64", "image_b64"]);
+  assert.deepEqual(attempts.map((a) => a.style), ["multipart", "images_and_image_b64"]);
   assert.equal(attempts[0].error.code, "invalid_image_file");
 });
 
