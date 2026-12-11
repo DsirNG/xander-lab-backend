@@ -153,7 +153,7 @@ test("Juejin draft listing identifies drafts by draft_id and links the editor", 
     });
   }, async () => {
     const mapper = new JuejinCatalogMapper({});
-    const page = await mapper.listArticles({ cookie: "session=1" }, "draft", "0");
+    const page = await mapper.listArticles({ cookie: "session=1" }, "draft", "0", 5);
     assert.deepEqual(page.records.map((item) => item.externalId), ["987", "123"]);
     assert.equal(page.records[0].url, "https://juejin.cn/editor/drafts/987");
     assert.equal(page.records[0].kind, "draft");
@@ -162,6 +162,19 @@ test("Juejin draft listing identifies drafts by draft_id and links the editor", 
     assert.equal(page.cursor, null);
   });
   assert.equal(calls[0].url.pathname, "/content_api/v1/article_draft/query_list");
+  // 单页条数必须真的发出去，否则前端分页是按平台默认值走的。
+  assert.deepEqual(calls[0].body, { cursor: "0", limit: 5 });
+});
+
+test("Juejin draft listing falls back to 20 per page when the caller does not ask", async () => {
+  const calls = [];
+  await withFetch(async (url, init) => {
+    calls.push({ url: new URL(url), body: JSON.parse(init.body) });
+    return Response.json({ err_no: 0, cursor: "", data: [] });
+  }, async () => {
+    const mapper = new JuejinCatalogMapper({});
+    await mapper.listArticles({ cookie: "session=1" }, "draft", "0");
+  });
   assert.deepEqual(calls[0].body, { cursor: "0", limit: 20 });
 });
 

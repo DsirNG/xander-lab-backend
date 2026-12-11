@@ -79,11 +79,13 @@ export async function handleJuejinPublicationRequest(
   }
   if (request.method === "DELETE") {
     if (!body || typeof body.userId !== "number" || !Number.isSafeInteger(body.userId) || body.userId < 1
-      || typeof body.externalId !== "string" || !body.externalId.trim() || body.externalId.length > 200) {
+      || typeof body.externalId !== "string" || !body.externalId.trim() || body.externalId.length > 200
+      || (body.delivery !== undefined && body.delivery !== null && !isPublicationDelivery(body.delivery))) {
       return apiError(400, "站外同步文章载荷非法");
     }
+    const removeDelivery = isPublicationDelivery(body.delivery) ? body.delivery : undefined;
     try {
-      return jsonResponse(await service.remove(body.userId, body.externalId));
+      return jsonResponse(await service.remove(body.userId, body.externalId, removeDelivery));
     } catch (error) {
       return mapError(error);
     }

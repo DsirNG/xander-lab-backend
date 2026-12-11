@@ -141,5 +141,7 @@ export interface PlatformPublicationPort {
     postId: number;
     platform: ExternalPublicationPlatform;
     externalId: string;
+    /** 账本里记的投放形态；草稿与已发布在平台上属于不同命名空间，删除入口也不同。 */
+    delivery?: PublicationDelivery;
   }): Promise<void>;
 }

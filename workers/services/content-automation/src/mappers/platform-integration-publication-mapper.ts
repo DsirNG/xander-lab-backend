@@ -233,6 +233,7 @@ export class PlatformIntegrationPublicationMapper implements PlatformPublication
     postId: number;
     platform: "csdn" | "juejin" | "wechat_mp";
     externalId: string;
+    delivery?: "draft" | "published";
   }): Promise<void> {
     if (input.platform === "wechat_mp") {
       // WeChat records either a draft media_id or a freepublish id; the two need different endpoints.
@@ -263,7 +264,12 @@ export class PlatformIntegrationPublicationMapper implements PlatformPublication
       response = await fetchWithServiceBinding(this.env.PLATFORM_INTEGRATION_SERVICE, endpoint, {
         method: "DELETE",
         headers: { "content-type": "application/json", "x-dinqor-service-token": token },
-        body: JSON.stringify({ userId: input.userId, postId: input.postId, externalId: input.externalId }),
+        body: JSON.stringify({
+          userId: input.userId,
+          postId: input.postId,
+          externalId: input.externalId,
+          ...(input.delivery ? { delivery: input.delivery } : {}),
+        }),
         redirect: "manual",
         signal: AbortSignal.timeout(60_000),
       });

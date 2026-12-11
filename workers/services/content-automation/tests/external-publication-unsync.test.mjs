@@ -3,12 +3,12 @@ import test from "node:test";
 import { ExternalPublicationService } from "../.test-build/services/external-publication-service.js";
 import { PlatformPublicationError } from "../.test-build/mappers/platform-integration-publication-mapper.js";
 
-function harness({ synced = true, removeImpl, clearResult = true, removeSupported = true } = {}) {
+function harness({ synced = true, removeImpl, clearResult = true, removeSupported = true, delivery = null } = {}) {
   const state = { removed: [], cleared: [], externalId: "7717230298149453878" };
   const repository = {
     async findOwnedPost() { return null; },
     async findSucceeded() {
-      return synced ? { platform: "juejin", externalId: state.externalId, url: null } : null;
+      return synced ? { platform: "juejin", externalId: state.externalId, url: null, delivery } : null;
     },
     async countCsdnPublishedSince() { return 0; },
     async claimCsdnCooldown() { return true; },
@@ -41,8 +41,19 @@ test("unsync removes the platform article and then clears the ledger entry", asy
   assert.equal(state.cleared[0].externalId, "7717230298149453878");
 });
 
-test("a failed platform removal keeps the ledger entry so the user can retry", async () => {
-  const { service, state } = harness({
+test("unsync hands the recorded delivery to the platform so a draft is not deleted as a published article", async () => {
+  const { service, state } = harness({ delivery: "draft" });
+  await service.unsync(1, 142, "juejin");
+  assert.equal(state.removed[0].delivery, "draft");
+});
+
+test("unsync leaves delivery unset for ledger rows written before the column existed", async () => {
+  const { service, state } = harness({ delivery: null });
+  await service.unsync(1, 142, "juejin");
+  assert.equal("delivery" in state.removed[0], false);
+});
+
+test("a failed platform removal keeps the ledger entry so the user can retry", async () => {  const { service, state } = harness({
     removeImpl: () => { throw new PlatformPublicationError(503, "掘金删除文章失败：掘金接口暂不可用", true, null); },
   });
   await assert.rejects(service.unsync(1, 142, "juejin"), (error) => {

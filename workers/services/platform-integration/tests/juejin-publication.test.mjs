@@ -189,12 +189,31 @@ test("Juejin removal sends the article id as a quoted int64 string", async () =>
   try {
     const mapper = new JuejinCatalogMapper({});
     // 19-digit ids exceed Number.MAX_SAFE_INTEGER, so only the string form survives the round trip.
-    await mapper.removeArticle({ cookie: "sessionid=abc", aid: "2608", uuid: "uuid-1" }, "7717230298149453878");
+    await mapper.removeArticle({ cookie: "sessionid=abc", aid: "2608", uuid: "uuid-1" }, "7717230298149453878", "published");
     assert.equal(calls.length, 1);
     assert.equal(calls[0].url.pathname, "/content_api/v1/article/delete");
     assert.equal(calls[0].body.article_id, "7717230298149453878");
     assert.equal(typeof calls[0].body.article_id, "string");
     assert.equal(calls[0].init.headers.cookie, "sessionid=abc");
+  } finally {
+    globalThis.fetch = previousFetch;
+  }
+});
+
+test("Juejin draft removal goes to the draft endpoint instead of reporting a false success", async () => {
+  const previousFetch = globalThis.fetch;
+  const calls = [];
+  globalThis.fetch = async (url, init) => {
+    calls.push({ url: new URL(url), body: JSON.parse(init.body) });
+    return Response.json({ err_no: 0, err_msg: "success", data: true });
+  };
+  try {
+    const mapper = new JuejinCatalogMapper({});
+    // 草稿走 article/delete 时平台回成功但草稿还在，账本会被误清。
+    await mapper.removeArticle({ cookie: "sessionid=abc", aid: "2608" }, "7717605446487769130", "draft");
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].url.pathname, "/content_api/v1/article_draft/delete");
+    assert.deepEqual(calls[0].body, { draft_id: "7717605446487769130" });
   } finally {
     globalThis.fetch = previousFetch;
   }
@@ -206,7 +225,7 @@ test("Juejin removal treats an already-removed article as done", async () => {
   try {
     const mapper = new JuejinCatalogMapper({});
     await assert.doesNotReject(
-      mapper.removeArticle({ cookie: "sessionid=abc", aid: "2608" }, "7717230298149453878"),
+      mapper.removeArticle({ cookie: "sessionid=abc", aid: "2608" }, "7717230298149453878", "published"),
     );
   } finally {
     globalThis.fetch = previousFetch;
@@ -219,7 +238,7 @@ test("Juejin removal keeps a real provider failure visible", async () => {
   try {
     const mapper = new JuejinCatalogMapper({});
     await assert.rejects(
-      mapper.removeArticle({ cookie: "sessionid=abc", aid: "2608" }, "7717230298149453878"),
+      mapper.removeArticle({ cookie: "sessionid=abc", aid: "2608" }, "7717230298149453878", "published"),
       /err_no 1002/,
     );
   } finally {

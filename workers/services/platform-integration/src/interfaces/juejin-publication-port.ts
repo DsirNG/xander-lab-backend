@@ -18,12 +18,23 @@ export interface JuejinPublicationPort {
   searchTags(keyword: string, limit: number): Promise<JuejinTagCandidate[]>;
   createDraft(credential: Record<string, string>, input: JuejinDraftInput): Promise<string>;
   publishDraft(credential: Record<string, string>, draftId: string): Promise<string>;
-  /** Removes a published article; an already-absent article is not an error. */
-  removeArticle(credential: Record<string, string>, articleId: string): Promise<void>;
+  /**
+   * Removes a synced article; an already-absent one is not an error.
+   *
+   * <p>Drafts and published articles live in separate Juejin namespaces and are addressed by
+   * different ids, so the recorded delivery decides the endpoint. Calling the published delete
+   * with a draft id reports success while leaving the draft in place.</p>
+   */
+  removeArticle(
+    credential: Record<string, string>,
+    articleId: string,
+    kind: "published" | "draft",
+  ): Promise<void>;
   /** Lists the account's own articles so the console can browse them without leaving this site. */
   listArticles(
     credential: Record<string, string>,
     kind: "published" | "draft",
     cursor: string,
+    size: number,
   ): Promise<PlatformArticlePage>;
 }

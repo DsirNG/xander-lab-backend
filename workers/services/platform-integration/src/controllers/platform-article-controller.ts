@@ -52,7 +52,7 @@ export async function handlePlatformArticleRequest(
 
     const kind = url.searchParams.get("kind") === "draft" ? "draft" : "published";
     const cursor = url.searchParams.get("cursor") ?? "";
-    const result = await services.juejin.listArticles(userId, kind, cursor);
+    const result = await services.juejin.listArticles(userId, kind, cursor, size);
     return jsonResponse({ platform, kind, ...result });
   } catch (error) {
     if (error instanceof PlatformCredentialError) {

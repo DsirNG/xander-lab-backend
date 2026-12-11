@@ -237,11 +237,19 @@ export class JuejinCatalogMapper implements JuejinCatalogPort, JuejinPublication
     throw new ProviderError(false, "掘金发布响应无效");
   }
 
-  async removeArticle(credential: Record<string, string>, articleId: string): Promise<void> {
+  async removeArticle(
+    credential: Record<string, string>,
+    articleId: string,
+    kind: "published" | "draft",
+  ): Promise<void> {
     // The console expects the id as a quoted int64 string; unquoted numbers are rejected.
     if (!/^\d{1,20}$/.test(articleId)) throw new ProviderError(false, "掘金文章标识无效");
+    const path = kind === "draft"
+      ? "/content_api/v1/article_draft/delete"
+      : "/content_api/v1/article/delete";
+    const body = kind === "draft" ? { draft_id: articleId } : { article_id: articleId };
     try {
-      await this.post("/content_api/v1/article/delete", credential, { article_id: articleId }, WRITE_TIMEOUT_MS);
+      await this.post(path, credential, body, WRITE_TIMEOUT_MS);
     } catch (error) {
       // "内容为空" is what the console returns once the article no longer exists.
       if (error instanceof ProviderError && !error.sessionExpired && error.message.includes("内容为空")) return;
@@ -253,13 +261,15 @@ export class JuejinCatalogMapper implements JuejinCatalogPort, JuejinPublication
     credential: Record<string, string>,
     kind: "published" | "draft",
     cursor: string,
+    size = 20,
   ): Promise<PlatformArticlePage> {
     const path = kind === "published"
       ? "/content_api/v1/article/query_list"
       : "/content_api/v1/article_draft/query_list";
     const body = kind === "published"
       ? { cursor, sort_type: 2 }
-      : { cursor, limit: 20 };
+      // 实测平台按自己的固定条数返回（草稿箱 10 条/页），limit 只是照请求发出去，翻页仍靠 cursor。
+      : { cursor, limit: size };
     const root = await this.post(path, credential, body, WRITE_TIMEOUT_MS);
     const items = Array.isArray(root.data) ? root.data : [];
     const records: PlatformArticleSummary[] = [];

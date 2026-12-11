@@ -104,13 +104,19 @@ export class JuejinPublicationService {
     }
   }
 
-  async remove(userId: number, externalId: string): Promise<{ platform: "juejin"; externalId: string }> {
+  async remove(
+    userId: number,
+    externalId: string,
+    delivery?: "draft" | "published",
+  ): Promise<{ platform: "juejin"; externalId: string }> {
     if (!Number.isSafeInteger(userId) || userId < 1 || typeof externalId !== "string" || !externalId.trim()) {
       throw new PlatformCredentialError(400, "掘金文章标识非法");
     }
+    // 没记录投放形态的历史同步按已发布处理，与文章列表的兜底一致。
+    const kind = delivery === "draft" ? "draft" : "published";
     const credential = await this.credentials.require(userId, "juejin");
     try {
-      await this.provider.removeArticle(credential, externalId.trim());
+      await this.provider.removeArticle(credential, externalId.trim(), kind);
       return { platform: "juejin", externalId: externalId.trim() };
     } catch (error) {
       if (error instanceof JuejinCatalogProviderError) {
@@ -128,15 +134,17 @@ export class JuejinPublicationService {
     userId: number,
     kind: "published" | "draft",
     cursor: string,
+    size = 20,
   ): Promise<PlatformArticlePage> {
     if (!Number.isSafeInteger(userId) || userId < 1
       || (kind !== "published" && kind !== "draft")
-      || typeof cursor !== "string" || cursor.length > 64) {
+      || typeof cursor !== "string" || cursor.length > 64
+      || !Number.isSafeInteger(size) || size < 1 || size > 50) {
       throw new PlatformCredentialError(400, "掘金列表参数非法");
     }
     const credential = await this.credentials.require(userId, "juejin");
     try {
-      return await this.provider.listArticles(credential, kind, cursor.trim());
+      return await this.provider.listArticles(credential, kind, cursor.trim(), size);
     } catch (error) {
       if (error instanceof JuejinCatalogProviderError) {
         if (error.sessionExpired) await this.credentials.markExpired(userId, "juejin");

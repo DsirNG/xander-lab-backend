@@ -213,7 +213,10 @@ export class ExternalPublicationService {
         "该平台暂不支持在站内删除文章，请到平台后台操作", "PLATFORM_REMOVE_UNSUPPORTED", false);
     }
     try {
-      await this.platform.remove({ userId, postId, platform, externalId: existing.externalId });
+      await this.platform.remove({
+        userId, postId, platform, externalId: existing.externalId,
+        ...(existing.delivery ? { delivery: existing.delivery } : {}),
+      });
     } catch (error) {
       if (error instanceof ExternalPublicationError) throw error;
       if (error instanceof PlatformPublicationError) {
