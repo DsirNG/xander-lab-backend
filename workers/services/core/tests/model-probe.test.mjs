@@ -194,6 +194,41 @@ test("oversized provider responses are cancelled rather than buffered indefinite
   assert.equal(cancelled, true);
 });
 
+test("image edit probe posts a fixed image and mask to /images/edits", async () => {
+  const mapper = new HttpModelProbeMapper(async (url, init) => {
+    assert.ok(url.endsWith("/v1/images/edits"));
+    assert.equal(init.method, "POST");
+    assert.equal(init.redirect, "manual");
+    assert.equal(init.headers.authorization, "Bearer test-secret");
+    assert.equal(init.headers["content-type"], undefined);
+    assert.ok(init.body instanceof FormData);
+    assert.equal(init.body.get("model"), "image-edit-model");
+    assert.equal(init.body.get("n"), "1");
+    assert.match(String(init.body.get("prompt")), /Remove the red square/);
+    assert.equal(init.body.get("image").name, "probe.png");
+    assert.ok(init.body.get("image").size > 100);
+    assert.equal(init.body.get("mask").name, "mask.png");
+    assert.ok(init.body.get("mask").size > 100);
+    return json({ data: [{ b64_json: "iVBOR" }] });
+  });
+  const result = await mapper.probeImageEdit({ ...input, model: "image-edit-model" });
+  assert.equal(result.ok, true);
+  assert.equal(result.endpoint, "/images/edits");
+  assert.deepEqual(result.output.images, ["data:image/png;base64,iVBOR"]);
+});
+
+test("image edit probe reports missing endpoints and responses that contain no image", async () => {
+  const notFound = await new HttpModelProbeMapper(async () => json({ error: { message: "not found" } }, 404)).probeImageEdit({ ...input, model: "m" });
+  assert.equal(notFound.reason, "not_found");
+  assert.equal(notFound.upstreamStatus, 404);
+  assert.equal(notFound.endpoint, "/images/edits");
+  const empty = await new HttpModelProbeMapper(async () => json({ data: [] })).probeImageEdit({ ...input, model: "m" });
+  assert.equal(empty.reason, "invalid_response");
+  for (const value of ["http://models.example/v1", "https://127.0.0.1/v1"]) {
+    assert.equal((await new HttpModelProbeMapper(() => { throw new Error("must not call upstream"); }).probeImageEdit({ ...input, baseUrl: value, model: "m" })).reason, "invalid_url");
+  }
+});
+
 test("provider timeouts are reported and release their timer", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const mapper = new HttpModelProbeMapper((_url, init) => new Promise((_resolve, reject) => {

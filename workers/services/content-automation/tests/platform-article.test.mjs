@@ -95,10 +95,34 @@ test("the article list endpoint rejects a platform it cannot list", async () => 
   assert.equal(body.message, "不支持的平台");
 });
 
-test("the article list endpoint lists the WeChat draft box as drafts", async () => {
+test("the article list endpoint defaults the WeChat source to the draft box", async () => {
   const { service, calls } = setup({
     records: [article({ externalId: "media-1", kind: "draft", status: "草稿箱", url: null })],
     synced: new Map([["media-1", 88]]),
+  });
+  const response = await handleBlogManagementRequest(
+    new Request("http://local/api/blog/posts/mine?platform=wechat_mp", { headers: { "x-user-id": "42" } }),
+    managementService(),
+    service,
+  );
+  assert.equal(response.status, 200);
+  // 不指定 kind 时公众号看草稿箱，掘金看已发布。
+  assert.equal(calls[0].kind, "draft");
+  assert.equal(calls[0].platform, "wechat_mp");
+  const body = await response.json();
+  assert.equal(body.data.platform, "wechat_mp");
+  assert.equal(body.data.records[0].postId, 88);
+  assert.equal(body.data.records[0].url, null);
+});
+
+test("the article list endpoint reads the WeChat published list when asked", async () => {
+  const { service, calls } = setup({
+    records: [article({
+      externalId: "1000000123",
+      kind: "published",
+      status: "已发布",
+      url: "https://mp.weixin.qq.com/s/abc",
+    })],
   });
   const response = await handleBlogManagementRequest(
     new Request("http://local/api/blog/posts/mine?platform=wechat_mp&kind=published", { headers: { "x-user-id": "42" } }),
@@ -106,13 +130,10 @@ test("the article list endpoint lists the WeChat draft box as drafts", async () 
     service,
   );
   assert.equal(response.status, 200);
-  // 公众号没有公开文章列表，请求 kind=published 也要落到草稿箱。
-  assert.equal(calls[0].kind, "draft");
+  assert.equal(calls[0].kind, "published");
   assert.equal(calls[0].platform, "wechat_mp");
   const body = await response.json();
-  assert.equal(body.data.platform, "wechat_mp");
-  assert.equal(body.data.records[0].postId, 88);
-  assert.equal(body.data.records[0].url, null);
+  assert.equal(body.data.records[0].url, "https://mp.weixin.qq.com/s/abc");
 });
 
 test("the article list endpoint still lists local posts without a platform", async () => {

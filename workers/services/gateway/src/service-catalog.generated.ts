@@ -20,7 +20,7 @@ export const SERVICE_CATALOG =
     "supportsRuntimeSettings": true,
     "configOwner": "gateway",
     "inheritsSharedSettings": false,
-    "publicRouteCount": 375,
+    "publicRouteCount": 376,
     "routePrefixes": [],
     "sampleRoutes": []
   },
@@ -40,7 +40,7 @@ export const SERVICE_CATALOG =
     "supportsRuntimeSettings": true,
     "configOwner": "core",
     "inheritsSharedSettings": true,
-    "publicRouteCount": 105,
+    "publicRouteCount": 106,
     "routePrefixes": [
       "/api/admin/billing",
       "/api/admin/cloud-credentials",
@@ -65,6 +65,10 @@ export const SERVICE_CATALOG =
       {
         "method": "POST",
         "path": "/api/admin/services/cloudflare-accounts/{id}/sync"
+      },
+      {
+        "method": "POST",
+        "path": "/api/admin/model-providers/test-image-edit"
       },
       {
         "method": "POST",
@@ -105,10 +109,6 @@ export const SERVICE_CATALOG =
       {
         "method": "POST",
         "path": "/api/admin/services/cloudflare-accounts"
-      },
-      {
-        "method": "POST",
-        "path": "/api/admin/feature-model-configs/*/test"
       }
     ]
   },

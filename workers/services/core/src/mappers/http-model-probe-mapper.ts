@@ -3,6 +3,10 @@ import { inspectAnimatedGif } from "@dinqor/worker-runtime/gif";
 
 const MAX_RESPONSE_BYTES = 20 * 1024 * 1024;
 const MAX_ERROR_BYTES = 64 * 1024;
+
+// Transparent center marks the area an image-edit probe asks the provider to replace.
+const IMAGE_EDIT_PROBE_IMAGE = "data:image/png;base64,iVBORw0KGgoAAAANAAAAgAAAAIAIBgAAAOLaT0YAAAEQeNrt0lEJAEAIREHT2D/QddEO/hzoPNgCy0TpdOECAASAABAAAkAACAABIAAEgAAQAAJAAAgAASAABIAAEAACQAAIAAEgAASAABAAAkAACAABIAAEgAAQAAJAAAgAASAABIAAEAACQAAIgEEv8+sAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAASAABIAAEAACQAAIAAEgAASAABAAAkAACAABIAAEgAAQAAJAAAgAASAABIAAEAACQAAIAAEAgAAQAAJAAAgAASAABIAAEAACQAAIAK2sAcZQunr30d/H";
+const IMAGE_EDIT_PROBE_MASK = "data:image/png;base64,iVBORw0KGgoAAAANAAAAgAAAAIAIBgAAAOLaT0YAAAEbeNrt0sEJAAAIA7Huv7TO4LMY4f5SkiSj1xkBAAEgAASAABAAAkAACAABIAAEgAAQAAJAAAgAASAABIAAEAACQAAIAAEgAASAABAAAkAACAABIAAEgAAQAALg9GD5AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQCMAASAABIAAEAACQAAIAAEgAASAABAAAkAACAABIAAEgAAQAAJAAAgAASAABIAAEAACQADIAAAIAAEgAASAABAA+tIC10TMK0cjhxs=";
 const record = (value: unknown): Record<string, unknown> => value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
 
 /** Extract only useful diagnostic fields, redact credentials, and never return headers or stacks. */
@@ -36,6 +40,14 @@ async function readBody(response: Response, limit: number): Promise<{ text: stri
   let offset = 0;
   for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
   return { text: new TextDecoder().decode(bytes), exceeded: false };
+}
+
+function pngBlob(dataUrl: string): Blob {
+  const base64 = dataUrl.slice(dataUrl.indexOf(",") + 1);
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+  return new Blob([bytes], { type: "image/png" });
 }
 
 function vendorError(body: Record<string, unknown>, response: Response, input: ModelProbeInput, plainText?: string): ModelProbeError | undefined {
@@ -102,6 +114,51 @@ function textOutput(body: Record<string, unknown>, choice: Record<string, unknow
 /** Makes only explicit administrator requests. Returns bounded output and redacted provider diagnostics. */
 export class HttpModelProbeMapper implements ModelProbePort {
   constructor(private readonly fetcher: typeof fetch = fetch.bind(globalThis)) {}
+
+  /** Sends a fixed image and mask to `/images/edits`; no user image or provider key is accepted from the caller. */
+  async probeImageEdit(input: ModelProbeInput): Promise<ModelProbeResult> {
+    const started = Date.now();
+    const path = "/images/edits";
+    const result = (ok: boolean, reason: string, response?: Response, extra: Partial<ModelProbeResult> = {}): ModelProbeResult =>
+      ({ ok, reason, latencyMs: Date.now() - started, endpoint: path, ...(response ? { upstreamStatus: response.status } : {}), ...extra });
+    let base: URL;
+    try { base = new URL(input.baseUrl); } catch { return result(false, "invalid_url"); }
+    const host = base.hostname.toLowerCase();
+    if (base.protocol !== "https:" || base.username || base.password || base.search || base.hash
+      || !host.includes(".") || host.endsWith(".local") || host.endsWith(".localhost")
+      || host.endsWith(".internal") || host.includes(":") || /^[\d.]+$/.test(host)) return result(false, "invalid_url");
+    if (!input.model || input.model.length > 100) return result(false, "invalid_response");
+    const form = new FormData();
+    form.append("model", input.model);
+    form.append("image", pngBlob(IMAGE_EDIT_PROBE_IMAGE), "probe.png");
+    form.append("mask", pngBlob(IMAGE_EDIT_PROBE_MASK), "mask.png");
+    form.append("prompt", "Remove the red square while keeping the white background unchanged.");
+    form.append("n", "1");
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 180_000);
+    try {
+      const response = await this.fetcher(base.origin + base.pathname.replace(/\/+$/, "") + path, {
+        method: "POST", headers: { authorization: `Bearer ${input.apiKey}` }, body: form, redirect: "manual", signal: controller.signal,
+      });
+      const read = await readBody(response, response.ok ? MAX_RESPONSE_BYTES : MAX_ERROR_BYTES);
+      let body: Record<string, unknown> = {};
+      let validJson = false;
+      try { body = record(JSON.parse(read.text)); validJson = true; } catch { /* Non-JSON provider errors are handled below. */ }
+      const diagnostic = vendorError(body, response, input, !validJson && response.headers.get("content-type")?.includes("text/plain") && !/<[a-z!]/i.test(read.text) ? read.text.split("\n")[0] : undefined);
+      if (!response.ok || body.error) {
+        const reason = response.status === 401 || response.status === 403 ? "authentication"
+          : response.status === 429 ? "rate_limited" : response.status === 404 ? "not_found" : "upstream_error";
+        return result(false, reason, response, diagnostic ? { error: diagnostic } : {});
+      }
+      if (read.exceeded) return result(false, "response_too_large", response);
+      if (!validJson) return result(false, "invalid_response", response);
+      const images = imageOutput(body, {});
+      if (!images.length) return result(false, "invalid_response", response);
+      return result(true, "success", response, { output: { images } });
+    } catch {
+      return result(false, controller.signal.aborted ? "timeout" : "connection");
+    } finally { clearTimeout(timer); }
+  }
 
   async probe(input: ModelProbeInput): Promise<ModelProbeResult> {
     const started = Date.now();

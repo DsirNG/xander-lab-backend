@@ -67,6 +67,8 @@ export interface WechatMpPort {
   verifyAccessToken(appId: string, appSecret: string): Promise<void>;
   publishArticle(credential: WechatMpDeveloperCredential, input: WechatMpArticleInput): Promise<WechatMpPublicationResult>;
   listDrafts(credential: WechatMpDeveloperCredential, cursor: string, size: number): Promise<PlatformArticlePage>;
+  /** Verified accounts only; 48001 surfaces as 403 for personal accounts. */
+  listPublished(credential: WechatMpDeveloperCredential, cursor: string, size: number): Promise<PlatformArticlePage>;
 }
 
 export interface WechatMpWebhookBinding {

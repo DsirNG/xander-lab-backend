@@ -413,8 +413,9 @@ async function virtualPaySettings(
 
 async function modelProbe(request: Request, env: AdminEnvironment, url: URL, providers: ModelProviderService): Promise<Response | null> {
   const providerTest = url.pathname === "/api/admin/model-providers/test";
+  const imageEditTest = url.pathname === "/api/admin/model-providers/test-image-edit";
   const featureTest = url.pathname.match(/^\/api\/admin\/feature-model-configs\/([^/]+)\/test$/);
-  if ((!providerTest && !featureTest) || request.method !== "POST") return null;
+  if ((!providerTest && !imageEditTest && !featureTest) || request.method !== "POST") return null;
   const auth = await requireAdmin(request, env.resolveUser!);
   if (auth) return auth;
   if (!modelGatewayEnabled(env)) return apiError(503, "模型供应商管理尚未启用");
@@ -428,6 +429,11 @@ async function modelProbe(request: Request, env: AdminEnvironment, url: URL, pro
   const featureKey = featureTest?.[1];
   if (Number.isNaN(providerId) || (baseUrl && baseUrl.length > 255) || (apiKey && apiKey.length > 4096)) return apiError(400, "测试参数格式不正确");
   if (providerTest && !providerId && (!baseUrl || !apiKey)) return apiError(400, "请填写基础地址和 API 密钥");
+  if (imageEditTest) {
+    if (!providerId || !model || model.length > 100) return apiError(400, "请完整填写供应商和模型");
+    const result = await new ModelProbeService(providers, new HttpModelProbeMapper()).testImageEdit({ providerId, model }, env.MODEL_PROVIDER_ENCRYPTION_KEY);
+    return jsonResponse({ code: 200, message: result.ok ? "测试通过" : "测试未通过", data: result });
+  }
   if (featureKey) {
     const styles = featureKey === "blog_agent_gif" ? ["IMAGES_GENERATIONS"] : featureKey === "recitation_asr" ? ["DASHSCOPE_ASR"] : featureKey === "blog_agent_image"
       ? ["IMAGES_GENERATIONS", "CHAT_COMPLETIONS", "CHAT_PROMPT"] : ["CHAT_COMPLETIONS", "RESPONSES"];

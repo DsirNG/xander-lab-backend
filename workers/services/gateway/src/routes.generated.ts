@@ -99,6 +99,11 @@ export const ROUTES =
   },
   {
     "method": "POST",
+    "path": "/api/admin/model-providers/test-image-edit",
+    "service": "core"
+  },
+  {
+    "method": "POST",
     "path": "/api/admin/runtime-settings/gateway/reveal",
     "service": "core"
   },

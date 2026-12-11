@@ -501,6 +501,74 @@ export class WechatMpPublicationMapper implements WechatMpPort {
     return { records, cursor: hasMore ? String(nextOffset) : null, hasMore };
   }
 
+  /**
+   * Reads the account's published articles, newest first.
+   *
+   * <p>Unlike the draft box these carry a real public URL, so the console can link straight
+   * to the article. The endpoint only exists for verified accounts; 48001 surfaces as 403.</p>
+   */
+  async listPublished(
+    credential: WechatMpDeveloperCredential,
+    cursor: string,
+    size: number,
+  ): Promise<PlatformArticlePage> {
+    const parsed = Number.parseInt(cursor, 10);
+    const start = Number.isSafeInteger(parsed) && parsed > 0 ? parsed : 0;
+    const token = await this.fetchStableToken(credential.appId, credential.appSecret, false);
+    const { origin, proxyToken } = this.resolveOrigin();
+    const url = new URL("/cgi-bin/freepublish/batchget", origin);
+    url.searchParams.set("access_token", token);
+    const fetcher = this.fetcher;
+    let response: Response;
+    try {
+      response = await fetcher(url.toString(), {
+        method: "POST",
+        headers: this.proxyHeaders(proxyToken, { "content-type": "application/json; charset=utf-8" }),
+        body: JSON.stringify({ offset: start, count: size, no_content: 1 }),
+        redirect: "manual",
+        signal: AbortSignal.timeout(15_000),
+      });
+    } catch {
+      throw new WechatMpProviderError(503, "读取微信公众号已发布列表请求超时或网络异常");
+    }
+    const data = await this.readWechatJson(response);
+    const errcode = Number(data.errcode ?? 0);
+    if (errcode !== 0) throw mapWechatError(errcode, false);
+
+    const items = Array.isArray(data.item) ? data.item : [];
+    const records: PlatformArticleSummary[] = [];
+    for (const item of items) {
+      if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+      const row = item as Record<string, unknown>;
+      const content = row.content && typeof row.content === "object" && !Array.isArray(row.content)
+        ? row.content as Record<string, unknown> : null;
+      const news = content && Array.isArray(content.news_item) ? content.news_item : [];
+      const first = news[0] && typeof news[0] === "object" && !Array.isArray(news[0])
+        ? news[0] as Record<string, unknown> : null;
+      const articleId = typeof row.article_id === "string" ? row.article_id.trim() : "";
+      if (!articleId) continue;
+      const rawTitle = first?.title;
+      const rawUrl = first?.url;
+      const updateTime = Number(row.update_time ?? first?.update_time ?? 0);
+      records.push({
+        externalId: articleId,
+        title: typeof rawTitle === "string" && rawTitle.trim()
+          ? rawTitle.trim().slice(0, 300) : "（无标题）",
+        url: typeof rawUrl === "string" && /^https?:\/\//.test(rawUrl) ? rawUrl : null,
+        kind: "published",
+        status: "已发布",
+        publishedAt: Number.isFinite(updateTime) && updateTime > 0
+          ? new Date(updateTime * 1000).toISOString() : null,
+      });
+    }
+    const total = Number(data.total_count ?? 0);
+    const nextOffset = start + items.length;
+    const hasMore = Number.isFinite(total) && total > 0
+      ? nextOffset < total
+      : items.length >= size;
+    return { records, cursor: hasMore ? String(nextOffset) : null, hasMore };
+  }
+
   async publishArticle(
     credential: WechatMpDeveloperCredential,
     input: WechatMpArticleInput,

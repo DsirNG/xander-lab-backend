@@ -87,7 +87,7 @@ export class PlatformIntegrationPublicationMapper implements PlatformPublication
     endpoint.searchParams.set("userId", String(input.userId));
     endpoint.searchParams.set("size", String(input.size));
     if (input.cursor) endpoint.searchParams.set("cursor", input.cursor);
-    if (input.platform === "juejin") endpoint.searchParams.set("kind", input.kind);
+    if (input.platform !== "csdn") endpoint.searchParams.set("kind", input.kind);
     if (endpoint.username || endpoint.password || endpoint.hash
       || (endpoint.protocol !== "https:"
         && !(endpoint.protocol === "http:" && (endpoint.hostname === "127.0.0.1" || endpoint.hostname === "localhost")))) {

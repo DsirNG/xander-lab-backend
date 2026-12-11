@@ -100,7 +100,10 @@ export async function handleBlogManagementRequest(
           if (!platformArticles) return apiError(503, "站外文章列表暂不可用");
           const size = parseIntegerParameter(searchParams, "size", 20);
           if (size === null) return apiError(400, "Invalid page, size, or status");
-          const kind = searchParams.get("kind") === "draft" ? "draft" : "published";
+          // 公众号默认看草稿箱；掘金默认看已发布。
+          const kind = searchParams.has("kind")
+            ? (searchParams.get("kind") === "draft" ? "draft" : "published")
+            : (platform === "wechat_mp" ? "draft" : "published");
           const cursor = searchParams.get("cursor") ?? "";
           return success(await platformArticles.list(userId, platform, kind, cursor, size));
         }

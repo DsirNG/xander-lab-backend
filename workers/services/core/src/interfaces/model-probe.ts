@@ -36,4 +36,5 @@ export interface ModelProbeResult {
 }
 export interface ModelProbePort {
   probe(input: ModelProbeInput): Promise<ModelProbeResult>;
+  probeImageEdit(input: ModelProbeInput): Promise<ModelProbeResult>;
 }

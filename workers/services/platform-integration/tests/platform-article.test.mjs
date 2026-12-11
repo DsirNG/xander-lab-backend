@@ -184,7 +184,11 @@ function stubServices() {
       },
       wechat: {
         async listDrafts(userId, cursor, size) {
-          calls.push({ platform: "wechat_mp", userId, cursor, size });
+          calls.push({ platform: "wechat_mp", kind: "draft", userId, cursor, size });
+          return { records: [], cursor: null, hasMore: false };
+        },
+        async listPublished(userId, cursor, size) {
+          calls.push({ platform: "wechat_mp", kind: "published", userId, cursor, size });
           return { records: [], cursor: null, hasMore: false };
         },
       },
@@ -228,14 +232,23 @@ test("platform article route forwards CSDN paging and Juejin kind", async () => 
   assert.equal(juejin.status, 200);
   assert.deepEqual(calls[1], { platform: "juejin", userId: 7, kind: "draft", cursor: "abc" });
 
-  // 公众号只有草稿箱，kind 固定为 draft；WeChat 单页上限 20，超出按 20 传。
+  // 公众号不指定 kind 时读草稿箱；单页上限按微信的 20 截断。
   const wechat = await handlePlatformArticleRequest(
     new Request("http://local/internal/platform-integration/articles/wechat_mp?userId=7&cursor=20&size=50"),
     services,
   );
   assert.equal(wechat.status, 200);
   assert.equal((await wechat.json()).kind, "draft");
-  assert.deepEqual(calls[2], { platform: "wechat_mp", userId: 7, cursor: "20", size: 20 });
+  assert.deepEqual(calls[2], { platform: "wechat_mp", kind: "draft", userId: 7, cursor: "20", size: 20 });
+
+  // 明确要已发布时走群发列表，拿到的是真实公开链接。
+  const published = await handlePlatformArticleRequest(
+    new Request("http://local/internal/platform-integration/articles/wechat_mp?userId=7&kind=published"),
+    services,
+  );
+  assert.equal(published.status, 200);
+  assert.equal((await published.json()).kind, "published");
+  assert.deepEqual(calls[3], { platform: "wechat_mp", kind: "published", userId: 7, cursor: "", size: 20 });
 });
 
 test("platform article route turns a credential error into its own status", async () => {
@@ -246,7 +259,10 @@ test("platform article route turns a credential error into its own status", asyn
       },
     },
     juejin: { async listArticles() { throw new Error("unused"); } },
-    wechat: { async listDrafts() { throw new Error("unused"); } },
+    wechat: {
+      async listDrafts() { throw new Error("unused"); },
+      async listPublished() { throw new Error("unused"); },
+    },
   };
   const response = await handlePlatformArticleRequest(
     new Request("http://local/internal/platform-integration/articles/csdn?userId=7"),

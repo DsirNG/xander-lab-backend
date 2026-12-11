@@ -505,6 +505,8 @@ CSDN 列表参数非法|Invalid CSDN listing parameters
 当前公众号未认证，只能存草稿箱|This WeChat MP account is unverified, so articles can only be saved as drafts
 CSDN 存草稿尚未验证，暂不可用|Saving a CSDN draft is not verified yet and is unavailable
 读取微信公众号草稿箱请求超时或网络异常|Reading the WeChat MP draft box timed out or the network failed
+读取微信公众号已发布列表请求超时或网络异常|Reading the WeChat MP published list timed out or the network failed
+请完整填写供应商和模型|Please fill in both the provider and the model
 站外文章列表暂不可用|External article listing is temporarily unavailable
 站外文章列表返回了无效结果|The external article listing returned an invalid result
 不支持的平台|That platform is not supported

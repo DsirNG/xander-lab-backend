@@ -329,6 +329,20 @@ export class WechatMpService {
 
   /** Lists the account's draft box. WeChat exposes no public URL for a draft. */
   async listDrafts(userId: number, cursor: string, size: number): Promise<PlatformArticlePage> {
+    return this.listAccountArticles(userId, "draft", cursor, size);
+  }
+
+  /** Lists the account's published articles. Verified accounts only. */
+  async listPublished(userId: number, cursor: string, size: number): Promise<PlatformArticlePage> {
+    return this.listAccountArticles(userId, "published", cursor, size);
+  }
+
+  private async listAccountArticles(
+    userId: number,
+    kind: "draft" | "published",
+    cursor: string,
+    size: number,
+  ): Promise<PlatformArticlePage> {
     if (!Number.isSafeInteger(userId) || userId < 1
       || typeof cursor !== "string" || cursor.length > 32
       || !Number.isSafeInteger(size) || size < 1 || size > 20) {
@@ -347,17 +361,20 @@ export class WechatMpService {
       integrationMode: saved.integrationMode === "publish_and_reply" ? "publish_and_reply" : "publish_only",
       publishAction: saved.accountType === "verified" && saved.publishAction === "freepublish" ? "freepublish" : "draft",
     };
+    const label = kind === "draft" ? "草稿箱" : "已发布列表";
     try {
-      return await this.wechatPort.listDrafts(credential, cursor.trim(), size);
+      return kind === "draft"
+        ? await this.wechatPort.listDrafts(credential, cursor.trim(), size)
+        : await this.wechatPort.listPublished(credential, cursor.trim(), size);
     } catch (error) {
       if (error instanceof WechatMpProviderError) {
         if (error.sessionExpired) await this.credentials.markExpired(userId, "wechat_mp");
         throw new PlatformCredentialError(error.status, error.message, error.outcomeUnknown);
       }
       if (error instanceof PlatformCredentialError) throw error;
-      console.error("wechat draft list failed", error instanceof Error ? error.message : "unknown error");
+      console.error(`wechat ${kind} list failed`, error instanceof Error ? error.message : "unknown error");
       throw new PlatformCredentialError(503,
-        `公众号草稿箱获取失败：${error instanceof Error ? error.message : "未知原因"}`);
+        `公众号${label}获取失败：${error instanceof Error ? error.message : "未知原因"}`);
     }
   }
 

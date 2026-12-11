@@ -1012,3 +1012,52 @@ test("an unverified account refuses direct publishing instead of silently saving
     (error) => error.status === 409 && /未认证/.test(error.message),
   );
 });
+
+test("published listing keeps the real public URL and maps the article id", async (context) => {
+  const calls = [];
+  const { service } = await createFixture(context, {}, async (input, init = {}) => {
+    const url = new URL(input);
+    calls.push({ pathname: url.pathname, body: init.body ? JSON.parse(init.body) : null });
+    if (url.pathname === "/cgi-bin/stable_token") {
+      return Response.json({ access_token: "wx-token-1", expires_in: 7200 });
+    }
+    if (url.pathname === "/cgi-bin/freepublish/batchget") {
+      return Response.json({
+        total_count: 2,
+        item_count: 2,
+        item: [
+          {
+            article_id: "1000000123",
+            update_time: 1796000000,
+            content: { news_item: [{ title: "已发布的一篇", url: "https://mp.weixin.qq.com/s/abc" }] },
+          },
+          // 没有 article_id 的条目拿不到可操作身份。
+          { article_id: "", content: { news_item: [{ title: "no id" }] } },
+        ],
+      });
+    }
+    throw new Error(`Unexpected call: ${url.href}`);
+  });
+
+  await service.saveConfig(42, {
+    appId: "wx8fb8580b51eada51",
+    appSecret: "abcdef0123456789abcdef0123456789",
+    accountNickname: "因可-DinQor",
+    accountType: "verified",
+    publishAction: "freepublish",
+  }, "https://platform.test");
+
+  const page = await service.listPublished(42, "0", 20);
+  assert.equal(page.records.length, 1);
+  assert.deepEqual(page.records[0], {
+    externalId: "1000000123",
+    title: "已发布的一篇",
+    url: "https://mp.weixin.qq.com/s/abc",
+    kind: "published",
+    status: "已发布",
+    publishedAt: new Date(1796000000 * 1000).toISOString(),
+  });
+  assert.equal(page.hasMore, false);
+  const batch = calls.find((call) => call.pathname === "/cgi-bin/freepublish/batchget");
+  assert.deepEqual(batch.body, { offset: 0, count: 20, no_content: 1 });
+});

@@ -40,9 +40,14 @@ export async function handlePlatformArticleRequest(
     }
 
     if (platform === "wechat_mp") {
-      // The draft box only pages by count, so the page size must stay within WeChat's own cap.
-      const result = await services.wechat.listDrafts(userId, url.searchParams.get("cursor") ?? "", Math.min(size, 20));
-      return jsonResponse({ platform, kind: "draft", ...result });
+      // 草稿箱与已发布列表都按条数分页，单页上限按微信自己的 20 截断。
+      const kind = url.searchParams.get("kind") === "published" ? "published" : "draft";
+      const cursor = url.searchParams.get("cursor") ?? "";
+      const pageSize = Math.min(size, 20);
+      const result = kind === "draft"
+        ? await services.wechat.listDrafts(userId, cursor, pageSize)
+        : await services.wechat.listPublished(userId, cursor, pageSize);
+      return jsonResponse({ platform, kind, ...result });
     }
 
     const kind = url.searchParams.get("kind") === "draft" ? "draft" : "published";

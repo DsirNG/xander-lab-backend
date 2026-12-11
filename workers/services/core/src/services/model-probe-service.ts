@@ -14,4 +14,13 @@ export class ModelProbeService {
     if (input.featureKey && provider?.enabled !== 1) return { ok: false, reason: "provider_disabled", latencyMs: 0 };
     return this.remote.probe({ ...input, baseUrl, apiKey });
   }
+
+  async testImageEdit(input: { providerId: number; model: string }, encryptionKey?: string): Promise<ModelProbeResult> {
+    const provider = await this.providers.find(input.providerId);
+    if (!provider) return { ok: false, reason: "provider_missing", latencyMs: 0 };
+    if (provider.enabled !== 1) return { ok: false, reason: "provider_disabled", latencyMs: 0 };
+    const apiKey = await decryptSecret(provider.encryptedApiKey, encryptionKey);
+    if (!apiKey) return { ok: false, reason: "key_missing", latencyMs: 0 };
+    return this.remote.probeImageEdit({ baseUrl: provider.baseUrl, apiKey, model: input.model, featureKey: "blog_agent_image" });
+  }
 }

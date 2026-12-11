@@ -155,6 +155,7 @@ const workersOwnedRoutes = [
   { method: "GET", path: "/api/virtual-pay/orders/*/refund-status", service: "payment" },
   { method: "POST", path: "/api/virtual-pay/orders/*/refund", service: "payment" },
   { method: "POST", path: "/api/admin/model-providers/test", service: "core" },
+  { method: "POST", path: "/api/admin/model-providers/test-image-edit", service: "core" },
   { method: "POST", path: "/api/admin/model-providers/balance", service: "core" },
   { method: "GET", path: "/api/admin/model-providers/*/balance", service: "core" },
   { method: "POST", path: "/api/admin/feature-model-configs/*/test", service: "core" },

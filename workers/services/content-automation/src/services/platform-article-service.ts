@@ -22,10 +22,8 @@ export class PlatformArticleService {
     size: number,
   ): Promise<PlatformArticlePage> {
     const pageSize = Number.isSafeInteger(size) && size > 0 ? Math.min(size, MAX_PAGE_SIZE) : 20;
-    // 公众号只有草稿箱，公开文章不在 API 可达范围内。
-    const effectiveKind = platform === "wechat_mp" ? "draft" : kind;
     const [page, synced] = await Promise.all([
-      this.platform.listArticles({ userId, platform, kind: effectiveKind, cursor, size: pageSize }),
+      this.platform.listArticles({ userId, platform, kind, cursor, size: pageSize }),
       this.repository.syncedExternalIds(userId, platform),
     ]);
     return {

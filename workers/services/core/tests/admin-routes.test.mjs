@@ -327,7 +327,7 @@ test("Agent receives decrypted model candidates only through the protected Core 
 
 
 test("admin model probes authenticate and validate drafts before calling upstream", async () => {
-  for (const path of ["/api/admin/model-providers/test", "/api/admin/feature-model-configs/agent/test"]) {
+  for (const path of ["/api/admin/model-providers/test", "/api/admin/model-providers/test-image-edit", "/api/admin/feature-model-configs/agent/test"]) {
     const denied = await coreWorker.fetch(await request(path, { method: "POST", body: {}, role: "USER" }), env("USER"));
     assert.equal(denied.status, 403);
     const unavailable = await coreWorker.fetch(await request(path, { method: "POST", body: {} }), env("ADMIN", { ADMIN_MODEL_GATEWAY_ENABLED: "false" }));
@@ -370,6 +370,33 @@ test("admin test chat requires a user prompt and exposes a redacted upstream 400
   assert.equal(JSON.stringify(body).includes("admin-test-key"), false);
   assert.equal(calls, 1);
   assert.equal(environment.DB.configs.size, 0);
+});
+
+test("admin image edit probe uses saved provider credentials and posts to /images/edits", async (t) => {
+  const environment = env();
+  const created = await coreWorker.fetch(await request("/api/admin/model-providers", { method: "POST", body: {
+    name: "Image edit provider", vendor: "OPENAI_COMPATIBLE", baseUrl: "https://models.example/v1", apiKey: "image-edit-secret",
+  } }), environment);
+  const providerId = (await created.json()).data.id;
+  let calls = 0;
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    calls++;
+    assert.equal(url, "https://models.example/v1/images/edits");
+    assert.equal(init.headers.authorization, "Bearer image-edit-secret");
+    assert.ok(init.body instanceof FormData);
+    assert.equal(init.body.get("model"), "gpt-image-2.5-flare");
+    return new Response(JSON.stringify({ data: [{ b64_json: "iVBOR" }] }), { status: 200, headers: { "content-type": "application/json" } });
+  });
+  const response = await coreWorker.fetch(await request("/api/admin/model-providers/test-image-edit", { method: "POST", body: {
+    providerId, model: "gpt-image-2.5-flare", apiKey: "client-key-must-be-ignored", baseUrl: "https://attacker.example/v1",
+  } }), environment);
+  const body = await response.json();
+  assert.equal(body.message, "测试通过");
+  assert.equal(body.data.endpoint, "/images/edits");
+  assert.deepEqual(body.data.output.images, ["data:image/png;base64,iVBOR"]);
+  assert.equal(JSON.stringify(body).includes("image-edit-secret"), false);
+  assert.equal(JSON.stringify(body).includes("client-key-must-be-ignored"), false);
+  assert.equal(calls, 1);
 });
 
 test("admin test chat rejects invalid history, token limits and missing vision image", async () => {
