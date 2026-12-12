@@ -105,6 +105,7 @@ export class AgentMemoryService {
     content: string,
     conversationId: number | null,
     tags = "",
+    sourceRunVersion?: number,
   ) {
     const key = this.normalizeKey(memoryKey);
     const body = content.trim();
@@ -123,19 +124,20 @@ export class AgentMemoryService {
       content: body,
       ...(normalizedTags ? { tags: normalizedTags } : {}),
       sourceConversationId: conversationId,
+      ...(sourceRunVersion !== undefined ? { sourceRunVersion } : {}),
     });
     if (!row) throw new AgentMemoryError("长期记忆保存失败");
     return row;
   }
 
-  async forget(userId: number, memoryKey: string): Promise<boolean> {
+  async forget(userId: number, memoryKey: string, conversationId?: number): Promise<boolean> {
     const key = this.normalizeKey(memoryKey);
     if (!key) throw new AgentMemoryError("删除记忆需要 memoryKey");
-    return this.repository.delete(userId, key);
+    return this.repository.delete(userId, key, conversationId);
   }
 
-  async recall(userId: number, query: string, limit = RECALL_LIMIT): Promise<AgentMemoryRow[]> {
-    const all = await this.repository.list(userId, MAX_MEMORIES);
+  async recall(userId: number, query: string, limit = RECALL_LIMIT, conversationId?: number): Promise<AgentMemoryRow[]> {
+    const all = await this.repository.list(userId, MAX_MEMORIES, conversationId);
     if (all.length === 0) return [];
     const maxCap = Math.max(RECALL_LIMIT, CONTEXT_LIMIT);
     const size = Math.max(1, Math.min(maxCap, Number.isSafeInteger(limit) ? limit : RECALL_LIMIT));
@@ -172,13 +174,13 @@ export class AgentMemoryService {
     return ids;
   }
 
-  async listSummary(userId: number, limit = MAX_MEMORIES): Promise<AgentMemoryRow[]> {
+  async listSummary(userId: number, limit = MAX_MEMORIES, conversationId?: number): Promise<AgentMemoryRow[]> {
     const bounded = Math.max(1, Math.min(MAX_MEMORIES, Number.isSafeInteger(limit) ? limit : MAX_MEMORIES));
-    return this.repository.list(userId, bounded);
+    return this.repository.list(userId, bounded, conversationId);
   }
 
-  async context(userId: number, query: string): Promise<string> {
-    const memories = await this.recall(userId, query, CONTEXT_LIMIT);
+  async context(userId: number, query: string, conversationId?: number): Promise<string> {
+    const memories = await this.recall(userId, query, CONTEXT_LIMIT, conversationId);
     if (memories.length === 0) return "";
     let budget = 6_000;
     const lines: string[] = [];
@@ -196,7 +198,7 @@ export class AgentMemoryService {
     const action = typeof input.action === "string" ? input.action.trim().toLowerCase() : "upsert";
     const memoryKey = typeof input.memoryKey === "string" ? input.memoryKey : "";
     if (action === "delete") {
-      const removed = await this.forget(userId, memoryKey);
+      const removed = await this.forget(userId, memoryKey, conversationId);
       return {
         data: { ok: true, action: "delete", removed },
         answer: removed ? `已删除长期记忆「${this.normalizeKey(memoryKey)}」。`
@@ -214,11 +216,11 @@ export class AgentMemoryService {
     };
   }
 
-  async executeRecall(userId: number, args: unknown) {
+  async executeRecall(userId: number, args: unknown, conversationId?: number) {
     const input = this.record(args);
     const query = typeof input.query === "string" ? input.query : "";
     const limit = typeof input.limit === "number" ? input.limit : RECALL_LIMIT;
-    const memories = await this.recall(userId, query, limit);
+    const memories = await this.recall(userId, query, limit, conversationId);
     const items = memories.map((memory) => ({
       memoryKey: memory.memoryKey,
       kind: memory.kind,

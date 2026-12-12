@@ -115,7 +115,7 @@ export type ApprovedTurnContinuationRunner = (input: ApprovedTurnContinuationInp
 /** Tools whose approved execution needs nothing beyond what is already stored in D1. */
 const CONTENT_MUTATION_TOOLS = new Set([
   "schedule_plan", "email_reminder", "send_email", "update_plan", "update_email_reminder",
-  "activate_plan_series", "retry_plan_series",
+  "activate_plan_series", "retry_plan_series", "update_blog_draft",
 ]);
 
 /** The article title captured when the approval was requested, used in the completion answer. */
@@ -166,10 +166,11 @@ export class AgentToolApprovalService {
     conversationId: number,
     runVersion: number,
     value: unknown,
+    invocationId: string = crypto.randomUUID(),
+    leaseOwner?: string,
   ): Promise<{ approval: ReturnType<typeof publicApproval>; eventId: number }> {
     const args = this.validatePublishPost(value);
     const argumentsJson = canonicalJson(args);
-    const invocationId = crypto.randomUUID();
     const requestFingerprint = await fingerprint("publish_post", argumentsJson);
     const platformLabel = PLATFORM_DISPLAY_LABELS[args.platform];
     const isLocal = isLocalPublishPlatform(args.platform);
@@ -188,6 +189,7 @@ export class AgentToolApprovalService {
       args,
     });
     const created = await this.repository.createPendingApproval({
+      leaseOwner,
       userId,
       conversationId,
       runVersion,
@@ -207,6 +209,8 @@ export class AgentToolApprovalService {
     runVersion: number,
     tool: AgentMcpToolDefinition,
     value: unknown,
+    invocationId: string = crypto.randomUUID(),
+    leaseOwner?: string,
   ): Promise<{ approval: ReturnType<typeof publicApproval>; eventId: number }> {
     if (!this.mcp || !tool.fullName.startsWith("mcp__") || tool.fullName.length > 64
       || !Number.isSafeInteger(tool.serverId) || tool.serverId < 1) {
@@ -219,7 +223,6 @@ export class AgentToolApprovalService {
     if (argsJson.length > 32_000) throw new AgentApprovalError(400, "远端 MCP 工具参数过长");
     const payload = { serverId: tool.serverId, remoteToolName: tool.toolName, arguments: JSON.parse(argsJson) as unknown };
     const argumentsJson = canonicalJson(payload);
-    const invocationId = crypto.randomUUID();
     const requestFingerprint = await fingerprint(tool.fullName, argumentsJson);
     const summaryJson = JSON.stringify({
       tool: tool.fullName,
@@ -227,6 +230,7 @@ export class AgentToolApprovalService {
       args: payload,
     });
     const created = await this.repository.createPendingApproval({
+      leaseOwner,
       userId, conversationId, runVersion, invocationId,
       toolName: tool.fullName,
       argumentsJson,
@@ -306,6 +310,8 @@ export class AgentToolApprovalService {
     runVersion: number,
     toolName: string,
     value: unknown,
+    invocationId: string = crypto.randomUUID(),
+    leaseOwner?: string,
   ): Promise<{ approval: ReturnType<typeof publicApproval>; eventId: number }> {
     if (!this.contentTools || !AgentContentToolsService.needsApproval(toolName, value)) {
       throw new AgentApprovalError(503, "内容操作审批服务尚未配置");
@@ -324,10 +330,10 @@ export class AgentToolApprovalService {
     const persistedArgs = seriesSnapshotHash ? { ...args, seriesSnapshotHash } : args;
     const argumentsJson = canonicalJson(persistedArgs);
     if (argumentsJson.length > 32_000) throw new AgentApprovalError(400, "内容操作参数过长");
-    const invocationId = crypto.randomUUID();
     const requestFingerprint = await fingerprint(toolName, argumentsJson);
     const planAction = typeof args.action === "string" ? args.action.trim().toUpperCase() : "";
     const reason = toolName === "schedule_plan" ? "创建自动发文计划，系统会按计划生成并发布内容"
+      : toolName === "update_blog_draft" ? `将文章 #${args.postId} 的正文恢复为上一次局部编辑前的版本，不修改标题和其他信息`
       : toolName === "activate_plan_series" ? "启用系列发文计划，系统会按每日主题建立并执行全部计划"
       : toolName === "retry_plan_series" ? "重新安排系列中失败的每日计划；执行时可能自动发布文章"
       : toolName === "send_email" ? "立即向指定邮箱发送本次邮件，请核对收件人、主题和正文；服务接受不代表已送达收件箱"
@@ -342,6 +348,7 @@ export class AgentToolApprovalService {
       : { tool: toolName, reason, args };
     const summaryJson = JSON.stringify(summaryPayload);
     const created = await this.repository.createPendingApproval({
+      leaseOwner,
       userId, conversationId, runVersion, invocationId, toolName, argumentsJson, requestFingerprint, summaryJson,
     });
     if (!created) throw new AgentApprovalError(409, "当前会话已变化，无法创建工具审批");
@@ -520,11 +527,11 @@ export class AgentToolApprovalService {
    * Resumes a decided approval in the queue consumer. The invocation lease keeps the queue's
    * at-least-once delivery from executing a publication or remote tool twice.
    */
-  async executeApprovedDecision(userId: number, conversationId: number, approvalId: number): Promise<void> {
+  async executeApprovedDecision(userId: number, conversationId: number, approvalId: number, owner?: string): Promise<void> {
     const execution = await this.repository.findApprovedExecution?.(userId, conversationId, approvalId);
     if (!execution) return;
     if (this.repository.claimApprovedExecution
-      && !await this.repository.claimApprovedExecution(userId, conversationId, approvalId)) return;
+      && !await this.repository.claimApprovedExecution(userId, conversationId, approvalId, owner)) return;
     const { approval, argumentsJson } = execution;
     const trace = { conversationId, runVersion: approval.runVersion, approvalId, tool: approval.toolName };
     const startedAt = Date.now();
@@ -547,8 +554,8 @@ export class AgentToolApprovalService {
     }
   }
 
-  async releaseApprovedExecution(userId: number, conversationId: number, approvalId: number): Promise<void> {
-    await this.repository.releaseApprovedExecution?.(userId, conversationId, approvalId);
+  async releaseApprovedExecution(userId: number, conversationId: number, approvalId: number, owner?: string): Promise<void> {
+    await this.repository.releaseApprovedExecution?.(userId, conversationId, approvalId, owner);
   }
 
   private async executeApprovedPublish(
@@ -638,6 +645,7 @@ export class AgentToolApprovalService {
         defaultAnswer: answer,
       });
     } else {
+      let retryCount = 0;
       const finalMessage = outcomeUnknown
         ? "发布请求结果暂时无法确认，系统没有自动重试，避免重复发文。请先检查目标平台，再决定是否重新发起。"
         : failureMessage;
@@ -645,7 +653,7 @@ export class AgentToolApprovalService {
         userId, conversationId, runVersion, approval.invocationId,
         finalMessage, outcomeUnknown,
       );
-      await this.finishOrContinueApprovedTurn({
+      const continuation: ApprovedTurnContinuationInput = {
         userId,
         conversationId,
         runVersion,
@@ -662,18 +670,38 @@ export class AgentToolApprovalService {
         defaultAnswer: finalMessage,
         approvedScope: outcomeUnknown ? undefined : { postId: args.postId, platform: args.platform, force: args.force },
         retryApprovedPublish: outcomeUnknown ? undefined : async (retryForce?: boolean) => {
-          const useForce = retryForce ?? args.force;
-          const retried = useForce
-            ? await this.publication.sync(userId, args.postId, args.platform, { force: true })
-            : await this.publication.sync(userId, args.postId, args.platform);
-          return {
-            ok: true,
-            ...retried,
-            postId: args.postId,
-            ...(savedPostTitle ? { title: savedPostTitle } : {}),
-          };
+          if (Boolean(retryForce) !== Boolean(args.force) || retryCount >= 2) {
+            throw new AgentApprovalError(409, "审批请求或关联的执行状态已变化");
+          }
+          const attempt = `${approval.invocationId}:retry:${++retryCount}`;
+          const claimed = await this.turns.startToolInvocation({
+            conversationId, runVersion, invocationId: attempt, parentInvocationId: approval.invocationId,
+            toolName: "publish_post", argumentsJson: canonicalJson(args),
+          });
+          if (!claimed) throw new AgentApprovalError(409, "审批请求或关联的执行状态已变化");
+          let settling = false;
+          try {
+            const retried = args.force
+              ? await this.publication.sync(userId, args.postId, args.platform, { force: true })
+              : await this.publication.sync(userId, args.postId, args.platform);
+            const receipt = { ok: true, ...retried, postId: args.postId, ...(savedPostTitle ? { title: savedPostTitle } : {}) };
+            settling = true;
+            await this.repository.completeInvocation(userId, conversationId, runVersion, attempt, receipt);
+            // A later synthesis failure must not resurrect the first, failed attempt.
+            continuation.defaultAnswer = `文章已同步到 ${PLATFORM_DISPLAY_LABELS[args.platform]}。${retried.url ?? ""}`.trim();
+            return receipt;
+          } catch (error) {
+            const unknown = settling || !(error instanceof AgentPublicationError)
+              || (error.outcomeUnknown ?? (error.status >= 500 || error.status === 409));
+            const message = unknown ? "发布请求结果暂时无法确认，系统没有自动重试，避免重复发文。请先检查目标平台，再决定是否重新发起。"
+              : error instanceof Error ? error.message : failureMessage;
+            continuation.defaultAnswer = message;
+            await this.repository.failInvocation(userId, conversationId, runVersion, attempt, message, unknown);
+            throw new AgentPublicationError(unknown ? 503 : 400, message, unknown);
+          }
         },
-      });
+      };
+      await this.finishOrContinueApprovedTurn(continuation);
     }
     return this.latestApproval(userId, conversationId, approvalId, approval);
   }
@@ -808,7 +836,9 @@ export class AgentToolApprovalService {
       const message = unknown
         ? approval.toolName === "send_email"
           ? "本次邮件请求的结果无法确认；系统没有重新投递，请先核实收件情况和邮件记录。"
-          : "内容服务已收到请求但结果无法确认。系统没有重复执行非幂等操作；请检查计划或提醒状态后再决定下一步。"
+          : approval.toolName === "update_blog_draft"
+            ? "本次恢复正文的结果无法确认，系统没有重复执行。请先核实文章当前版本。"
+            : "内容服务已收到请求但结果无法确认。系统没有重复执行非幂等操作；请检查计划或提醒状态后再决定下一步。"
         : failure instanceof Error ? failure.message : "内容操作未能完成";
       await this.repository.failInvocation(userId, conversationId, runVersion, approval.invocationId, message, unknown);
       await this.turns.finishTurn(userId, conversationId, runVersion, message);

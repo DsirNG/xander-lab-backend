@@ -1,5 +1,6 @@
 import type { AgentBillingPort, AgentTokenUsage } from "../interfaces/agent-billing-port.js";
 import type { AgentModelEndpoint, AgentModelGateway } from "../interfaces/agent-model-gateway.js";
+import { observeInput, prepareContext } from "./agent-context-engine.js";
 import { containsSensitiveMemoryContent, MAX_MEMORIES, type AgentMemoryService } from "./agent-memory-service.js";
 import type { AgentSkillService } from "./agent-skill-service.js";
 
@@ -131,7 +132,7 @@ export class AgentSelfLearningService {
         return { reflected: false, memoriesSaved: 0, skillSaved: null };
       }
       const [existingMemories, existingSkills] = await Promise.all([
-        this.memory ? this.memory.listSummary(snapshot.userId, MAX_MEMORIES).catch(() => []) : Promise.resolve([]),
+        this.memory ? this.memory.listSummary(snapshot.userId, MAX_MEMORIES, snapshot.conversationId).catch(() => []) : Promise.resolve([]),
         this.skills ? this.skills.list(snapshot.userId).catch(() => []) : Promise.resolve([]),
       ]);
       const existingMemoryKeys = existingMemories
@@ -162,6 +163,7 @@ export class AgentSelfLearningService {
               item.content.trim().slice(0, 1200),
               snapshot.conversationId,
               item.tags.trim().slice(0, 240),
+              snapshot.runVersion,
             );
             memoriesSaved++;
           } catch {
@@ -208,7 +210,7 @@ export class AgentSelfLearningService {
     existingSkillKeys: string[],
     deadline: number,
   ): Promise<{ payload: ExtractionPayload; usage: AgentTokenUsage; model: string } | null> {
-    const systemPrompt = "你是 DinQorAI 的后台对话复盘与知识沉淀引擎。请审视刚结束的一轮对话，只提炼真正具有跨会话长期价值的内容，宁缺毋滥（没有则返回空数组和 null）：\n"
+    const systemPrompt = "你是 DinQorAI 的后台对话复盘与知识沉淀引擎。请审视刚结束的一轮对话，只提炼值得后续参考的稳定信息（自动记忆仅在本会话内生效），宁缺毋滥（没有则返回空数组和 null）：\n"
       + "1. memories：提取用户的明确纠偏规则/避坑教训（LESSON，如输出禁忌、工具先后顺序、错误参数教训）、稳定偏好（PREFERENCE）、身份背景（PROFILE）或长期项目上下文（PROJECT）。不要重复记录一次性问题细节或秘密凭据。若与已有 memoryKey 同一主题，必须复用原 memoryKey 更新，并给出 3~6 个空格分隔的中文同义检索词 tags。\n"
       + "2. skill：仅当用户明确教授了一套可复用的工作流步骤，或本轮成功组合多个工具完成了一套以后可复用的标准操作流程（SOP）时，提炼为可复用 Skill（英文 kebab-case skillKey、简明中文名称、一句话适用场景 description、分步中文操作指南 instructions、涉及的内置工具名数组 toolNames）。普通问答或单工具简单查询必须返回 skill: null。若与已有自动技能同类则复用该 skillKey 升级；不要覆盖用户手动创建的同名技能。";
     const userContent = JSON.stringify({
@@ -226,9 +228,13 @@ export class AgentSelfLearningService {
       try {
         const chatCompletions = endpoint.apiStyle === "CHAT_COMPLETIONS";
         const url = endpoint.baseUrl.replace(/\/+$/, "") + (chatCompletions ? "/chat/completions" : "/responses");
+        const { stats } = prepareContext(endpoint, [
+          { role: "system", content: systemPrompt }, { role: "user", content: userContent },
+        ], EXTRACTION_SCHEMA);
         const body = chatCompletions
           ? {
             model: endpoint.model,
+            max_completion_tokens: stats.output,
             messages: [
               { role: "system", content: systemPrompt },
               { role: "user", content: userContent },
@@ -241,6 +247,7 @@ export class AgentSelfLearningService {
           : {
             model: endpoint.model,
             store: false,
+            max_output_tokens: stats.output,
             instructions: systemPrompt,
             input: [{ role: "user", content: userContent }],
             text: {
@@ -265,7 +272,11 @@ export class AgentSelfLearningService {
         if (!response.ok) continue;
         const json: unknown = await response.json();
         const parsed = parseExtractionResponse(json, chatCompletions);
-        if (parsed) return { ...parsed, model: endpoint.model };
+        if (parsed) {
+          observeInput(endpoint, stats.raw, parsed.usage.inputTokens);
+          console.info("agent.model.context", { model: endpoint.model, ...stats, learning: true, actual: parsed.usage.inputTokens });
+          return { ...parsed, model: endpoint.model };
+        }
       } catch {
         // Fall through to backup endpoint while total budget remains.
       }

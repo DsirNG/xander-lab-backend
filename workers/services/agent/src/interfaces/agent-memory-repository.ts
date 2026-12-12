@@ -13,6 +13,8 @@ export interface AgentMemoryRow {
 }
 
 export interface AgentMemoryWrite {
+  /** Automatic inference is branch-local and fenced by the source user message. */
+  sourceRunVersion?: number;
   userId: number;
   memoryKey: string;
   kind: string;
@@ -23,7 +25,7 @@ export interface AgentMemoryWrite {
 
 export interface AgentMemoryRepository {
   upsert(input: AgentMemoryWrite): Promise<AgentMemoryRow | null>;
-  delete(userId: number, memoryKey: string): Promise<boolean>;
-  list(userId: number, limit: number): Promise<AgentMemoryRow[]>;
+  delete(userId: number, memoryKey: string, conversationId?: number): Promise<boolean>;
+  list(userId: number, limit: number, conversationId?: number): Promise<AgentMemoryRow[]>;
   markRecalled(userId: number, ids: number[], usedAt: string): Promise<void>;
 }

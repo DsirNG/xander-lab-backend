@@ -1,3 +1,4 @@
+import type { AgentTurnCharge } from "./agent-billing-port.js";
 export interface AgentConversationRecord {
   id: number;
   userId: number;
@@ -5,6 +6,7 @@ export interface AgentConversationRecord {
   status: string;
   errorMessage: string | null;
   runVersion: number;
+  clientTurnId?: string | null;
   cancelRequested: number;
   planJson: string | null;
   shareToken: string | null;
@@ -41,6 +43,7 @@ export interface AgentToolInvocationStartInput {
   toolName: string;
   argumentsJson: string;
   startedAt?: string;
+  parentInvocationId?: string;
 }
 
 export interface AgentToolInvocationFinishInput {
@@ -49,19 +52,51 @@ export interface AgentToolInvocationFinishInput {
   invocationId: string;
   toolName?: string;
   argumentsJson?: string;
-  status: "SUCCEEDED" | "FAILED" | "CANCELLED";
+  status: "SUCCEEDED" | "FAILED" | "CANCELLED" | "UNKNOWN";
   resultJson?: string | null;
   errorMessage?: string | null;
 }
 
+export interface AgentTurnClaim {
+  clientTurnId?: string;
+  expectedVersion?: number;
+  dispatch?: Pick<import("../agent-run-dispatcher.js").AgentTurnMessage, "deepThinking" | "language">;
+}
+
+export interface AgentActionReceipt {
+  /** The planned identity remains the parent's; settlement always targets the actual attempt. */
+  invocationId: string;
+  attemptId?: string | null;
+  tool: string;
+  status: string;
+  resultJson: string | null;
+}
+
 export interface AgentTurnRepository {
+  recordModelCharge?(charge: AgentTurnCharge, snapshot?: { conversationId: number; json: string }): Promise<boolean>;
+  contextSnapshot?(userId: number, conversationId: number): Promise<{ lastId: number; usage: string | null } | null>;
+  compactIdle?(userId: number, conversationId: number, version: number, lastId: number, summary: string): Promise<boolean>;
+  recallHistory?(userId: number, conversationId: number, version: number, query: string, limit: number):
+    Promise<{ id: number; role: string; excerpt: string }[]>;
+  pendingModelCharges?(): Promise<AgentTurnCharge[]>;
+  ackModelCharge?(modelCallId: string): Promise<void>;
+  withLease?(owner: string): AgentTurnRepository;
+  recoveryState?(conversationId: number, runVersion: number): Promise<{batch: string | null; receipts: AgentActionReceipt[]; started: boolean; generation: number} | null>;
+  pendingApprovalDispatches?(): Promise<import("../agent-run-dispatcher.js").AgentApprovalMessage[]>;
+  pendingDispatches?(): Promise<import("../agent-run-dispatcher.js").AgentTurnMessage[]>;
+  markDispatched?(conversationId: number, runVersion: number): Promise<void>;
   findOwnedConversation(userId: number, conversationId: number): Promise<AgentConversationRecord | null>;
-  claimTurn(userId: number, conversationId: number, content: string, attachments: unknown[]): Promise<number | null>;
+  claimTurn(userId: number, conversationId: number, content: string, attachments: unknown[], options?: AgentTurnClaim): Promise<number | null>;
+  saveToolBatch?(userId: number, conversationId: number, runVersion: number, checkpoint: string): Promise<boolean>;
+  loadToolBatch?(userId: number, conversationId: number, runVersion: number): Promise<string | null>;
+  findClientTurn?(conversationId: number, clientTurnId: string): Promise<number | null>;
+  activeBlogRuns?(conversationId: number, runVersion: number): Promise<string[]>;
   recentMessages(conversationId: number): Promise<AgentRunMessage[]>;
   recentToolResults?(conversationId: number): Promise<unknown[]>;
   appendEvent(conversationId: number, runVersion: number, eventType: string, data: unknown): Promise<number>;
-  startToolInvocation?(input: AgentToolInvocationStartInput): Promise<void>;
-  finishToolInvocation?(input: AgentToolInvocationFinishInput): Promise<void>;
+  /** False means the run is no longer active or this execution identity already exists. */
+  startToolInvocation(input: AgentToolInvocationStartInput): Promise<boolean>;
+  finishToolInvocation(input: AgentToolInvocationFinishInput): Promise<void>;
   saveSpecialMessage(
     userId: number,
     conversationId: number,
@@ -75,9 +110,9 @@ export interface AgentTurnRepository {
   /** Refreshes updated_at while the turn orchestrator is actively reasoning or streaming so watchdogs do not reclaim live turns. */
   touchTurnLease?(userId: number, conversationId: number, runVersion: number): Promise<void>;
   /** Takes exclusive ownership of one run version before a queued executor starts it; false means another executor owns it. */
-  claimRunLease?(userId: number, conversationId: number, runVersion: number): Promise<boolean>;
+  claimRunLease?(userId: number, conversationId: number, runVersion: number, owner?: string): Promise<boolean>;
   /** Returns the lease after a failed attempt so a queue retry can claim the same run version again. */
-  releaseRunLease?(userId: number, conversationId: number, runVersion: number): Promise<void>;
+  releaseRunLease?(userId: number, conversationId: number, runVersion: number, owner?: string): Promise<void>;
   cancelTurn(userId: number, conversationId: number, expectedRunVersion?: number): Promise<AgentConversationRecord | null>;
   isCancellationRequested(userId: number, conversationId: number, runVersion: number): Promise<boolean>;
   listEventsAfter(conversationId: number, runVersion: number, afterEventId: number): Promise<AgentRunEvent[]>;

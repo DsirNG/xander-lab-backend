@@ -165,6 +165,8 @@ test("post-turn waitUntil reflection distills LESSON memories + AUTO skills, and
       convState.events.push({ id, conversationId, runVersion, eventType, data });
       return id;
     },
+    async startToolInvocation() { return true; },
+    async finishToolInvocation() {},
     async saveSpecialMessage() {},
     async finishTurn(_u, conversationId, runVersion, answer) {
       convState.conversation.status = "ready";
@@ -285,6 +287,8 @@ test("record_knowledge_quiz automatically records weak knowledge points into lon
     },
     async recentMessages() { return state.messages; },
     async appendEvent(_c, _v, eventType, data) { const id = state.nextId++; state.events.push({ id, eventType, data }); return id; },
+    async startToolInvocation() { return true; },
+    async finishToolInvocation() {},
     async saveSpecialMessage() {},
     async finishTurn(_u, _c, _v, answer) { state.conversation.status = "ready"; state.messages.push({ id: 2, role: "assistant", content: answer }); return { completeEventId: 99 }; },
     async failTurn() { return 1; },

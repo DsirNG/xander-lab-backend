@@ -295,6 +295,8 @@ function createRepository() {
         return state.conversation.runVersion;
       },
       async recentMessages() { return [...state.messages]; },
+      async startToolInvocation() { return true; },
+      async finishToolInvocation() {},
       appendEvent,
       async saveSpecialMessage(_userId, conversationId, runVersion, kind, content) {
         state.messages.push({
@@ -457,7 +459,8 @@ test("Agent answers weather through native web search without dedicated weather 
     assert.match(payload.instructions, /Current server time: \d{4}-\d{2}-\d{2}T/);
     assert.match(payload.instructions, /User time zone: Asia\/Shanghai/);
     assert.deepEqual(payload.tools.filter(tool => tool.type === "web_search"), [{ type: "web_search" }]);
-    assert.equal(payload.tools.some(tool => tool.type === "function" && tool.name === "emit_quiz"), true);
+    assert.equal(payload.tools.some(tool => tool.type === "function" && tool.name === "emit_quiz"), false, "weather should omit unrelated quiz schemas");
+    assert.ok(payload.tools.some(tool => tool.name === "load_tools"));
     assert.equal(payload.tools.some(tool => tool.name === "get_weather" || tool.name === "get_user_location"), false);
     assert.match(payload.instructions, /For weather questions, use the built-in web search/);
     assert.match(payload.instructions, /configuration errors in conversation history are obsolete/);
@@ -582,7 +585,7 @@ test("delegate_subtask runs only bounded read-only child calls and bills every m
   assert.deepEqual(contentCalls, [{ userId: 42, name: "query_posts", args: { search: "migration" } }]);
   assert.equal(delivered.some((event) => event.eventType === "tool_result" && event.data.tool === "delegate_subtask"), true);
   assert.deepEqual(charges.map(({ bizKey }) => bizKey), [
-    "conv:7:run:1:subtask:1", "conv:7:run:1:subtask:2", "conv:7:run:1:delegate-synthesis", "conv:7:run:1", "conv:7:run:1:continuation:1",
+    "conv:7:run:1", "conv:7:run:1:subtask:1", "conv:7:run:1:subtask:2", "conv:7:run:1:delegate-synthesis", "conv:7:run:1:continuation:1",
   ]);
   assert.equal(charges.length, 5);
   assert.ok(charges.every((charge) => charge.inputTokens === 10 && charge.outputTokens === 2));
@@ -887,12 +890,8 @@ test("Agent persists remember results and injects matching owner memory into the
     assert.equal(input, "https://models.example/v1/chat/completions");
     const body = JSON.parse(init.body);
     assert.deepEqual(body.tools.map((tool) => tool.function.name), [
-      "read_skill",
-      "remember", "recall_memory", "emit_quiz", "emit_artifact", "plan_tasks", "image_generate", "image_edit",
-      "image_resend", "query_posts", "get_blog_post", "query_media_assets", "query_plans", "query_plan_series", "query_email_reminders", "query_unsynced_posts", "query_platform_connections",
-      "create_blog_draft", "update_blog_draft", "create_plan_series", "update_plan_series", "activate_plan_series", "retry_plan_series",
-      "schedule_plan", "update_plan", "send_email", "email_reminder", "update_email_reminder", "delegate_subtask",
-    ]);
+      "read_skill", "remember", "recall_memory", "load_tools",
+    ], "memory turns must not send unrelated content, publish, image and email tools");
     callNumber += 1;
     if (callNumber === 1) {
       const events = [
@@ -2488,9 +2487,9 @@ test("Same-step 4 durable image_generate calls execute concurrently, preserve ca
   const { repository, state } = createRepository();
   const invocationJournal = new Map();
   repository.startToolInvocation = async (entry) => {
-    if (!invocationJournal.has(entry.invocationId)) {
-      invocationJournal.set(entry.invocationId, { ...entry, status: "RUNNING" });
-    }
+    if (invocationJournal.has(entry.invocationId)) return false;
+    invocationJournal.set(entry.invocationId, { ...entry, status: "RUNNING" });
+    return true;
   };
   repository.finishToolInvocation = async (entry) => {
     const prev = invocationJournal.get(entry.invocationId) ?? {};
@@ -2671,9 +2670,9 @@ test("Concurrent 4 durable image_generate calls survive 1 failed image without a
   const { repository, state } = createRepository();
   const invocationJournal = new Map();
   repository.startToolInvocation = async (entry) => {
-    if (!invocationJournal.has(entry.invocationId)) {
-      invocationJournal.set(entry.invocationId, { ...entry, status: "RUNNING" });
-    }
+    if (invocationJournal.has(entry.invocationId)) return false;
+    invocationJournal.set(entry.invocationId, { ...entry, status: "RUNNING" });
+    return true;
   };
   repository.finishToolInvocation = async (entry) => {
     const prev = invocationJournal.get(entry.invocationId) ?? {};
@@ -2778,7 +2777,7 @@ test("Concurrent 4 durable image_generate calls survive 1 failed image without a
             arguments: JSON.stringify({
               postId: 140,
               coverImage: "https://api.dinqor.cn/api/public/blog/media/42/2026/12/%E5%B0%81%E9%9D%A2.png",
-              content: "已嵌入三张成功配图",
+              bodyVersion: "b".repeat(32), before: "配图占位", after: "已嵌入三张成功配图",
             }),
           },
         }],
@@ -2816,7 +2815,7 @@ test("plugin policy removes blocked tools from the model-visible tool list and l
       const events = [{ choices: [{ delta: { content: "好的" } }] }, { choices: [], usage: { prompt_tokens: 1, completion_tokens: 1 } }];
       return new Response(events.map(event => `data: ${JSON.stringify(event)}\n\n`).join("") + "data: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } });
     });
-    const version = await service.claimTurn(42, 7, "你好", []);
+    const version = await service.claimTurn(42, 7, "查询博客草稿和发文计划", []);
     assert.deepEqual(await service.executeTurn(42, 7, version, () => {}), { ok: true });
     mock.restoreAll();
   }

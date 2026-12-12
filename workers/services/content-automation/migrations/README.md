@@ -48,3 +48,17 @@ POST reads the password with no-store headers and an audit event. Mail and outgo
 console links never contain credentials. Blank password updates preserve existing
 values; clearPassword explicitly removes one. Linked registrar accounts cannot be
 deleted. Each domain still requires its own notification recipient.
+
+Migration `0023_article_body_revision.sql` adds an opaque `blog_post.body_version` to
+existing rows and initializes new rows via a trigger. Apply on **Content Automation D1**
+before deploying revision-aware Content, then Agent. No cross-service tables or backfill
+of article text are required. A body write rotates the version with a conditional update;
+page views, title edits and other metadata do not rotate it. The unique current version
+can be consumed only once: a stale/duplicate request gets 409, not a second edit.
+
+An Agent patch stores one previous inline body or OSS key on that same row atomically.
+The previous snapshot is retired on the next patch or full editor save. A lost CAS cannot
+change tags or delete the winning body. For an ambiguous D1 commit, preserve the uploaded
+object until reconciled; never delete a possibly live object. Include both current and
+previous keys when checking storage references. Permanent deletion removes both.
+Do not roll back to an unversioned writer while Agent edits are enabled.

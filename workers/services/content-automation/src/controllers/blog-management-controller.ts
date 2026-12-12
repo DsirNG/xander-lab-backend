@@ -148,6 +148,12 @@ export async function handleBlogManagementRequest(
       if (mineMatch) {
         const postId = parsePostId(mineMatch[1]);
         if (postId === null) return apiError(400, "Invalid article ID");
+        if (searchParams.get("edit") === "v1") {
+          const offset = parseIntegerParameter(searchParams, "offset", 0);
+          const limit = parseIntegerParameter(searchParams, "limit", 2000);
+          if (offset === null || limit === null) return apiError(400, "文章分段参数错误");
+          return success(await service.readBodySegment(userId, postId, offset, limit, searchParams.get("locate")));
+        }
         const post = await service.findMine(userId, postId);
         return post ? success(post) : apiError(404, "文章不存在");
       }

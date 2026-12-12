@@ -1,3 +1,4 @@
+import { CONTENT_MUTATION_TOOLS } from "../services/agent-tool-definitions.js";
 import type { D1Binding } from "@dinqor/worker-runtime";
 import type { AgentConversationRecord } from "../interfaces/agent-run-repository.js";
 
@@ -18,6 +19,44 @@ async function hasApprovalTables(db: D1Binding): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+// A lifecycle change cannot prove that a downstream write never happened. Only
+// fixed internal tool names enter this expression, never user/model arguments.
+const externalWrite = `(tool_name IN ('publish_post', 'blog_generate', ${CONTENT_MUTATION_TOOLS.map(t => `'${t.name}'`).join(",")})
+  OR tool_name GLOB 'mcp__*')`;
+const unknownMessage = "工具执行结果暂时无法确认，请先核对操作记录，避免重复操作。";
+export function interruptedToolUpdate(status: "FAILED" | "CANCELLED") {
+  return `UPDATE agent_tool_invocation
+    SET status = CASE WHEN ${externalWrite} THEN 'UNKNOWN' ELSE '${status}' END,
+        error_message = CASE WHEN ${externalWrite} THEN '${unknownMessage}' ELSE ? END,
+        completed_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
+        updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+    WHERE conversation_id = ? AND run_version = ? AND status = 'RUNNING'`;
+}
+
+async function closeInterruptedRun(db: D1Binding, row: AgentConversationRecord, predicate: string,
+  params: Array<string | number>, fallback: string): Promise<boolean> {
+  const statements = [];
+  let reason = "?";
+  if (await hasApprovalTables(db)) {
+    statements.push(db.prepare(`${interruptedToolUpdate("FAILED")}
+      AND EXISTS (SELECT 1 FROM agent_conversation WHERE ${predicate})`)
+      .bind(fallback, row.id, row.runVersion, ...params));
+    reason = `CASE WHEN EXISTS (SELECT 1 FROM agent_tool_invocation i
+      WHERE i.conversation_id = agent_conversation.id AND i.run_version = agent_conversation.run_version
+        AND i.status = 'UNKNOWN') THEN '${unknownMessage}' ELSE ? END`;
+  }
+  statements.push(
+    db.prepare(`INSERT INTO agent_event (conversation_id, run_version, event_type, data_content)
+      SELECT id, run_version, 'error', json_quote(${reason}) FROM agent_conversation WHERE ${predicate}`)
+      .bind(fallback, ...params),
+    db.prepare(`UPDATE agent_conversation SET status = 'failed', error_message = ${reason}, cancel_requested = 0,
+      last_completed_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
+      updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE ${predicate}`).bind(fallback, ...params),
+  );
+  const results = await db.batch(statements);
+  return results.at(-1)?.meta.changes === 1;
 }
 
 /** Recover abandoned image, general, and expired approval runs; active progress and newer run versions are fenced. */
@@ -84,6 +123,15 @@ export async function recoverStaleImageRun(
   const updatedMs = Date.parse(row.updatedAt ?? row.runStartedAt ?? "");
   if (!(startedMs < now - GENERAL_STALE_MS) || (Number.isFinite(updatedMs) && updatedMs >= now - GENERAL_STALE_MS)) return false;
 
+  // An active queue outbox gets a bounded window for redelivery before the general
+  // watchdog is allowed to close it. Approval execution has its own lifecycle.
+  if (updatedMs >= now - IMAGE_STALE_MS && !row.cancelRequested) {
+    const pending = await db.prepare(`SELECT 1 AS pending FROM agent_turn
+      WHERE conversation_id = ? AND run_version = ? AND dispatch_json IS NOT NULL`)
+      .bind(row.id, row.runVersion).first();
+    if (pending) return false;
+  }
+
   if (startedMs < now - IMAGE_STALE_MS && (!Number.isFinite(updatedMs) || updatedMs < now - IMAGE_STALE_MS)) {
     const imageCutoff = new Date(now - IMAGE_STALE_MS).toISOString();
     const imagePredicate = `id = ? AND user_id = ? AND run_version = ? AND status = 'running' AND updated_at < ?
@@ -92,30 +140,9 @@ export async function recoverStaleImageRun(
         AND json_valid(e.data_content)
         AND json_extract(e.data_content, '$.tool') IN ('image_generate', 'image_edit', 'prepare_presentation_image'))
       AND NOT EXISTS (SELECT 1 FROM agent_event e WHERE e.conversation_id = agent_conversation.id
-        AND e.run_version = agent_conversation.run_version AND e.event_type <> 'error' AND e.created_at >= ?)`;
+        AND e.run_version = agent_conversation.run_version AND e.event_type NOT IN ('error', 'tool_unknown') AND e.created_at >= ?)`;
     const imageParams = [row.id, row.userId, row.runVersion, imageCutoff, imageCutoff];
-    const imageStatements = [];
-    if (await hasApprovalTables(db)) {
-      imageStatements.push(
-        db.prepare(`UPDATE agent_tool_invocation
-          SET status = 'FAILED', error_message = ?,
-              completed_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
-              updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
-          WHERE conversation_id = ? AND run_version = ? AND status = 'RUNNING'
-            AND EXISTS (SELECT 1 FROM agent_conversation WHERE ${imagePredicate})`)
-          .bind(IMAGE_MESSAGE, row.id, row.runVersion, ...imageParams),
-      );
-    }
-    imageStatements.push(
-      db.prepare(`INSERT INTO agent_event (conversation_id, run_version, event_type, data_content)
-        SELECT id, run_version, 'error', ? FROM agent_conversation WHERE ${imagePredicate}`)
-        .bind(JSON.stringify(IMAGE_MESSAGE), ...imageParams),
-      db.prepare(`UPDATE agent_conversation SET status = 'failed', error_message = ?, cancel_requested = 0,
-        last_completed_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
-        updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE ${imagePredicate}`).bind(IMAGE_MESSAGE, ...imageParams),
-    );
-    const imageResults = await db.batch(imageStatements);
-    if (imageResults.at(-1)?.meta.changes === 1) {
+    if (await closeInterruptedRun(db, row, imagePredicate, imageParams, IMAGE_MESSAGE)) {
       console.warn("agent.run.recovered", {
         conversationId: row.id, runVersion: row.runVersion, reason: "image_stale",
         silentMs: Number.isFinite(updatedMs) ? now - updatedMs : null, runAgeMs: now - startedMs,
@@ -140,30 +167,9 @@ export async function recoverStaleImageRun(
         )
     )
     AND NOT EXISTS (SELECT 1 FROM agent_event e WHERE e.conversation_id = agent_conversation.id
-      AND e.run_version = agent_conversation.run_version AND e.event_type <> 'error' AND e.created_at >= ?)`;
+      AND e.run_version = agent_conversation.run_version AND e.event_type NOT IN ('error', 'tool_unknown') AND e.created_at >= ?)`;
   const generalParams = [row.id, row.userId, row.runVersion, generalCutoff, imageWindowCutoff, generalCutoff];
-  const generalStatements = [];
-  if (await hasApprovalTables(db)) {
-    generalStatements.push(
-      db.prepare(`UPDATE agent_tool_invocation
-        SET status = 'FAILED', error_message = ?,
-            completed_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
-            updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
-        WHERE conversation_id = ? AND run_version = ? AND status = 'RUNNING'
-          AND EXISTS (SELECT 1 FROM agent_conversation WHERE ${generalPredicate})`)
-        .bind(GENERAL_MESSAGE, row.id, row.runVersion, ...generalParams),
-    );
-  }
-  generalStatements.push(
-    db.prepare(`INSERT INTO agent_event (conversation_id, run_version, event_type, data_content)
-      SELECT id, run_version, 'error', ? FROM agent_conversation WHERE ${generalPredicate}`)
-      .bind(JSON.stringify(GENERAL_MESSAGE), ...generalParams),
-    db.prepare(`UPDATE agent_conversation SET status = 'failed', error_message = ?, cancel_requested = 0,
-      last_completed_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
-      updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE ${generalPredicate}`).bind(GENERAL_MESSAGE, ...generalParams),
-  );
-  const generalResults = await db.batch(generalStatements);
-  const recovered = generalResults.at(-1)?.meta.changes === 1;
+  const recovered = await closeInterruptedRun(db, row, generalPredicate, generalParams, GENERAL_MESSAGE);
   if (recovered) {
     console.warn("agent.run.recovered", {
       conversationId: row.id, runVersion: row.runVersion, reason: "general_stale",

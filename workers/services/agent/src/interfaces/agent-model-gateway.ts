@@ -1,4 +1,11 @@
+export interface AgentModelContext {
+  window: number;
+  output: number;
+  semantic: boolean;
+}
+
 export interface AgentModelEndpoint {
+  context?: AgentModelContext;
   providerId: number;
   baseUrl: string;
   apiKey: string;
@@ -17,5 +24,6 @@ export interface AgentModelEnvironment {
   AGENT_MODEL_BASE_URL?: string;
   AGENT_MODEL_API_KEY?: string;
   AGENT_MODEL_NAME?: string;
+  AGENT_MODEL_CONTEXT?: string;
   AGENT_MODEL_API_STYLE?: string;
 }

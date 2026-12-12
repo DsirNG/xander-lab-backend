@@ -235,7 +235,7 @@ test("Agent get_blog_post, update_blog_draft, and query_media_assets operate own
         code: 200,
         data: {
           id: 140,
-          title: "原草稿标题",
+          title: "原草稿标题", bodyVersion: "a".repeat(32), offset: 0, nextOffset: null, totalChars: 80,
           summary: "原摘要",
           content: "## 01 | 第一节\n\n![配图](https://api.dinqor.cn/api/public/blog/media/42/2026/12/a.png)",
           category: "ai",
@@ -250,7 +250,7 @@ test("Agent get_blog_post, update_blog_draft, and query_media_assets operate own
         code: 200,
         data: {
           id: 140,
-          title: "更新后标题",
+          title: "更新后标题", bodyEditApplied: 1,
           summary: "更新摘要",
           category: "ai",
           coverImage: "https://api.dinqor.cn/api/public/blog/media/42/2026/12/cover.png",
@@ -305,10 +305,12 @@ test("Agent get_blog_post, update_blog_draft, and query_media_assets operate own
   const updated = await service.execute(42, "update_blog_draft", {
     postId: 140,
     title: "更新后标题",
-    content: "## 01 | 更新后正文",
+    bodyVersion: loaded.data.draft.bodyVersion, before: "## 01 | 第一节", after: "## 01 | 更新后正文",
     tags: ["AI", "专栏"],
   });
   assert.equal(updated.data.draft.id, 140);
+  assert.equal(received[1].body.content, undefined);
+  assert.deepEqual(received[1].body.bodyEdit, { version: 1, bodyVersion: "a".repeat(32), before: "## 01 | 第一节", after: "## 01 | 更新后正文" });
   assert.match(updated.answer, /博客草稿已原地更新：更新后标题（文章 #140）/);
 
   const media = await service.execute(42, "query_media_assets", { scope: "agent_generated", keyword: "反差", limit: 5 });

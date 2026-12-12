@@ -38,6 +38,14 @@ export const businessNotices: Record<string, string> = Object.fromEntries(`
 管理员密码验证失败|Admin password verification failed
 请选择要查看的密钥字段|Select a secret field to view
 消息 ID 无效|Invalid message ID
+对话已变化或包含工具执行记录，请刷新后使用分支编辑|The conversation changed or contains tool records. Refresh and edit in a new branch.
+轮次标识无效|Invalid turn identifier
+轮次无效|Invalid run version
+草稿请求缺少幂等标识|Missing draft request idempotency key
+系列计划请求缺少幂等标识|Missing series request idempotency key
+停止请求与当前轮次不匹配，请刷新后重试|The stop request is for another turn. Refresh and try again.
+工具执行状态已变化，请先核对执行记录|Tool execution changed. Check its records before continuing.
+工具执行结果暂时无法确认，请先核对操作记录，避免重复操作。|Tool outcome is unconfirmed. Check the activity log before trying again.
 对话正在执行中，请先停止后再编辑|Conversation is running; stop it before editing
 消息不存在|Message not found
 请输入有效域名（国际化域名请使用 Punycode）|Enter a valid domain name; use Punycode for internationalized domains
@@ -444,6 +452,7 @@ emit_artifact 的每个文件都需要 path 和非空 content|Each emit_artifact
 附件服务尚未配置|The attachment service is not configured
 智能体模型尚未配置，请在管理后台配置 Agent 模型|The Agent model is not configured. Configure it in the admin console
 智能体模型尚未配置|The Agent model is not configured
+上下文超过模型容量，请缩小问题范围或减少附件|The context exceeds the model capacity. Narrow your request or remove attachments
 模型返回内容过长，请缩小问题范围|The model response is too long. Please narrow your question
 当前一次仅支持一个已注册工具调用|Only one registered tool call is supported at a time
 模型返回的工具参数格式不正确|The model returned invalid tool arguments
@@ -948,6 +957,29 @@ AI 回复提示词长度不能超过 1000 个字符|The AI reply prompt must not
 更新草稿需要有效的文章 ID（postId）|Updating a draft requires a valid article ID (postId)
 更新草稿时至少需要提供一个修改字段|Provide at least one field to update the draft
 文章标题不能为空且不超过 300 个字符|The article title is required and must not exceed 300 characters
+分段参数无效|Invalid article segment parameters
+查找片段无效|Invalid search text
+内容服务未提供可编辑版本，禁止覆盖原文|No editable revision is available. The original article was not overwritten.
+未收到正文编辑回执，请核实当前文章|Article update not confirmed. Check the current revision.
+禁止直接覆盖全文|Direct replacement of the entire article is not allowed
+恢复上一版正文需要用户审批|Restoring the previous article body requires your approval
+请先用 get_blog_post 获取正文版本和原文片段|Use get_blog_post to read the body version and original text first
+恢复正文不能同时修改其他字段|Restore the article body separately from other edits
+请提交唯一的原文片段 before 和替换文本 after，不能整篇覆盖|Provide a unique original passage (before) and replacement text (after), not the entire article
+当前没有该工具组|This tool group is unavailable
+当前工具组中没有该工具|This tool is not available in the selected group
+文章分段参数错误|Invalid article segment request
+正文版本不可用，请重新读取文章|The article revision is unavailable. Read the article again.
+文章分段范围或查找文本无效|Invalid article range or search text
+文章分段起点超出正文|The segment starts beyond the article body
+没有找到指定正文片段|The requested passage was not found
+正文编辑参数无效|Invalid article edit
+正文已变化，请重新读取后再修改|The article has changed. Read it again before editing.
+请提供需要替换的唯一原文片段及新文本|Provide a unique original passage and its replacement
+原文片段不存在或不唯一，请重新读取并补充相邻文字|The passage is missing or ambiguous. Read it again and include adjacent text.
+局部编辑不能清空文章|A local edit cannot clear the article
+禁止同时提交局部编辑和完整正文|Submit either a local edit or the full article, not both
+正文版本冲突，请重新读取后再修改|Article revision conflict. Read the article again before editing.
 更新后的文章正文不能为空|The updated article content must not be empty
 图片或封面文件大小超出微信公众号接口限制|The image or cover file size exceeds the WeChat Official Account API limit
 图片格式或尺寸不符合微信公众号接口要求|The image format or dimensions do not meet WeChat Official Account API requirements

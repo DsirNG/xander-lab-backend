@@ -26,6 +26,7 @@
     // Cross-account Worker hosted on dinqor-web (profile: aural-target).
     "CONTENT_AUTOMATION_SERVICE_URL": "https://dinqor-content-automation.dinqor-web.workers.dev"
   },
+  "triggers": { "crons": ["* * * * *"] },
   "queues": {
     "producers": [{ "binding": "AGENT_RUNS", "queue": "dinqor-agent-runs" }],
     // Deliver immediately: a turn should not wait for a batch window before it starts.

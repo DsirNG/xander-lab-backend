@@ -228,6 +228,8 @@ test("AgentRunService exposes audio attachment IDs, invokes transcribe_music, an
       events.push({ id: events.length + 1, eventType, data });
       return events.length;
     },
+    async startToolInvocation() { return true; },
+    async finishToolInvocation() {},
     async saveSpecialMessage(_u, _c, _v, kind, payload) {
       specialMessages.push({ kind, payload });
     },

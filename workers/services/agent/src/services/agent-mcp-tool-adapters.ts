@@ -8,14 +8,13 @@ export function createMcpApprovalTool(
   userId: number,
   conversationId: number,
   runVersion: number,
-  charge: () => Promise<void>,
   onApproval: (eventId: number, approval: unknown) => void,
+  leaseOwner?: string,
 ): AgentTool {
   return {
     definition: () => ({ name: definition.fullName, description: definition.description, parameters: definition.inputSchema, readOnly: false }),
-    execute: async (_context, args) => {
-      await charge();
-      const approval = await approvals.requestRemoteTool(userId, conversationId, runVersion, definition, args);
+    execute: async (context, args) => {
+      const approval = await approvals.requestRemoteTool(userId, conversationId, runVersion, definition, args, context.invocationId, leaseOwner);
       onApproval(approval.eventId, approval.approval);
       return { ok: true, data: approval.approval };
     },

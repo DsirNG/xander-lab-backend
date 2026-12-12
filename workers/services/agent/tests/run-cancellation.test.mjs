@@ -223,11 +223,12 @@ test('a run version is leased by exactly one executor and the next claim resets 
     sql.exec("UPDATE agent_conversation SET status='ready' WHERE id=7");
     const v1 = await repository.claimTurn(42, 7, 'lease me', []);
     assert.equal(v1, 4);
-    assert.equal(await repository.claimRunLease(42, 7, v1), true);
+    assert.equal(await repository.claimRunLease(42, 7, v1, 'owner-1'), true);
     assert.equal(await repository.claimRunLease(42, 7, v1), false);
     assert.equal(await repository.claimRunLease(99, 7, v1), false);
 
-    await repository.finishTurn(42, 7, v1, 'done');
+    await assert.rejects(repository.finishTurn(42, 7, v1, 'missing owner'));
+    await repository.withLease('owner-1').finishTurn(42, 7, v1, 'done');
     const v2 = await repository.claimTurn(42, 7, 'next turn', []);
     assert.equal(v2, v1 + 1);
     assert.equal(await repository.claimRunLease(42, 7, v2), true);

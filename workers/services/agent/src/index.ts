@@ -120,6 +120,14 @@ export default {
     if (ossSmokeTest) return ossSmokeTest;
     return agentService.fetch(request, env, context);
   },
+  async scheduled(_event: unknown, env: AgentEnvironment): Promise<void> {
+    const resolved = await resolveRuntimeSettings(env, "agent");
+    const graph = createAgentRunGraph(resolved);
+    await Promise.all([
+      graph.runService.redispatchPending(createAgentRunDispatcher(resolved)),
+      graph.runService.flushModelCharges(),
+    ]);
+  },
   async queue(batch: AgentRunQueueBatchLike, env: AgentEnvironment, context: WorkerExecutionContextLike): Promise<void> {
     await consumeAgentRuns(batch, env, context);
   },

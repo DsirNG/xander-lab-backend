@@ -1,6 +1,6 @@
 import type { D1Binding } from "@dinqor/worker-runtime";
 import type {
-  BlogManagementPage, BlogManagementRepository, BlogManagementStats, BlogPublishRhythm,
+  BodyChange, BlogManagementPage, BlogManagementRepository, BlogManagementStats, BlogPublishRhythm,
   ManagedBlogPost, ManagedPlatformSync,
 } from "../interfaces/blog-management-repository.js";
 
@@ -27,7 +27,9 @@ const SYNC_KIND: Record<string, ManagedPlatformSync["kind"]> = {
   wechat_mp: "draft",
 };
 
-const SELECT = `SELECT p.id, p.title, p.summary, p.content_inline AS contentInline,
+const selectPost = (includePrevious: boolean) => `SELECT p.body_version AS bodyVersion,
+  ${includePrevious ? "p.previous_body_inline AS previousBodyInline, p.previous_body_key AS previousBodyKey," : ""}
+  p.id, p.title, p.summary, p.content_inline AS contentInline,
   p.content_object_key AS contentObjectKey, p.category_id AS category, c.name AS categoryName,
   p.cover_image AS coverImage, p.user_id AS userId, p.author, p.published_at AS date,
   p.published_at AS publishedAt, p.read_time AS readTime, p.tips, p.views, p.status,
@@ -43,6 +45,8 @@ const SELECT = `SELECT p.id, p.title, p.summary, p.content_inline AS contentInli
   (SELECT GROUP_CONCAT(t.name, ',') FROM blog_post_tag pt JOIN blog_tag t ON t.id = pt.tag_id
     WHERE pt.post_id = p.id) AS tagsRaw
   FROM blog_post p LEFT JOIN blog_category c ON c.id = p.category_id`;
+
+const SELECT = selectPost(false);
 
 /** 同一平台只保留最新一条成功记录，避免历史记录把徽标撑成多条。 */
 function platformSync(records: string | null): ManagedPlatformSync[] {
@@ -90,7 +94,7 @@ export class D1BlogManagementMapper implements BlogManagementRepository {
   }
 
   async findById(postId: number): Promise<ManagedBlogPost | null> {
-    const row = await this.db.prepare(`${SELECT} WHERE p.id = ?`).bind(postId).first<ManagedRow>();
+    const row = await this.db.prepare(`${selectPost(true)} WHERE p.id = ?`).bind(postId).first<ManagedRow>();
     return row ? map(row) : null;
   }
 
@@ -122,7 +126,8 @@ export class D1BlogManagementMapper implements BlogManagementRepository {
     return { records: rows.results.map(map), total, current: page, size, pages, hasMore: page < pages };
   }
 
-  async update(userId: number, postId: number, patch: Record<string, string | number | null>, tags?: string[]): Promise<boolean> {
+  async update(userId: number, postId: number, patch: Record<string, string | number | null>, tags?: string[],
+    bodyChange?: BodyChange): Promise<boolean> {
     const columns: Record<string, string> = {
       title: "title", summary: "summary", categoryId: "category_id", coverImage: "cover_image",
       contentInline: "content_inline", contentObjectKey: "content_object_key", readTime: "read_time",
@@ -134,16 +139,26 @@ export class D1BlogManagementMapper implements BlogManagementRepository {
       sets.push(`${column} = ?`);
       values.push(patch[field]);
     }
+    // SQLite evaluates every RHS against the old row. Snapshot and body swap are one CAS.
+    if (bodyChange) {
+      sets.push("body_version = ?", `previous_body_inline = ${bodyChange.keepPrevious ? "content_inline" : "NULL"}`,
+        `previous_body_key = ${bodyChange.keepPrevious ? "content_object_key" : "NULL"}`);
+      values.push(bodyChange.next);
+    }
     sets.push("updated_at = ?");
     values.push(new Date().toISOString(), postId, userId);
-    const statements = [this.db.prepare(`UPDATE blog_post SET ${sets.join(", ")} WHERE id = ? AND user_id = ?`)
+    if (bodyChange) values.push(bodyChange.expected);
+    const statements = [this.db.prepare(`UPDATE blog_post SET ${sets.join(", ")} WHERE id = ? AND user_id = ?${bodyChange ? " AND body_version = ?" : ""}`)
       .bind(...values)];
     if (tags !== undefined) {
-      statements.push(this.db.prepare("DELETE FROM blog_post_tag WHERE post_id = ?").bind(postId));
+      // A failed compare-and-swap is not a SQL error. Guard *every* later statement in the batch.
+      const guard = `EXISTS (SELECT 1 FROM blog_post WHERE id = ? AND user_id = ?${bodyChange ? " AND body_version = ?" : ""})`;
+      const scope = bodyChange ? [postId, userId, bodyChange.next] : [postId, userId];
+      statements.push(this.db.prepare(`DELETE FROM blog_post_tag WHERE post_id = ? AND ${guard}`).bind(postId, ...scope));
       for (const name of tags) {
-        statements.push(this.db.prepare("INSERT OR IGNORE INTO blog_tag(name) VALUES (?)").bind(name));
+        statements.push(this.db.prepare(`INSERT OR IGNORE INTO blog_tag(name) SELECT ? WHERE ${guard}`).bind(name, ...scope));
         statements.push(this.db.prepare(`INSERT OR IGNORE INTO blog_post_tag(post_id, tag_id)
-          SELECT ?, id FROM blog_tag WHERE name = ?`).bind(postId, name));
+          SELECT ?, id FROM blog_tag WHERE name = ? AND ${guard}`).bind(postId, name, ...scope));
       }
     }
     const results = await this.db.batch(statements);

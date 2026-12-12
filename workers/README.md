@@ -224,9 +224,10 @@ pause/resume/edit and reminder pause/resume use owner-projected Content HTTPS
 calls; plan cancellation/deletion and reminder deletion require approval.
 `delegate_subtask` uses only owner-scoped read-only tools and returns bounded
 findings to a parent synthesis call. Child and synthesis model usage are billed
-separately. SSE disconnects do not cancel model execution while the Worker
-invocation remains alive, and D1 events can be replayed after reconnect; a
-runtime-terminated run is not automatically requeued.
+separately. Disconnecting SSE does not cancel a turn. With `AGENT_RUNS` bound,
+the Agent queue consumer owns execution and a scheduled handler re-dispatches
+missed deliveries. Recovery uses D1 checkpoints, never a blind replay of writes.
+An inline turn has no queue recovery. See the [Agent rollout and recovery notes](services/agent/migrations/README.md#turn-recovery-and-metering).
 The deployment needs the same
 `JWT_SECRET` as Core, a private Core URL/token, and a Content Automation
 URL/token. Core supplies decrypted managed model candidates only over the
@@ -505,14 +506,166 @@ all services. No translation service or additional network request is used.
 ## Agent message streaming contract
 
 Web and WeChat clients submit new turns through `POST /api/agent/conversations/:id/messages/stream`.
-After owner authentication and the durable turn claim, the response immediately emits an
-`accepted` SSE event containing `runVersion`, followed by persisted run events. Model setup
-and generation do not delay the acknowledgement. SSE comments provide a 15-second heartbeat;
-terminal events close the response before billing/cleanup finishes. WeChat reads UTF-8 chunks
-incrementally through `onChunkReceived`; H5 uses Fetch ReadableStream. Existing running turns
-and interrupted streams recover via one owner-scoped snapshot and WebSocket event replay,
-without replaying the POST. The legacy non-streaming `/messages` endpoint remains synchronous
-for compatibility and is not the interactive client transport.
+Clients generate `clientTurnId` before sending (16–100 letters, digits, `_` or `-`).
+The optional ID is unique per conversation and returned by its owner-only detail endpoint.
+A duplicate submission is a conflict, not a second turn. After the durable claim the stream
+emits `accepted` with `runVersion`; generation does not delay this acknowledgement.
+`POST /cancel` takes `{ runVersion }`, `{ clientTurnId }` or both, relative to that
+conversation. Both must match when supplied. An obsolete target or an unscoped stop on
+`runVersion > 1` returns 409. Use the acknowledged version, not a client-side turn count.
+
+SSE comments provide a 15-second heartbeat. Web reconnects from an owner snapshot and
+`GET /events?runVersion=…&afterEventId=…` (`Last-Event-ID` takes precedence). Full pages
+of 100 are drained immediately; a terminal status triggers a final drain. An approval
+pause is not a new turn. WeChat reads UTF-8 chunks via `onChunkReceived` and H5 uses
+Fetch ReadableStream; the mini-program retains WebSocket replay for existing turns.
+Clients reconcile interrupted submissions without replaying the POST. The non-streaming
+`/messages` endpoint remains synchronous. Usage is metered at each model response, not
+when a tool handler closes the stream. A missed Core acknowledgement is retried separately.
+
+Web edits use `POST /fork` with `{ messageId, requestId, content }`, then send the replacement
+on the returned branch. A retry reuses the branch key. The source remains untouched on a
+failed submission. Only the prefix, its result events and remapped summary anchors are copied;
+approval authority and execution leases are not. Legacy `/rewind` archives plain-text history
+before editing and returns 409 on conflicting turns or a tail containing tool/approval records.
+
+### Agent context and memory (Agent D1 migration `0028`)
+
+`AGENT_MODEL_CONTEXT` is an optional Agent runtime setting, a JSON map by **exact model name**
+for both Core-managed and local candidates. `*` supplies inherited defaults. Example (not a
+provider specification):
+
+```json
+{"*":{"window":128000,"output":8192,"semantic":false},"small-editor":{"window":32768,"output":4096,"semantic":true}}
+```
+
+- The example wildcard values are the built-in defaults. Window range: 4,096–2,000,000;
+  output range: 256–half the window. Missing/invalid output falls back to the smaller of
+  8,192 and one quarter of the window. Invalid JSON uses built-in defaults. Configure
+  actual provider limits before rollout. No tokens or URLs belong in this setting.
+- Conversation, continuation, delegated, approval and reflection requests account for
+  instructions, tool schemas, history, text, attachments, calls and observations. Background
+  learning uses the same estimator. Dedicated image/audio generation and transcription
+  are separate tool protocols. Input ceiling = window minus output and 5% safety margin.
+  At 85% of that ceiling project stale results and remove old attachments. Under pressure
+  compact executed arguments and omit disposable history before reducing the latest result.
+  System instructions, the user goal, original call/result IDs, uncertainty and unfinished
+  plan items are protected. Nothing rewrites pending calls or execution journals. Candidates
+  start from the same original input; an irreducible overrun skips that candidate before fetch.
+- `agent.model.context` reports numerical estimates before/after projection, the raw
+  breakdown, correction factor, ceiling and provider usage. `agent.model.timing` reports
+  upstream latency; `agent.context.compaction` reports compression mode, sizes and elapsed
+  time. The estimate is **not** a tokenizer: weighted Latin/CJK and approximate image/PDF
+  costs are adjusted using a bounded moving average (25% weight, sample ratio 0.9–2,
+  per provider/model/protocol, at most 128 in-memory entries per isolate). Cold starts
+  reset calibration. Only provider usage is billable. No prompt content is logged here.
+- Rolling history uses the first candidate's calibrated token budget as well as legacy
+  count/character caps. Rules pin the initial goal and prioritize explicit user constraints
+  over generic numbered messages. Optional semantic extraction is **off by default**:
+  enabling it authorizes one extra, separately metered request per automatic compression
+  (`compaction:<last covered message ID>`, 5 s request deadline, at most 1,536 output tokens).
+  Only archived text and the previous summary are supplied. No tools, search, attachments,
+  or recursion. The four arrays `goals`, `constraints`, `decisions`, `pending` must contain
+  verbatim user excerpts. Bad, empty, ungrounded or unavailable output falls back to rules.
+  An archived statement is never proof of approval or a successful action.
+- `recall_history` searches prior raw messages and answers on the owned branch only, using a
+  literal keyword (100 characters max, up to six 520-character excerpts). It is not offered
+  to delegated agents. Excerpts go to the main model as untrusted observations, not into
+  result cards or durable receipts. They can still appear if quoted in a final answer.
+  A legacy conversation without a summary keeps its first request and most recent messages
+  within the 40-row read limit; intervening text remains searchable, not silently deleted.
+- Explicit saved memories (including legacy entries and portrait references) remain global
+  to their owner. New automatic reflections and quiz weaknesses stay in their source branch
+  (40 topics max); duplicates or older updates cannot overwrite newer corrections. Explicit
+  writes take precedence and clear conflicting local inferences. Rewinding removes local
+  memories tied to removed user messages. A fork receives no inferred memories from its parent.
+
+Owner API: `GET /api/agent/conversations/{id}/context` and `POST` at the same path.
+The Web and mini-program **+ → Conversation context** sheet loads on demand. `usage` is
+nullable and describes the **last main call**, not the next request or a live bill; `actual`
+can be null. Auxiliary calls do not replace it. `summary`, `coversUntilId`, `busy`,
+`canCompact` and `compacted` describe the archive. POST uses rules only and preserves all
+raw rows and the latest exchange. Active turns/approvals or lost snapshot races return 409;
+no work is a successful no-op. There is no shared-link context API.
+
+#### Agent task reliability and the article edit contract
+
+**Rollout order:** apply Content Automation migration `0023_article_body_revision.sql`
+(on the Content account, not Agent D1), deploy the compatible Content service, then
+roll out Agent with its existing `0025`–`0028` migrations. Do not run old, unguarded
+writers alongside version-aware writers. No new secrets or paid model settings are needed.
+
+- `get_blog_post` calls the owner-scoped `GET /api/blog/posts/mine/{id}?edit=v1`.
+  `offset` and `nextOffset` are UTF-16 positions in stored text, not rendered or signed HTML.
+  `limit` is 2–4,000 units (default 2,000); optional `locate` searches at or after the offset.
+  A shorter latest tool observation can retain a 384-unit excerpt with a corrected cursor.
+  An ID-only receipt is **not** a readable draft. Re-read before editing.
+- `update_blog_draft` can change metadata without rewriting the body. Body edits require
+  `postId`, `bodyVersion`, `before` (unique exact passage, up to 4,000 units) and `after`
+  (literal replacement, up to 12,000 units). The mapper sends `bodyEdit: { version: 1,
+  bodyVersion, before, after }` on the existing owner PUT. Unversioned model `content`
+  is rejected. A missing/ambiguous passage or stale revision returns 409. Re-read and
+  re-evaluate the user's request; do not retry a write upon an uncertain receipt.
+- `restorePrevious: true` is a separate approval for the exact article and body version.
+  Recovery restores **one previous body**, not metadata. A normal full-body editor save
+  invalidates it. The editor's normal GET and full-content PUT contracts remain available.
+- The tool catalog is filtered by plugin grants, then projected by task and first-candidate
+  budget. `load_tools` can request an eligible group (and optionally prioritize a single
+  tool) for the **next** step. Loading is not an approval. Hidden calls are rejected before
+  the batch starts. Resumes revalidate checkpointed calls against current permissions.
+  A very large schema, attachment, or pinned history may still need a larger model.
+- Repeated user statements retain their latest position. Rules coalesce a limited set of
+  clear standalone corrections (budget, deadline, language and article publication), not
+  unrelated project facts. Incomplete or stale semantic excerpts fall back to rules. This
+  is not a general natural-language contradiction solver; archives never grant permission.
+
+#### Repeatable offline acceptance
+
+From `workers/services/agent`, run `pnpm eval:offline`. The same test files also run in
+`pnpm check` from `workers`. The local tests use in-memory SQLite, fake storage and model
+streams. No provider configuration, production account or real publication is needed.
+
+| Check | Evidence required |
+| --- | --- |
+| `BUD-01`, `BUD-02` | Cold greeting fits 4,096–128,000 windows on Chat and Responses; large optional skill/memory context is bounded. |
+| `ROUTE-01`–`04` | A missing capability can be loaded; blocked tools stay blocked; mixed workflows retain their tools; undeclared writes cannot run. |
+| `EDIT-01`–`03` | A usable segment reaches the model; 61,000/110,000-character bodies preserve untouched text; duplicate/stale writes, rejection and approval races are covered. |
+| `CMP-01`, `CMP-02` | Three facts remain in actual outbound request bodies after 25/85 turns. This measures model input, not its understanding. |
+| Compaction, recovery and approval suites | Latest correction, negation, uncertain writes, idempotency, lease recovery and approval continuity. |
+
+With the default service graph, a fresh `你好` request went from 39 function schemas and
+16,557 estimated input tokens (Responses) to 4 schemas and 2,297 (Chat: 2,296). This
+is a cold-start estimator comparison, **not** a measured bill or network latency.
+`evals/scenarios.json` remains the separate staging quality checklist; offline checks do
+not certify live model behavior, external delivery, or every veto scenario.
+
+#### Offline comparison
+
+From `workers/services/agent`, run:
+
+```sh
+node --no-warnings --experimental-transform-types --import ./tests/support/register.mjs --test tests/context-engine.test.ts tests/context-storage.test.ts tests/compaction.test.ts
+```
+
+`tests/support/context-benchmark.ts` replays deterministic proofreading turns. Baseline:
+`agent-compaction.ts` at `6908dbf7`, same estimator and corpus. Each row sums projected
+history input over **all** requests; no constant system/schema, output, cache discounts or
+provider prices. The three distinct constraints were inserted at turns 1, 33 and 77.
+Local elapsed times include the measurement loop (Node 24, median of nine runs after one
+warm-up, whole milliseconds); they are not network latency or a guaranteed speedup.
+
+| Turns | Baseline → new estimated input | Facts retained | Total local ms |
+| --- | ---: | ---: | ---: |
+| 100 | 1,052,195 → 955,042 | 3/3 → 3/3 | 3 → 4 |
+| 300 | 4,166,662 → 3,145,234 | 2/3 → 3/3 | 10 → 13 |
+| 500 | 7,287,962 → 5,337,334 | 2/3 → 3/3 | 18 → 22 |
+
+A separate 12-step tool simulation (32,768 window, 4,096 reserved output) compares
+uncapped input to the projection: 1,420,074 → 232,074 cumulative estimated tokens,
+20,401 peak after projection, 7 ms total local preparation. All 12 call IDs stayed paired
+and the target post ID survived. Uncapped requests are hypothetical, not actual charges.
+The long replay measures **rule mode**; semantic behavior is tested with synthetic streams,
+not a quality or billing claim for any deployed provider.
 
 ### Request latency diagnostics
 

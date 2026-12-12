@@ -87,19 +87,34 @@ export class ContentAgentToolsMapper implements AgentContentToolsPort {
   async getBlogPost(userId: number, args: Record<string, unknown>): Promise<AgentContentQueryResult> {
     const postId = safeInt(args.postId, 0, Number.MAX_SAFE_INTEGER);
     if (!postId) throw new AgentContentContractError(400, "文章 ID 无效");
-    const response = await this.call(`/api/blog/posts/mine/${postId}`, userId, "GET", undefined, 10_000);
+    const query = new URLSearchParams({ edit: "v1" });
+    for (const key of ["offset", "limit"] as const) {
+      if (args[key] === undefined) continue;
+      if (!Number.isSafeInteger(args[key]) || Number(args[key]) < (key === "offset" ? 0 : 2)
+          || Number(args[key]) > (key === "offset" ? 2097152 : 4000)) throw new AgentContentContractError(400, "分段参数无效");
+      query.set(key, String(args[key]));
+    }
+    if (args.locate !== undefined) {
+      if (typeof args.locate !== "string" || !args.locate.trim() || args.locate.length > 120) throw new AgentContentContractError(400, "查找片段无效");
+      query.set("locate", args.locate);
+    }
+    const response = await this.call(`/api/blog/posts/mine/${postId}?${query}`, userId, "GET", undefined, 10_000);
     const post = mutationData(response, "文章详情查询失败");
     const summaryRow = postRecord(post);
-    const content = typeof post.content === "string" ? post.content : "";
-    const answer = `已读取文章 #${summaryRow.id}《${summaryRow.title || "未命名文章"}》（状态：${summaryRow.status}；正文 ${content.length} 字；封面：${summaryRow.hasCover ? "已配置" : "未配置"}）。`;
+    if (!post.bodyVersion || post.id !== postId || typeof post.content !== "string" || post.content.length > 4000) {
+      throw new AgentContentContractError(409, "内容服务未提供可编辑版本，禁止覆盖原文");
+    }
+    const content = post.content;
+    const answer = `已读取文章 #${summaryRow.id}《${summaryRow.title || "未命名文章"}》（状态：${summaryRow.status}；本段 ${content.length} 字，全文 ${post.totalChars} 字；封面：${summaryRow.hasCover ? "已配置" : "未配置"}）。`;
     return {
       data: {
         ok: true,
         postId: summaryRow.id,
         draft: {
           ...summaryRow,
-          categoryId: text(post.category),
-          content,
+          categoryId: text(post.category), tags: post.tags,
+          bodyVersion: post.bodyVersion, canRestore: post.canRestore,
+          offset: post.offset, nextOffset: post.nextOffset, totalChars: post.totalChars, content,
         },
         posts: [summaryRow],
       },
@@ -359,12 +374,12 @@ export class ContentAgentToolsMapper implements AgentContentToolsPort {
       tags: rawTags?.length ? rawTags : undefined,
       coverImage: normalizeBlogCoverImage(args.coverImage),
       publish: false,
-    }, 15_000);
+    }, 15_000, requestId);
     const post = mutationData(response, "博客草稿保存失败");
     return { data: { ok: true, draft: post, postId: post.id, status: "draft" }, answer: `博客草稿已保存：${post.title || title}（文章 #${post.id}）。` };
   }
 
-  async updateBlogDraft(userId: number, args: Record<string, unknown>): Promise<AgentContentQueryResult> {
+  async updateBlogDraft(userId: number, args: Record<string, unknown>, requestId?: string): Promise<AgentContentQueryResult> {
     const postId = safeInt(args.postId, 0, Number.MAX_SAFE_INTEGER);
     if (!postId) throw new AgentContentContractError(400, "文章 ID 无效");
     const payload: Record<string, unknown> = {};
@@ -374,8 +389,10 @@ export class ContentAgentToolsMapper implements AgentContentToolsPort {
     if (typeof args.summary === "string") {
       payload.summary = args.summary.trim().slice(0, 2000);
     }
-    if (typeof args.content === "string" && args.content.trim()) {
-      payload.content = args.content.trim();
+    if (args.content !== undefined) throw new AgentContentContractError(400, "禁止直接覆盖全文");
+    if (args.bodyVersion !== undefined) {
+      payload.bodyEdit = { version: 1, bodyVersion: args.bodyVersion,
+        before: args.before, after: args.after, restorePrevious: args.restorePrevious };
     }
     if (args.categoryId !== undefined) {
       payload.categoryId = normalizeBlogCategoryId(args.categoryId);
@@ -393,10 +410,13 @@ export class ContentAgentToolsMapper implements AgentContentToolsPort {
     if (Object.keys(payload).length === 0) {
       throw new AgentContentContractError(400, "更新博客草稿时至少提供一个修改字段");
     }
-    const response = await this.call(`/api/blog/posts/${postId}`, userId, "PUT", payload, 15_000);
+    const response = await this.call(`/api/blog/posts/${postId}`, userId, "PUT", payload, 15_000, requestId);
     const post = mutationData(response, "博客草稿更新失败");
+    if (post.id !== postId || (payload.bodyEdit && post.bodyEditApplied !== 1)) {
+      throw new AgentContentContractError(503, "未收到正文编辑回执，请核实当前文章");
+    }
     return {
-      data: { ok: true, draft: post, postId: post.id, status: postStatus(post.status) },
+      data: { ok: true, draft: postRecord(post), postId: post.id, status: postStatus(post.status) },
       answer: `博客草稿已原地更新：${text(post.title) || text(args.title)}（文章 #${post.id}）。`,
     };
   }
@@ -554,7 +574,7 @@ export class ContentAgentToolsMapper implements AgentContentToolsPort {
     return { data: { ok: true, taskId: id, action: normalizedAction, ...(data ? { reminder: data } : {}) }, answer: hint };
   }
 
-  private async call(path: string, userId: number, method = "GET", body?: unknown, timeoutMs = 5_000): Promise<unknown> {
+  private async call(path: string, userId: number, method = "GET", body?: unknown, timeoutMs = 5_000, idempotencyKey?: string): Promise<unknown> {
     const base = this.env.CONTENT_AUTOMATION_SERVICE_URL?.trim();
     const token = this.env.CONTENT_AUTOMATION_SERVICE_TOKEN;
     if (!base || !token) throw new Error("Content query contract is not configured");
@@ -565,6 +585,7 @@ export class ContentAgentToolsMapper implements AgentContentToolsPort {
     }
     const headers = new Headers({ "x-dinqor-service-token": token, "x-user-id": String(userId) });
     if (body !== undefined) headers.set("content-type", "application/json");
+    if (idempotencyKey) headers.set("idempotency-key", idempotencyKey);
     const request = new Request(url, {
       method,
       headers,

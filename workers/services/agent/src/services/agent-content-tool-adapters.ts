@@ -26,7 +26,7 @@ export function createContentMutationTool(
     definition: () => ({ name: toolName, description: `执行内容操作：${toolName}`, parameters: {}, readOnly: false }),
     execute: async (context, args) => ({
       ok: true,
-      data: await service.execute(userId, toolName, args),
+      data: await service.execute(userId, toolName, args, context.idempotencyKey),
       links: [{ invocationId: context.invocationId }],
     }),
   };

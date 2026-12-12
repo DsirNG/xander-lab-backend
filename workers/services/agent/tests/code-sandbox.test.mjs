@@ -197,6 +197,8 @@ test("run_python executes visual inspect -> scanned PDF edit -> multimodal self-
       events.push({ eventType, data });
       return events.length;
     },
+    async startToolInvocation() { return true; },
+    async finishToolInvocation() {},
     async saveSpecialMessage(_uid, _cid, _rv, kind, payload) {
       savedSpecial.push({ kind, payload });
     },

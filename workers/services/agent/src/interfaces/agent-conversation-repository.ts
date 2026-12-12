@@ -32,7 +32,7 @@ export interface AgentConversationListPage {
 export interface AgentConversationRepository {
   rename(userId: number, conversationId: number, title: string): Promise<AgentConversationRecord | null>;
   fork(userId: number, conversationId: number, messageId: number, key: string, title: string): Promise<AgentConversationRecord | null>;
-  rewind?(userId: number, conversationId: number, messageId: number): Promise<"ok" | "not_found" | "running">;
+  rewind?(userId: number, conversationId: number, messageId: number): Promise<"ok" | "not_found" | "running" | "conflict">;
   createConversation(userId: number, title: string): Promise<AgentConversationRecord | null>;
   listConversations(
     userId: number,

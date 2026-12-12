@@ -26,6 +26,8 @@ test("multiple delegate_subtask calls in one step execute concurrently with isol
       state.events.push({ id, conversationId, runVersion, eventType, data });
       return id;
     },
+    async startToolInvocation() { return true; },
+    async finishToolInvocation() {},
     async saveSpecialMessage() {},
     async finishTurn(_u, conversationId, runVersion, answer) {
       state.conversation.status = "ready";

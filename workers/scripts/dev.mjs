@@ -98,6 +98,7 @@ const agentModelEnvironmentKeys = [
   "AGENT_MODEL_API_KEY",
   "AGENT_MODEL_NAME",
   "AGENT_MODEL_API_STYLE",
+  "AGENT_MODEL_CONTEXT",
 ];
 const agentImageModelEnvironmentKeys = [
   "AGENT_IMAGE_MODEL_BASE_URL",

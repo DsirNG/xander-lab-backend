@@ -110,6 +110,7 @@ export async function handleAgentConversationRequest(
           return apiError(400, "消息 ID 无效");
         }
         const result = await service.rewind(userId, conversationId, body.messageId);
+        if (result.status === "conflict") return apiError(409, "对话已变化或包含工具执行记录，请刷新后使用分支编辑");
         if (result.status === "running") return apiError(409, "对话正在执行中，请先停止后再编辑");
         return result.detail ? success(result.detail) : apiError(404, "消息不存在");
       }

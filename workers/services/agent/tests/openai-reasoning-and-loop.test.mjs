@@ -33,6 +33,8 @@ function createHarness() {
       async recentMessages() {
         return state.messages.filter((m) => !m.kind || ["message", "answer", "compaction"].includes(m.kind));
       },
+      async startToolInvocation() { return true; },
+      async finishToolInvocation() {},
       appendEvent,
       async saveSpecialMessage(_userId, conversationId, runVersion, kind, content) {
         const serialized = typeof content === "string" && ["thought", "reflection", "compaction"].includes(kind)

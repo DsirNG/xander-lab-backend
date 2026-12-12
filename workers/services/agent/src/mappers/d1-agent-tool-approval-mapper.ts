@@ -29,49 +29,46 @@ export class D1AgentToolApprovalMapper implements AgentToolApprovalRepository {
   async createPendingApproval(
     input: PendingAgentApprovalInput,
   ): Promise<{ approval: AgentApprovalRecord; eventId: number } | null> {
+    const token = crypto.randomUUID();
     const results = await this.db.batch([
       this.db.prepare(`
-        UPDATE agent_conversation
-        SET status = 'awaiting_approval', error_message = NULL,
-            updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
-        WHERE id = ? AND user_id = ? AND run_version = ? AND status = 'running' AND cancel_requested = 0
-        RETURNING id
-      `).bind(input.conversationId, input.userId, input.runVersion),
-      this.db.prepare(`
         INSERT INTO agent_tool_invocation (
-          conversation_id, run_version, invocation_id, tool_name, arguments_json, status
+          conversation_id, run_version, invocation_id, tool_name, arguments_json, status, transition_token
         )
-        SELECT ?, ?, ?, ?, ?, 'WAITING_APPROVAL'
-        WHERE EXISTS (
-          SELECT 1 FROM agent_conversation
-          WHERE id = ? AND user_id = ? AND run_version = ? AND status = 'awaiting_approval'
-        )
+        SELECT ?, ?, ?, ?, ?, 'WAITING_APPROVAL', ?
+        WHERE EXISTS (SELECT 1 FROM agent_conversation WHERE id = ? AND user_id = ? AND run_version = ?
+          AND status = 'running' AND cancel_requested = 0 AND run_lease_owner IS ?)
         RETURNING id
-      `).bind(
-        input.conversationId, input.runVersion, input.invocationId, input.toolName, input.argumentsJson,
-        input.conversationId, input.userId, input.runVersion,
-      ),
+      `).bind(input.conversationId, input.runVersion, input.invocationId, input.toolName, input.argumentsJson,
+        token, input.conversationId, input.userId, input.runVersion, input.leaseOwner ?? null),
+      this.db.prepare(`
+        UPDATE agent_conversation SET status = 'awaiting_approval', error_message = NULL, run_lease_owner = NULL,
+          updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+        WHERE id = ? AND user_id = ? AND run_version = ? AND status = 'running' AND cancel_requested = 0
+          AND EXISTS (SELECT 1 FROM agent_tool_invocation WHERE invocation_id = ? AND transition_token = ?)
+        RETURNING id
+      `).bind(input.conversationId, input.userId, input.runVersion, input.invocationId, token),
       this.db.prepare(`
         INSERT INTO agent_approval (
           user_id, conversation_id, run_version, invocation_id, tool_name,
           request_fingerprint, summary_json, status
         )
         SELECT ?, ?, ?, ?, ?, ?, ?, 'PENDING'
-        WHERE EXISTS (SELECT 1 FROM agent_tool_invocation WHERE invocation_id = ?)
+        WHERE EXISTS (SELECT 1 FROM agent_tool_invocation WHERE invocation_id = ? AND transition_token = ?)
         RETURNING ${APPROVAL_COLUMNS}
       `).bind(
         input.userId, input.conversationId, input.runVersion, input.invocationId, input.toolName,
-        input.requestFingerprint, input.summaryJson, input.invocationId,
+        input.requestFingerprint, input.summaryJson, input.invocationId, token,
       ),
       this.db.prepare(`
         INSERT INTO agent_message (
           conversation_id, run_version, role, kind, tool_name, invocation_id, content
         )
         SELECT ?, ?, 'assistant', 'tool_call', ?, ?, ?
-        WHERE EXISTS (SELECT 1 FROM agent_approval WHERE invocation_id = ? AND status = 'PENDING')
+        WHERE EXISTS (SELECT 1 FROM agent_tool_invocation WHERE invocation_id = ? AND transition_token = ?)
       `).bind(
         input.conversationId, input.runVersion, input.toolName, input.invocationId,
-        JSON.stringify({ tool: input.toolName, args: JSON.parse(input.argumentsJson) }), input.invocationId,
+        JSON.stringify({ tool: input.toolName, args: JSON.parse(input.argumentsJson) }), input.invocationId, token,
       ),
       this.db.prepare(`
         INSERT INTO agent_event (conversation_id, run_version, event_type, data_content)
@@ -80,7 +77,7 @@ export class D1AgentToolApprovalMapper implements AgentToolApprovalRepository {
           'approvalId', (SELECT id FROM agent_approval WHERE invocation_id = ?),
           'summary', json(?)
         )
-        WHERE EXISTS (SELECT 1 FROM agent_approval WHERE invocation_id = ? AND status = 'PENDING')
+        WHERE EXISTS (SELECT 1 FROM agent_tool_invocation WHERE invocation_id = ? AND transition_token = ?)
         RETURNING id
       `).bind(
         input.conversationId,
@@ -89,7 +86,7 @@ export class D1AgentToolApprovalMapper implements AgentToolApprovalRepository {
         input.toolName,
         input.invocationId,
         input.summaryJson,
-        input.invocationId,
+        input.invocationId, token,
       ),
     ]);
 
@@ -117,7 +114,9 @@ export class D1AgentToolApprovalMapper implements AgentToolApprovalRepository {
     `).bind(conversationId, userId).first<{ id: number }>();
     if (!owner) return null;
     const rows = await this.db.prepare(`
-      SELECT ${APPROVAL_LIST_COLUMNS}, invocation.status AS invocationStatus
+      SELECT ${APPROVAL_LIST_COLUMNS}, COALESCE((SELECT attempt.status FROM agent_tool_invocation attempt
+        WHERE attempt.parent_invocation_id = invocation.invocation_id ORDER BY attempt.id DESC LIMIT 1),
+        invocation.status) AS invocationStatus
       FROM agent_approval approval
       JOIN agent_tool_invocation invocation ON invocation.invocation_id = approval.invocation_id
       WHERE approval.conversation_id = ? AND approval.user_id = ?
@@ -168,7 +167,7 @@ export class D1AgentToolApprovalMapper implements AgentToolApprovalRepository {
         approvalId, decisionToken, targetStatus),
       this.db.prepare(`
         UPDATE agent_conversation
-        SET status = 'running', cancel_requested = 0,
+        SET status = 'running', cancel_requested = 0, run_lease_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
             updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
         WHERE id = ? AND user_id = ? AND status = 'awaiting_approval'
           AND run_version = (SELECT run_version FROM agent_approval WHERE id = ? AND decision_token = ?)
@@ -236,27 +235,29 @@ export class D1AgentToolApprovalMapper implements AgentToolApprovalRepository {
     return { approval, argumentsJson: invocation.argumentsJson };
   }
 
-  async claimApprovedExecution(userId: number, conversationId: number, approvalId: number): Promise<boolean> {
+  async claimApprovedExecution(userId: number, conversationId: number, approvalId: number, owner: string = crypto.randomUUID()): Promise<boolean> {
     const result = await this.db.prepare(`
       UPDATE agent_tool_invocation
-      SET execution_lease_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+      SET execution_owner = ?, execution_lease_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
       WHERE invocation_id = (
         SELECT invocation_id FROM agent_approval
         WHERE id = ? AND user_id = ? AND conversation_id = ? AND status = 'APPROVED'
       ) AND status = 'RUNNING' AND execution_lease_at IS NULL
-    `).bind(approvalId, userId, conversationId).run();
+        AND EXISTS (SELECT 1 FROM agent_conversation c WHERE c.id = agent_tool_invocation.conversation_id
+          AND c.run_version = agent_tool_invocation.run_version AND c.status = 'running' AND c.cancel_requested = 0)
+    `).bind(owner, approvalId, userId, conversationId).run();
     return result.meta.changes === 1;
   }
 
-  async releaseApprovedExecution(userId: number, conversationId: number, approvalId: number): Promise<void> {
+  async releaseApprovedExecution(userId: number, conversationId: number, approvalId: number, owner?: string): Promise<void> {
     await this.db.prepare(`
       UPDATE agent_tool_invocation
-      SET execution_lease_at = NULL
+      SET execution_lease_at = NULL, execution_owner = NULL
       WHERE invocation_id = (
         SELECT invocation_id FROM agent_approval
         WHERE id = ? AND user_id = ? AND conversation_id = ? AND status = 'APPROVED'
-      ) AND status = 'RUNNING'
-    `).bind(approvalId, userId, conversationId).run();
+      ) AND status = 'RUNNING' AND execution_owner = ?
+    `).bind(approvalId, userId, conversationId, owner ?? null).run();
   }
 
   async completeInvocation(
@@ -269,29 +270,31 @@ export class D1AgentToolApprovalMapper implements AgentToolApprovalRepository {
   ): Promise<number> {
     const resultJson = JSON.stringify(result);
     const eventType = outcome === "UNKNOWN" ? "tool_unknown" : "tool_end";
+    const token = crypto.randomUUID();
     const rows = await this.db.batch([
       this.db.prepare(`
         UPDATE agent_tool_invocation
-        SET status = ?, result_json = ?, error_message = NULL,
+        SET transition_token = ?, status = ?, result_json = ?, error_message = NULL,
             completed_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
             updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
         WHERE invocation_id = ? AND conversation_id = ? AND run_version = ?
-          AND status IN ('RUNNING', 'UNKNOWN')
-          AND EXISTS (SELECT 1 FROM agent_conversation WHERE id = ? AND user_id = ?)
+          AND status = 'RUNNING'
+          AND EXISTS (SELECT 1 FROM agent_conversation c WHERE c.id = ? AND c.user_id = ?
+            AND c.run_version = agent_tool_invocation.run_version AND c.status = 'running' AND c.cancel_requested = 0)
         RETURNING tool_name
-      `).bind(outcome, resultJson, invocationId, conversationId, runVersion, conversationId, userId),
+      `).bind(token, outcome, resultJson, invocationId, conversationId, runVersion, conversationId, userId),
       this.db.prepare(`
         INSERT INTO agent_message (conversation_id, run_version, role, kind, tool_name, invocation_id, content)
         SELECT ?, ?, 'tool', 'tool_result', tool_name, invocation_id, ?
-        FROM agent_tool_invocation WHERE invocation_id = ? AND status = ?
+        FROM agent_tool_invocation WHERE invocation_id = ? AND status = ? AND transition_token = ?
           AND EXISTS (SELECT 1 FROM agent_conversation WHERE id = ? AND user_id = ?)
-      `).bind(conversationId, runVersion, resultJson, invocationId, outcome, conversationId, userId),
+      `).bind(conversationId, runVersion, resultJson, invocationId, outcome, token, conversationId, userId),
       this.db.prepare(`
         INSERT INTO agent_event (conversation_id, run_version, event_type, data_content)
         SELECT ?, ?, ?, json_object('invocationId', ?, 'tool', tool_name, 'result', json(?))
-        FROM agent_tool_invocation WHERE invocation_id = ? AND status = ?
+        FROM agent_tool_invocation WHERE invocation_id = ? AND status = ? AND transition_token = ?
         RETURNING id
-      `).bind(conversationId, runVersion, eventType, invocationId, resultJson, invocationId, outcome),
+      `).bind(conversationId, runVersion, eventType, invocationId, resultJson, invocationId, outcome, token),
     ]);
     if ((rows[0]?.meta?.changes ?? 0) !== 1 || (rows[1]?.meta?.changes ?? 0) !== 1
       || (rows[2]?.meta?.changes ?? 0) !== 1) throw new Error("Agent tool invocation changed before completion");
@@ -314,34 +317,36 @@ export class D1AgentToolApprovalMapper implements AgentToolApprovalRepository {
   ): Promise<number> {
     const status = unknownOutcome ? "UNKNOWN" : "FAILED";
     const eventType = unknownOutcome ? "tool_unknown" : "tool_error";
+    const token = crypto.randomUUID();
     const rows = await this.db.batch([
       this.db.prepare(`
         UPDATE agent_tool_invocation
-        SET status = ?, error_message = ?,
+        SET transition_token = ?, status = ?, error_message = ?,
             completed_at = CASE WHEN ? = 'FAILED'
               THEN strftime('%Y-%m-%dT%H:%M:%fZ', 'now') ELSE completed_at END,
             updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
         WHERE invocation_id = ? AND conversation_id = ? AND run_version = ?
-          AND status IN ('RUNNING', 'UNKNOWN')
-          AND EXISTS (SELECT 1 FROM agent_conversation WHERE id = ? AND user_id = ?)
+          AND status = 'RUNNING'
+          AND EXISTS (SELECT 1 FROM agent_conversation c WHERE c.id = ? AND c.user_id = ?
+            AND c.run_version = agent_tool_invocation.run_version AND c.status = 'running' AND c.cancel_requested = 0)
         RETURNING tool_name
-      `).bind(status, message, status, invocationId, conversationId, runVersion, conversationId, userId),
+      `).bind(token, status, message, status, invocationId, conversationId, runVersion, conversationId, userId),
       this.db.prepare(`
         INSERT INTO agent_message (conversation_id, run_version, role, kind, tool_name, invocation_id, content)
         SELECT ?, ?, 'tool', 'tool_result', tool_name, invocation_id, ?
-        FROM agent_tool_invocation WHERE invocation_id = ? AND status = ?
+        FROM agent_tool_invocation WHERE invocation_id = ? AND status = ? AND transition_token = ?
           AND EXISTS (SELECT 1 FROM agent_conversation WHERE id = ? AND user_id = ?)
       `).bind(
         conversationId, runVersion,
         JSON.stringify({ ok: false, error: message, outcomeUnknown: unknownOutcome }),
-        invocationId, status, conversationId, userId,
+        invocationId, status, token, conversationId, userId,
       ),
       this.db.prepare(`
         INSERT INTO agent_event (conversation_id, run_version, event_type, data_content)
         SELECT ?, ?, ?, json_object('invocationId', ?, 'tool', tool_name, 'error', ?)
-        FROM agent_tool_invocation WHERE invocation_id = ? AND status = ?
+        FROM agent_tool_invocation WHERE invocation_id = ? AND status = ? AND transition_token = ?
         RETURNING id
-      `).bind(conversationId, runVersion, eventType, invocationId, message, invocationId, status),
+      `).bind(conversationId, runVersion, eventType, invocationId, message, invocationId, status, token),
     ]);
     if ((rows[0]?.meta?.changes ?? 0) !== 1 || (rows[1]?.meta?.changes ?? 0) !== 1
       || (rows[2]?.meta?.changes ?? 0) !== 1) throw new Error("Agent tool invocation changed before failure was recorded");

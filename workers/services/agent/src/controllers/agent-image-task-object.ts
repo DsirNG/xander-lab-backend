@@ -16,7 +16,7 @@ export class AgentImageTaskObject {
   }, private readonly env: AgentEnvironment) {}
   private async currentService() {
     const env = await resolveRuntimeSettings(this.env, "agent");
-    return new AgentImageTaskService(this.state.storage, new D1AgentRunMapper(env.DB),
+    return new AgentImageTaskService(this.state.storage, D1AgentRunMapper.forImageTask(env.DB),
       new AgentImageService(new CoreAgentImageModelMapper(env), new OpenAiAgentImageMapper(),
         new ContentAgentMediaMapper(env), new CoreAgentBillingMapper(env), env.AGENT_IMAGE_BATCH_MAX_COUNT));
   }

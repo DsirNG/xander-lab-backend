@@ -58,6 +58,8 @@ const workersOwnedRoutes = [
   { method: "POST", path: "/api/agent/plugins/{key}/install", service: "agent" },
   { method: "PUT", path: "/api/agent/plugins/{key}", service: "agent" },
   { method: "DELETE", path: "/api/agent/plugins/{key}", service: "agent" },
+  { method: "GET", path: "/api/agent/conversations/{id}/context", service: "agent" },
+  { method: "POST", path: "/api/agent/conversations/{id}/context", service: "agent" },
   { method: "POST", path: "/api/agent/conversations/{id}/rewind", service: "agent" },
   { method: "GET", path: "/api/agent/conversations/attachments/{id}/content", service: "agent" },
   { method: "POST", path: "/api/agent/conversations/attachments/{id}/preview", service: "agent" },

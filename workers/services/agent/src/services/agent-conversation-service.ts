@@ -1,3 +1,4 @@
+import { projectToolEvent } from "./agent-tool-projection.js";
 import type {
   AgentConversationListPage,
   AgentConversationRepository,
@@ -70,7 +71,10 @@ export class AgentConversationService {
       this.messages(conversationId, row.userId),
       this.repository.listWorkspaceResults(conversationId, row.userId),
     ]);
-    const workspaceContent = await this.refreshImageContents(row.userId, workspaceResults.map((result) => result.dataContent));
+    const workspaceContent = await this.refreshImageContents(row.userId, workspaceResults.map((result) => {
+      if (result.eventType !== "tool_error" && result.eventType !== "tool_unknown") return result.dataContent;
+      return JSON.stringify(projectToolEvent(result.eventType, JSON.parse(result.dataContent)));
+    }));
     return {
       conversation: this.withUnread(row),
       messages,
@@ -89,7 +93,7 @@ export class AgentConversationService {
   } | null> {
     const row = await this.repository.findSharedConversation(shareToken);
     if (!row) return null;
-    return { conversation: this.withUnread(row), messages: await this.messages(row.id, row.userId) };
+    return { conversation: this.withUnread(row), messages: await this.messages(row.id, row.userId, true) };
   }
 
   async markRead(userId: number, conversationId: number): Promise<AgentConversationRecord | null> {
@@ -110,8 +114,8 @@ export class AgentConversationService {
     return this.repository.disableShare(userId, conversationId);
   }
 
-  private async messages(conversationId: number, userId: number): Promise<unknown[]> {
-    const rows = await this.repository.listMessages(conversationId, userId);
+  private async messages(conversationId: number, userId: number, shared = false): Promise<unknown[]> {
+    const rows = (await this.repository.listMessages(conversationId, userId)).filter(row => !shared || row.kind !== "compaction");
     const attachmentValues = rows.map((row) => {
       let attachments: unknown[] = [];
       if (row.attachmentsJson) {

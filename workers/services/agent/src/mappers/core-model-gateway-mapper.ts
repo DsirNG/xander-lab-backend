@@ -1,5 +1,7 @@
 import type { AgentModelEndpoint, AgentModelEnvironment, AgentModelGateway } from "../interfaces/agent-model-gateway.js";
 
+import { contextFor } from "../services/agent-context-engine.js";
+
 interface GatewayResponse {
   managed?: unknown;
   candidates?: unknown;
@@ -54,6 +56,7 @@ export class CoreModelGatewayMapper implements AgentModelGateway {
       }
       const candidates = result.candidates.filter(isEndpoint).map((endpoint) => ({
         ...endpoint,
+        context: contextFor(this.env.AGENT_MODEL_CONTEXT, endpoint.model),
         apiStyle: endpoint.apiStyle === "CHAT_COMPLETIONS" ? "CHAT_COMPLETIONS" as const : "RESPONSES" as const,
       }));
       if (result.managed) return { managed: true, endpoints: candidates };
@@ -76,7 +79,7 @@ export class CoreModelGatewayMapper implements AgentModelGateway {
       ? "CHAT_COMPLETIONS" : "RESPONSES";
     return {
       managed: false,
-      endpoints: [{ providerId: 0, baseUrl, apiKey, model, apiStyle }],
+      endpoints: [{ providerId: 0, baseUrl, apiKey, model, apiStyle, context: contextFor(this.env.AGENT_MODEL_CONTEXT, model) }],
     };
   }
 }

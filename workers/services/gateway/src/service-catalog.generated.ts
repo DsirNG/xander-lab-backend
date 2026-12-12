@@ -20,7 +20,7 @@ export const SERVICE_CATALOG =
     "supportsRuntimeSettings": true,
     "configOwner": "gateway",
     "inheritsSharedSettings": false,
-    "publicRouteCount": 377,
+    "publicRouteCount": 379,
     "routePrefixes": [],
     "sampleRoutes": []
   },
@@ -120,7 +120,9 @@ export const SERVICE_CATALOG =
     "placementRegion": "aws:ap-east-1",
     "hasDatabase": true,
     "databaseName": "dinqor-agent",
-    "crons": [],
+    "crons": [
+      "* * * * *"
+    ],
     "durableObjects": [
       "IMAGE_TASKS",
       "PRESENTATION_TASKS"
@@ -131,7 +133,7 @@ export const SERVICE_CATALOG =
     "supportsRuntimeSettings": true,
     "configOwner": "agent",
     "inheritsSharedSettings": true,
-    "publicRouteCount": 95,
+    "publicRouteCount": 97,
     "routePrefixes": [
       "/api/admin/agent-conversations",
       "/api/admin/agent-web-search",

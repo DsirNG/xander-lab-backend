@@ -1,3 +1,4 @@
+import { TOOL_RESULT_EVENTS, visibleToolEvents } from "../services/agent-tool-projection.js";
 import type { D1Binding } from "@dinqor/worker-runtime";
 import { recoverStaleImageRun } from "./recover-stale-image-run.js";
 import type {
@@ -7,6 +8,7 @@ import type {
 } from "../interfaces/agent-conversation-repository.js";
 import type { AgentConversationRecord } from "../interfaces/agent-run-repository.js";
 
+const toolEventsSql = TOOL_RESULT_EVENTS.map(event => `'${event}'`).join(",");
 const CONVERSATION_COLUMNS = `
   id, user_id AS userId, title, status, error_message AS errorMessage,
   run_version AS runVersion, cancel_requested AS cancelRequested,
@@ -24,60 +26,88 @@ export class D1AgentConversationMapper implements AgentConversationRepository {
       .bind(title, conversationId, userId).first<AgentConversationRecord>();
   }
 
-  async rewind(userId: number, conversationId: number, messageId: number): Promise<"ok" | "not_found" | "running"> {
-    const target = await this.db
-      .prepare(
-        `SELECT c.status AS status, m.id AS message_id, m.run_version AS run_version
-         FROM agent_conversation c
-         JOIN agent_message m ON m.conversation_id = c.id
-         WHERE c.id = ? AND c.user_id = ? AND m.id = ? AND m.role = 'user' AND m.kind = 'message'`,
-      )
-      .bind(conversationId, userId, messageId)
-      .first<{ status: string; message_id: number; run_version: number | null }>();
-    if (!target) return "not_found";
-    if (target.status === "running") return "running";
-    const now = new Date().toISOString();
-    const statements = [
-      this.db.prepare("DELETE FROM agent_message WHERE conversation_id = ? AND id >= ?").bind(conversationId, messageId),
+  // Copy only conversation history, never approval rights, leases or execution records.
+  // The private snapshot key exists only for the new branch inside this atomic batch;
+  // a retried request cannot append source events to a branch that is already in use.
+  private snapshot(userId: number, snapshotKey: string, archive: boolean) {
+    return [
+      this.db.prepare(`INSERT INTO agent_message
+        (conversation_id, run_version, role, kind, tool_name, invocation_id, content, attachments_json, created_at)
+        SELECT target.id, m.run_version, m.role, m.kind, m.tool_name, m.invocation_id,
+          m.content, m.attachments_json, m.created_at
+        FROM agent_conversation target JOIN agent_message m ON m.conversation_id = target.fork_source_id
+        WHERE target.user_id = ? AND target.fork_key = ? ${archive ? "" : "AND m.id < target.fork_message_id"}
+        ORDER BY m.id`).bind(userId, snapshotKey),
+      // Compaction boundaries refer to message IDs, not ordinals. Match the two ordered
+      // prefixes, including gaps caused by other conversations' interleaved messages.
+      this.db.prepare(`WITH target AS (SELECT * FROM agent_conversation WHERE user_id = ? AND fork_key = ?),
+        original AS (SELECT m.id, row_number() OVER (ORDER BY m.id) AS pos FROM agent_message m
+          JOIN target ON m.conversation_id = target.fork_source_id),
+        copy AS (SELECT m.id, row_number() OVER (ORDER BY m.id) AS pos FROM agent_message m
+          JOIN target ON m.conversation_id = target.id)
+        UPDATE agent_message AS summary SET content = json_set(content, '$.coversUntilId',
+          COALESCE((SELECT MAX(copy.id) FROM original JOIN copy USING(pos)
+            WHERE original.id <= json_extract(summary.content, '$.coversUntilId')), 0))
+        WHERE conversation_id = (SELECT id FROM target) AND kind = 'compaction'
+          AND CASE WHEN json_valid(content) THEN json_type(content, '$.coversUntilId') = 'integer' END`)
+        .bind(userId, snapshotKey),
+      this.db.prepare(`INSERT INTO agent_event (conversation_id, run_version, event_type, data_content, created_at)
+        SELECT target.id, e.run_version, e.event_type, e.data_content, e.created_at
+        FROM agent_conversation target JOIN agent_message anchor ON anchor.id = target.fork_message_id
+        JOIN agent_event e ON e.conversation_id = target.fork_source_id
+        WHERE target.user_id = ? AND target.fork_key = ?
+        ${archive ? "" : `AND e.run_version < anchor.run_version AND e.event_type IN (${toolEventsSql})`}
+        ORDER BY e.id`).bind(userId, snapshotKey),
     ];
-    if (typeof target.run_version === "number" && target.run_version > 0) {
-      statements.push(
-        this.db.prepare("DELETE FROM agent_event WHERE conversation_id = ? AND run_version >= ?").bind(conversationId, target.run_version),
-        this.db.prepare("DELETE FROM agent_approval WHERE conversation_id = ? AND run_version >= ?").bind(conversationId, target.run_version),
-        this.db.prepare("DELETE FROM agent_tool_invocation WHERE conversation_id = ? AND run_version >= ?").bind(conversationId, target.run_version),
-      );
-    }
-    statements.push(
-      this.db
-        .prepare(
-          `UPDATE agent_conversation
-           SET status = 'ready', error_message = NULL, plan_json = NULL, cancel_requested = 0, updated_at = ?
-           WHERE id = ? AND user_id = ? AND status <> 'running'`,
-        )
-        .bind(now, conversationId, userId),
-    );
-    await this.db.batch(statements);
-    return "ok";
+  }
+
+  async rewind(userId: number, conversationId: number, messageId: number): Promise<"ok" | "not_found" | "running" | "conflict"> {
+    // Older clients still send the replacement to the original ID. Preserve a private
+    // copy first, and decline edits that would detach an action from its receipt.
+    const target = await this.db.prepare(`SELECT c.status, c.run_version AS version, m.run_version AS anchor
+      FROM agent_conversation c JOIN agent_message m ON m.conversation_id = c.id
+      WHERE c.id = ? AND c.user_id = ? AND m.id = ? AND m.role = 'user' AND m.kind = 'message'`)
+      .bind(conversationId, userId, messageId).first<{ status: string; version: number; anchor: number | null }>();
+    if (!target) return "not_found";
+    if (target.status === "running" || target.status === "awaiting_approval") return "running";
+    const key = `archive:${crypto.randomUUID()}`;
+    const archived = `EXISTS (SELECT 1 FROM agent_conversation WHERE user_id = ? AND fork_key = ?)`;
+    const outcomes = await this.db.batch([
+      this.db.prepare(`INSERT INTO agent_conversation (user_id, title, status, run_version, fork_key, fork_source_id, fork_message_id)
+        SELECT c.user_id, c.title, 'ready', c.run_version, ?, c.id, m.id
+        FROM agent_conversation c JOIN agent_message m ON m.conversation_id = c.id
+        WHERE c.id = ? AND c.user_id = ? AND c.run_version = ? AND c.status = ? AND m.id = ?
+          AND NOT EXISTS (SELECT 1 FROM agent_tool_invocation WHERE conversation_id = c.id AND run_version >= COALESCE(m.run_version, 0))
+          AND NOT EXISTS (SELECT 1 FROM agent_approval WHERE conversation_id = c.id AND run_version >= COALESCE(m.run_version, 0))
+          AND NOT EXISTS (SELECT 1 FROM agent_event WHERE conversation_id = c.id AND run_version >= COALESCE(m.run_version, 0)
+            AND (event_type GLOB 'tool_*' OR event_type GLOB 'approval_*'))`)
+        .bind(key, conversationId, userId, target.version, target.status, messageId),
+      ...this.snapshot(userId, key, true),
+      this.db.prepare(`DELETE FROM agent_message WHERE conversation_id = ? AND id >= ? AND ${archived}`)
+        .bind(conversationId, messageId, userId, key),
+      this.db.prepare(`DELETE FROM agent_event WHERE conversation_id = ? AND run_version >= ? AND ${archived}`)
+        .bind(conversationId, target.anchor, userId, key),
+      this.db.prepare(`UPDATE agent_conversation SET status = 'ready', error_message = NULL, plan_json = NULL,
+          cancel_requested = 0, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
+        WHERE id = ? AND user_id = ? AND run_version = ? AND status = ? AND ${archived}`)
+        .bind(conversationId, userId, target.version, target.status, userId, key),
+    ]);
+    return outcomes.at(-1)?.meta.changes === 1 ? "ok" : "conflict";
   }
 
   async fork(userId: number, conversationId: number, messageId: number, key: string, title: string): Promise<AgentConversationRecord | null> {
-    // D1 batch is atomic. The per-user key makes a lost HTTP response safe to retry.
+    const temporaryKey = `snapshot:${crypto.randomUUID()}`;
     await this.db.batch([
       this.db.prepare(`INSERT INTO agent_conversation
         (user_id, title, status, run_version, fork_key, fork_source_id, fork_message_id)
         SELECT c.user_id, ?, 'ready', c.run_version, ?, c.id, m.id
         FROM agent_conversation c JOIN agent_message m ON m.conversation_id = c.id
         WHERE c.user_id = ? AND c.id = ? AND m.id = ? AND m.role = 'user' AND m.kind = 'message'
-        ON CONFLICT(user_id, fork_key) DO NOTHING`).bind(title, key, userId, conversationId, messageId),
-      this.db.prepare(`INSERT INTO agent_message
-        (conversation_id, run_version, role, kind, tool_name, invocation_id, content, attachments_json, created_at)
-        SELECT target.id, m.run_version, m.role, m.kind, m.tool_name, m.invocation_id,
-          m.content, m.attachments_json, m.created_at
-        FROM agent_conversation target JOIN agent_message m ON m.conversation_id = target.fork_source_id
-        WHERE target.user_id = ? AND target.fork_key = ?
-          AND target.fork_source_id = ? AND target.fork_message_id = ? AND m.id < target.fork_message_id
-          AND NOT EXISTS (SELECT 1 FROM agent_message existing WHERE existing.conversation_id = target.id)
-        ORDER BY m.id`).bind(userId, key, conversationId, messageId),
+          AND NOT EXISTS (SELECT 1 FROM agent_conversation WHERE user_id = ? AND fork_key = ?)`)
+        .bind(title, temporaryKey, userId, conversationId, messageId, userId, key),
+      ...this.snapshot(userId, temporaryKey, false),
+      this.db.prepare(`UPDATE agent_conversation SET fork_key = ? WHERE user_id = ? AND fork_key = ?`)
+        .bind(key, userId, temporaryKey),
     ]);
     return this.db.prepare(`SELECT ${CONVERSATION_COLUMNS} FROM agent_conversation
       WHERE user_id = ? AND fork_key = ? AND fork_source_id = ? AND fork_message_id = ?`)
@@ -118,7 +148,9 @@ export class D1AgentConversationMapper implements AgentConversationRepository {
 
   async findOwnedConversation(userId: number, conversationId: number): Promise<AgentConversationRecord | null> {
     const read = () => this.db.prepare(`
-      SELECT ${CONVERSATION_COLUMNS} FROM agent_conversation WHERE id = ? AND user_id = ?
+      SELECT ${CONVERSATION_COLUMNS}, (SELECT client_turn_id FROM agent_turn
+        WHERE conversation_id = agent_conversation.id AND run_version = agent_conversation.run_version) AS clientTurnId
+      FROM agent_conversation WHERE id = ? AND user_id = ?
     `).bind(conversationId, userId).first<AgentConversationRecord>();
     const row = await read();
     return await recoverStaleImageRun(this.db, row) ? read() : row;
@@ -151,7 +183,7 @@ export class D1AgentConversationMapper implements AgentConversationRepository {
           SELECT id, run_version AS runVersion, event_type AS eventType,
             created_at AS createdAt, data_content AS dataContent
           FROM agent_event
-          WHERE conversation_id = ? AND event_type IN ('tool_result', 'tool_end', 'tool_error')
+          WHERE conversation_id = ? AND event_type IN (${toolEventsSql})
             AND json_valid(data_content)
           ORDER BY id DESC LIMIT 500
         `).bind(conversationId)
@@ -161,12 +193,12 @@ export class D1AgentConversationMapper implements AgentConversationRepository {
           FROM agent_event e
           JOIN agent_conversation c ON c.id = e.conversation_id
           WHERE e.conversation_id = ? AND c.user_id = ?
-            AND e.event_type IN ('tool_result', 'tool_end', 'tool_error')
+            AND e.event_type IN (${toolEventsSql})
             AND json_valid(e.data_content)
           ORDER BY e.id DESC LIMIT 500
         `).bind(conversationId, userId);
     const rows = await statement.all<AgentWorkspaceResult>();
-    return rows.results.reverse();
+    return visibleToolEvents(rows.results);
   }
 
   findSharedConversation(shareToken: string): Promise<AgentConversationRecord | null> {

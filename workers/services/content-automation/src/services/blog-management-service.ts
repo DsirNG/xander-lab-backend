@@ -1,5 +1,5 @@
 import type { ArticleContentStorage } from "../interfaces/blog-post-creation.js";
-import type { BlogManagementRepository, ManagedBlogPost } from "../interfaces/blog-management-repository.js";
+import type { BlogManagementRepository, BodyChange, ManagedBlogPost } from "../interfaces/blog-management-repository.js";
 
 const INLINE_CONTENT_LIMIT_BYTES = 256 * 1024;
 const MAX_CONTENT_BYTES = 2 * 1024 * 1024;
@@ -34,12 +34,73 @@ export class BlogManagementService {
     return post ? this.toResponse(post) : null;
   }
 
+  // Edit against stored text, not the short-lived signed URLs rendered in the normal detail response.
+  private async rawBody(inline: string | null | undefined, key: string | null | undefined) {
+    if (inline != null) return inline;
+    if (key) return this.contentStorage.read(key);
+    throw new BlogManagementError(409, "正文版本不可用，请重新读取文章");
+  }
+
+  async readBodySegment(userId: number, postId: number, offset: number, limit: number, locate: string | null) {
+    if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(limit) || limit < 2 || limit > 4000
+        || (locate != null && (!locate.trim() || locate.length > Math.min(120, limit)))) {
+      throw new BlogManagementError(400, "文章分段范围或查找文本无效");
+    }
+    const post = await this.requireOwned(userId, postId);
+    const text = await this.rawBody(post.contentInline, post.contentObjectKey);
+    if (offset > text.length) throw new BlogManagementError(400, "文章分段起点超出正文");
+    if (locate) {
+      const at = text.indexOf(locate, offset);
+      if (at < 0) throw new BlogManagementError(404, "没有找到指定正文片段");
+      offset = Math.max(offset, at - Math.min(160, Math.floor(limit / 4), limit - locate.length));
+    }
+    // Offsets are UTF-16 code units. Do not cut surrogate pairs at either boundary.
+    const insidePair = (i: number) => i > 0 && i < text.length && text.charCodeAt(i - 1) >= 0xd800
+      && text.charCodeAt(i - 1) <= 0xdbff && text.charCodeAt(i) >= 0xdc00 && text.charCodeAt(i) <= 0xdfff;
+    if (insidePair(offset)) offset--;
+    let end = Math.min(text.length, offset + limit);
+    if (insidePair(end)) end--;
+    return { id: post.id, title: post.title, summary: post.summary, category: post.category, status: post.status,
+      tags: post.tags, coverImage: post.coverImage, bodyVersion: post.bodyVersion,
+      canRestore: post.previousBodyInline != null || Boolean(post.previousBodyKey),
+      offset, totalChars: text.length, nextOffset: end < text.length ? end : null, content: text.slice(offset, end) };
+  }
+
+  private async applyBodyEdit(post: ManagedBlogPost, input: unknown): Promise<string> {
+    if (!input || typeof input !== "object" || Array.isArray(input)) throw new BlogManagementError(400, "正文编辑参数无效");
+    const edit = input as Record<string, unknown>;
+    if (edit.version !== 1 || !post.bodyVersion || edit.bodyVersion !== post.bodyVersion) {
+      throw new BlogManagementError(409, "正文已变化，请重新读取后再修改");
+    }
+    if (edit.restorePrevious === true && edit.before === undefined && edit.after === undefined) {
+      return this.rawBody(post.previousBodyInline, post.previousBodyKey);
+    }
+    const { before, after } = edit;
+    if (edit.restorePrevious !== undefined || typeof before !== "string" || !before.trim() || before.length > 4000
+        || typeof after !== "string" || after.length > 12000 || after === before) {
+      throw new BlogManagementError(400, "请提供需要替换的唯一原文片段及新文本");
+    }
+    const current = await this.rawBody(post.contentInline, post.contentObjectKey);
+    const index = current.indexOf(before);
+    if (index < 0 || index !== current.lastIndexOf(before)) {
+      throw new BlogManagementError(409, "原文片段不存在或不唯一，请重新读取并补充相邻文字");
+    }
+    const result = current.slice(0, index) + after + current.slice(index + before.length);
+    if (!result.trim()) throw new BlogManagementError(400, "局部编辑不能清空文章");
+    return result;
+  }
+
   async update(userId: number, postId: number, input: unknown) {
     if (!input || typeof input !== "object" || Array.isArray(input)) {
       throw new BlogManagementError(400, "请求体不能为空");
     }
     const existing = await this.requireOwned(userId, postId);
-    const body = input as Record<string, unknown>;
+    const body = { ...input } as Record<string, unknown>;
+    const editing = body.bodyEdit !== undefined;
+    if (editing) {
+      if (body.content !== undefined) throw new BlogManagementError(400, "禁止同时提交局部编辑和完整正文");
+      body.content = await this.applyBodyEdit(existing, body.bodyEdit);
+    }
     const patch: Record<string, string | number | null> = {};
     let tags: string[] | undefined;
 
@@ -78,13 +139,14 @@ export class BlogManagementService {
       tags = [...new Set((body.tags as string[]).map((tag) => tag.trim()).filter(Boolean))].slice(0, MAX_TAGS);
     }
 
+    const { contentObjectKey: oldObjectKey, previousBodyKey } = existing;
     let newObjectKey: string | null = null;
-    let oldObjectKey: string | null = null;
+    let bodyChange: BodyChange | undefined;
     if (body.content !== undefined && body.content !== null) {
       if (typeof body.content !== "string") throw new BlogManagementError(400, "文章正文格式不正确");
       const byteLength = new TextEncoder().encode(body.content).byteLength;
       if (byteLength > MAX_CONTENT_BYTES) throw new BlogManagementError(413, "文章正文不能超过 2 MiB");
-      oldObjectKey = existing.contentObjectKey;
+      bodyChange = { expected: existing.bodyVersion, next: crypto.randomUUID(), keepPrevious: editing };
       if (byteLength > INLINE_CONTENT_LIMIT_BYTES) {
         newObjectKey = `posts/${userId}/${crypto.randomUUID()}.md`;
         await this.contentStorage.write(newObjectKey, body.content);
@@ -103,15 +165,23 @@ export class BlogManagementService {
       throw new BlogManagementError(400, "至少提供一个需要更新的字段");
     }
 
-    try {
-      const updated = await this.repository.update(userId, postId, patch, tags);
-      if (!updated) throw new BlogManagementError(404, "文章不存在");
-      if (oldObjectKey && oldObjectKey !== newObjectKey) await this.deleteQuietly(oldObjectKey);
-    } catch (error) {
+    // A thrown commit may have succeeded. Never delete a possibly live object on an uncertain
+    // result; only the definite zero-row CAS below can discard the candidate immediately.
+    const updated = await this.repository.update(userId, postId, patch, tags, bodyChange);
+    if (!updated) {
       if (newObjectKey) await this.deleteQuietly(newObjectKey);
-      throw error;
+      if (bodyChange) throw new BlogManagementError(409, "正文版本冲突，请重新读取后再修改");
+      throw new BlogManagementError(404, "文章不存在");
+    }
+    if (bodyChange) {
+      // The old current object is the undo snapshot. Retire only unreferenced older objects.
+      if (previousBodyKey) await this.deleteQuietly(previousBodyKey);
+      if (!editing && oldObjectKey) await this.deleteQuietly(oldObjectKey);
     }
 
+    // The edit contract acknowledges the CAS only. Avoid a second OSS read or returning a
+    // concurrently edited body as the result of this mutation. Ordinary editor PUTs are unchanged.
+    if (editing) return { id: postId, title: patch.title ?? existing.title, status: existing.status, bodyEditApplied: 1 };
     const result = await this.repository.findMine(userId, postId);
     if (!result) throw new BlogManagementError(404, "文章不存在");
     return this.toResponse(result);
@@ -145,6 +215,7 @@ export class BlogManagementService {
     if (existing.status !== -1) throw new BlogManagementError(400, "仅回收站中的文章可以彻底删除");
     if (!await this.repository.permanentlyDelete(userId, postId)) throw new BlogManagementError(404, "文章不存在");
     if (existing.contentObjectKey) await this.deleteQuietly(existing.contentObjectKey);
+    if (existing.previousBodyKey) await this.deleteQuietly(existing.previousBodyKey);
   }
 
   publishedPostId(userId: number, requestId: string): Promise<number | null> {

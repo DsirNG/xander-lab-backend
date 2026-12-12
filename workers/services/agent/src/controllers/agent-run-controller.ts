@@ -6,7 +6,10 @@ import type { AgentLanguagePreferences } from "../services/response-language.js"
 
 type UserResolver = () => Promise<number | Response>;
 
+const validTurnId = (id: unknown): id is string => typeof id === "string" && /^[a-zA-Z0-9_-]{16,100}$/.test(id);
+
 interface TurnRequest extends AgentLanguagePreferences {
+  clientTurnId?: string;
   content: string;
   attachments: unknown[];
   deepThinking: boolean;
@@ -39,6 +42,7 @@ async function readTurnRequest(request: Request): Promise<TurnRequest | Response
   }
   if (!value || typeof value !== "object" || Array.isArray(value)) return apiError(400, "请求内容格式不正确");
   const body = value as Record<string, unknown>;
+  if (body.clientTurnId !== undefined && !validTurnId(body.clientTurnId)) return apiError(400, "轮次标识无效");
   if (body.content !== undefined && body.content !== null && typeof body.content !== "string") {
     return apiError(400, "请求内容格式不正确");
   }
@@ -64,7 +68,7 @@ async function readTurnRequest(request: Request): Promise<TurnRequest | Response
   const attachments = Array.isArray(body.attachments) ? body.attachments : [];
   if (!content && attachments.length === 0) return apiError(400, "消息内容和附件不能同时为空");
   return {
-    content, attachments, deepThinking: body.deepThinking === true,
+    content, attachments, clientTurnId: body.clientTurnId, deepThinking: body.deepThinking === true,
     locale: body.locale as AgentLanguagePreferences["locale"],
     replyLanguage: body.replyLanguage as AgentLanguagePreferences["replyLanguage"],
     timeZone,
@@ -120,9 +124,11 @@ function eventsResponse(
       let nextId = Number.isSafeInteger(cursor) && cursor > 0 ? cursor : 0;
       try {
         if (acknowledge) controller.enqueue(encoder.encode(sseFrame(null, "accepted", { runVersion })));
+        let draining = false;
         while (open) {
           const events = await service.listEventsAfter(conversationId, runVersion, nextId);
           for (const event of events) {
+            if (event.id <= nextId) continue;
             nextId = event.id;
             controller.enqueue(encoder.encode(sseFrame(
               event.id,
@@ -130,8 +136,15 @@ function eventsResponse(
               timestampedEventData(event.dataContent, event.createdAt ?? new Date().toISOString()),
             )));
           }
+          if (events.length >= 100) continue;
+          if (draining) break;
           const current = await service.getConversation(userId, conversationId);
-          if (!current || current.runVersion !== runVersion || current.status !== "running") break;
+          if (!current || current.runVersion !== runVersion || current.status !== "running") {
+            // A terminal batch can commit between the page read and the status read.
+            // Drain from the cursor once more, including all full pages.
+            draining = true;
+            continue;
+          }
           if (Date.now() - lastHeartbeat >= 15_000) {
             controller.enqueue(encoder.encode(": heartbeat\n\n"));
             lastHeartbeat = Date.now();
@@ -246,7 +259,7 @@ export async function handleAgentRunRequest(
   dispatcher?: AgentRunDispatcher,
 ): Promise<Response | null> {
   const url = new URL(request.url);
-  const match = url.pathname.match(/^\/api\/agent\/conversations\/(\d+)\/(messages(?:\/stream)?|events|cancel)$/);
+  const match = url.pathname.match(/^\/api\/agent\/conversations\/(\d+)\/(messages(?:\/stream)?|events|cancel|context)$/);
   if (!match) return null;
   const conversationId = positiveId(match[1]);
   if (!conversationId) return apiError(400, "会话 ID 无效");
@@ -254,6 +267,7 @@ export async function handleAgentRunRequest(
   const allowed = (action === "messages" && request.method === "POST")
     || (action === "messages/stream" && request.method === "POST")
     || (action === "events" && request.method === "GET")
+    || (action === "context" && (request.method === "GET" || request.method === "POST"))
     || (action === "cancel" && request.method === "POST");
   if (!allowed) return null;
 
@@ -261,8 +275,21 @@ export async function handleAgentRunRequest(
   if (userId instanceof Response) return userId;
 
   try {
+    if (action === "context") {
+      const result = await service.context(userId, conversationId, request.method === "POST");
+      return result ? success(result) : apiError(404, "会话不存在");
+    }
     if (action === "cancel") {
-      const row = await service.cancelTurn(userId, conversationId);
+      const raw = await request.text();
+      if (raw.length > 1024) return apiError(413, "请求内容过大");
+      let target: unknown;
+      try { target = raw.trim() ? JSON.parse(raw) : {}; }
+      catch { return apiError(400, "请求内容格式不正确"); }
+      if (!target || typeof target !== "object" || Array.isArray(target)) return apiError(400, "请求内容格式不正确");
+      const { runVersion, clientTurnId } = target as Record<string, unknown>;
+      if (runVersion !== undefined && (typeof runVersion !== "number" || !Number.isSafeInteger(runVersion) || runVersion < 1)) return apiError(400, "轮次无效");
+      if (clientTurnId !== undefined && !validTurnId(clientTurnId)) return apiError(400, "轮次标识无效");
+      const row = await service.cancelTurn(userId, conversationId, { runVersion, clientTurnId });
       return row ? success(conversationResponse(row as unknown as Record<string, unknown>))
         : apiError(404, "会话不存在");
     }
@@ -287,7 +314,10 @@ export async function handleAgentRunRequest(
       locale: turnRequest.locale, replyLanguage: turnRequest.replyLanguage, timeZone: turnRequest.timeZone,
     };
     const content = turnRequest.content || "请分析我上传的附件。";
-    const runVersion = await service.claimTurn(userId, conversationId, content, turnRequest.attachments);
+    const runVersion = await service.claimTurn(userId, conversationId, content, turnRequest.attachments, {
+      clientTurnId: turnRequest.clientTurnId,
+      dispatch: action === "messages/stream" && dispatcher?.mode === "queue" ? { deepThinking: turnRequest.deepThinking, language } : undefined,
+    });
     const scheduleBackground = context ? (task: Promise<unknown>) => context.waitUntil(task) : undefined;
     if (action === "messages/stream") {
       if (dispatcher) {
@@ -302,11 +332,19 @@ export async function handleAgentRunRequest(
             errorName: error instanceof Error ? error.name : "UnknownError",
             errorMessage: error instanceof Error ? error.message : String(error),
           });
-          // The turn is already claimed; close it now instead of leaving it running until stale recovery.
+          // D1 is the source of truth. A lost enqueue acknowledgement may mean the
+          // consumer is already active. The durable outbox retries with the same version.
+          if (dispatcher.mode === "queue" && service.hasDispatchOutbox?.()) {
+            return eventsResponse(service, userId, conversationId, runVersion, 0, true);
+          }
+          // Compatibility fallback for pre-outbox executors.
           await service.failTurn(userId, conversationId, runVersion, "任务被中断（连接断开或服务异常），请重试。").catch(() => {});
           return apiError(503, "智能体服务暂不可用");
         }
-        if (queued) return eventsResponse(service, userId, conversationId, runVersion, 0, true);
+        if (queued) {
+          await service.markDispatched?.(conversationId, runVersion).catch(() => {});
+          return eventsResponse(service, userId, conversationId, runVersion, 0, true);
+        }
       }
       return streamResponse(async (sink) => service.executeTurn(
         userId, conversationId, runVersion, sink, turnRequest.deepThinking, undefined, language, scheduleBackground,

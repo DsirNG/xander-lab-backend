@@ -156,6 +156,7 @@ export const SETTINGS_FIELDS: Record<SettingsOwner, Field[]> = {
     field("AGENT_MODEL_API_KEY", "secret"),
     field("AGENT_MODEL_NAME"),
     field("AGENT_MODEL_API_STYLE"),
+    field("AGENT_MODEL_CONTEXT"),
     field("AGENT_IMAGE_MODEL_BASE_URL", "url"),
     field("AGENT_IMAGE_MODEL_API_KEY", "secret"),
     field("AGENT_IMAGE_MODEL_NAME"),

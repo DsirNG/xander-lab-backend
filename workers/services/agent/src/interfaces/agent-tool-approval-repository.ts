@@ -1,4 +1,5 @@
 export interface PendingAgentApprovalInput {
+  leaseOwner?: string;
   userId: number;
   conversationId: number;
   runVersion: number;
@@ -69,8 +70,8 @@ export interface AgentToolApprovalRepository {
   /** Loads an approved invocation that is still awaiting its result. */
   findApprovedExecution?(userId: number, conversationId: number, approvalId: number): Promise<AgentApprovedExecution | null>;
   /** Claims the single executor slot for one approved invocation; false means it already ran or is running elsewhere. */
-  claimApprovedExecution?(userId: number, conversationId: number, approvalId: number): Promise<boolean>;
+  claimApprovedExecution?(userId: number, conversationId: number, approvalId: number, owner?: string): Promise<boolean>;
   /** Gives the slot back after a failed attempt so a queue retry can claim it again. */
-  releaseApprovedExecution?(userId: number, conversationId: number, approvalId: number): Promise<void>;
+  releaseApprovedExecution?(userId: number, conversationId: number, approvalId: number, owner?: string): Promise<void>;
 }
 

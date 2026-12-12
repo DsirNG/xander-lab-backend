@@ -12,7 +12,7 @@ const EMAIL_REMINDER_FREQUENCIES = new Set(["ONCE", "DAILY", "WEEKLY", "MONTHLY"
 
 const MUTATION_FIELDS: Record<string, readonly string[]> = {
   create_blog_draft: ["title", "summary", "content", "categoryId", "tags", "coverImage"],
-  update_blog_draft: ["postId", "title", "summary", "content", "categoryId", "tags", "coverImage"],
+  update_blog_draft: ["postId", "title", "summary", "bodyVersion", "before", "after", "restorePrevious", "categoryId", "tags", "coverImage"],
   schedule_plan: ["topic", "topics", "triggerTimes", "triggerTime", "timezone", "audience", "tone", "syncCsdn", "syncJuejin", "syncWechatMp"],
   update_plan: ["planId", "action", "topic", "topics", "triggerTimes", "triggerTime", "timezone", "audience", "tone", "syncCsdn", "syncJuejin", "syncWechatMp"],
   create_plan_series: ["title", "topic", "days", "topics", "startDate", "triggerTime", "timezone", "audience", "tone", "platforms", "publishMode", "aiOption"],
@@ -47,7 +47,8 @@ export class AgentContentToolsService {
     if (toolName === "schedule_plan" || toolName === "email_reminder" || toolName === "send_email") return true;
     const args = argsObject(input);
     const action = typeof args.action === "string" ? args.action.trim().toUpperCase() : "";
-    return toolName === "activate_plan_series" || toolName === "retry_plan_series"
+    return (toolName === "update_blog_draft" && args.restorePrevious === true)
+      || toolName === "activate_plan_series" || toolName === "retry_plan_series"
       || (toolName === "update_plan" && (
         ["CANCEL", "CANCELLED", "DELETE", "RESUME"].includes(action)
         || (action === "EDIT" && (args.syncCsdn === true || args.syncJuejin === true || args.syncWechatMp === true))
@@ -65,8 +66,8 @@ export class AgentContentToolsService {
     }
   }
 
-  async execute(userId: number, toolName: string, input: unknown): Promise<AgentContentQueryResult> {
-    return this.executeMutationOrQuery(userId, toolName, input, "", false);
+  async execute(userId: number, toolName: string, input: unknown, actionId = ""): Promise<AgentContentQueryResult> {
+    return this.executeMutationOrQuery(userId, toolName, input, actionId, false);
   }
 
   async executeApprovedMutation(
@@ -110,12 +111,14 @@ export class AgentContentToolsService {
         }
         case "create_blog_draft": {
           AgentContentToolsService.validateMutationArguments(toolName, args);
-          return await this.content.createBlogDraft(userId, args, invocationId || crypto.randomUUID());
+          if (!invocationId) throw new AgentContentToolsError(400, "草稿请求缺少幂等标识");
+          return await this.content.createBlogDraft(userId, args, invocationId);
         }
         case "update_blog_draft": {
           if (!this.content.updateBlogDraft) throw new AgentContentToolsError(503, "文章更新服务尚未配置");
           AgentContentToolsService.validateMutationArguments(toolName, args);
-          return await this.content.updateBlogDraft(userId, args);
+          if (args.restorePrevious === true && !approved) throw new AgentContentToolsError(409, "恢复上一版正文需要用户审批");
+          return await this.content.updateBlogDraft(userId, args, invocationId);
         }
         case "schedule_plan":
         case "email_reminder":
@@ -135,7 +138,8 @@ export class AgentContentToolsService {
             return await this.content.createPlan(userId, args, invocationId);
           }
           if (toolName === "create_plan_series") {
-            return await this.content.createPlanSeries(userId, args, invocationId || crypto.randomUUID());
+            if (!invocationId) throw new AgentContentToolsError(400, "系列计划请求缺少幂等标识");
+            return await this.content.createPlanSeries(userId, args, invocationId);
           }
           if (toolName === "update_plan_series") return await this.content.updatePlanSeries(userId, args);
           if (toolName === "activate_plan_series") return await this.content.activatePlanSeries(userId, args);
@@ -173,6 +177,9 @@ function validateTriggerTimes(args: Record<string, unknown>): void {
 }
 
 function validateMutation(toolName: string, args: Record<string, unknown>): void {
+  if (toolName === "update_blog_draft" && args.content !== undefined) {
+    throw new AgentContentToolsError(400, "请提交唯一的原文片段 before 和替换文本 after，不能整篇覆盖");
+  }
   const allowed = MUTATION_FIELDS[toolName];
   if (!allowed || Object.keys(args).some((key) => !allowed.includes(key))) {
     throw new AgentContentToolsError(400, "内容操作参数包含不支持的字段");
@@ -185,15 +192,25 @@ function validateMutation(toolName: string, args: Record<string, unknown>): void
     if (!Number.isSafeInteger(args.postId) || (args.postId as number) < 1) {
       throw new AgentContentToolsError(400, "更新草稿需要有效的文章 ID（postId）");
     }
-    const patchKeys = ["title", "summary", "content", "categoryId", "tags", "coverImage"] as const;
+    const patchKeys = ["title", "summary", "before", "restorePrevious", "categoryId", "tags", "coverImage"] as const;
     if (!patchKeys.some((key) => args[key] !== undefined)) {
       throw new AgentContentToolsError(400, "更新草稿时至少需要提供一个修改字段");
     }
     if (args.title !== undefined && (typeof args.title !== "string" || !args.title.trim() || args.title.trim().length > 300)) {
       throw new AgentContentToolsError(400, "文章标题不能为空且不超过 300 个字符");
     }
-    if (args.content !== undefined && (typeof args.content !== "string" || !args.content.trim())) {
-      throw new AgentContentToolsError(400, "更新后的文章正文不能为空");
+    if ([args.bodyVersion, args.before, args.after, args.restorePrevious].some(value => value !== undefined)) {
+      if (typeof args.bodyVersion !== "string" || !/^[a-f0-9-]{32,36}$/i.test(args.bodyVersion)) {
+        throw new AgentContentToolsError(400, "请先用 get_blog_post 获取正文版本和原文片段");
+      }
+      if (args.restorePrevious === true) {
+        if (Object.keys(args).some(k => !["bodyVersion", "postId", "restorePrevious"].includes(k))) {
+          throw new AgentContentToolsError(400, "恢复正文不能同时修改其他字段");
+        }
+      } else if (args.restorePrevious !== undefined || typeof args.before !== "string" || !args.before.trim()
+          || args.before.length > 4000 || typeof args.after !== "string" || args.after.length > 12000 || args.before === args.after) {
+        throw new AgentContentToolsError(400, "请提交唯一的原文片段 before 和替换文本 after，不能整篇覆盖");
+      }
     }
   }
   if (toolName === "schedule_plan" && (typeof args.topic !== "string" || !args.topic.trim() || args.topic.length > 120)) {

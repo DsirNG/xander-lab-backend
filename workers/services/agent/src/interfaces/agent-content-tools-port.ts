@@ -25,7 +25,7 @@ export interface AgentContentToolsPort {
   queryUnsyncedPosts(userId: number, args: Record<string, unknown>): Promise<AgentContentQueryResult>;
   queryPlatformConnections?(userId: number): Promise<AgentContentQueryResult>;
   createBlogDraft(userId: number, args: Record<string, unknown>, requestId: string): Promise<AgentContentQueryResult>;
-  updateBlogDraft?(userId: number, args: Record<string, unknown>): Promise<AgentContentQueryResult>;
+  updateBlogDraft?(userId: number, args: Record<string, unknown>, requestId?: string): Promise<AgentContentQueryResult>;
   createPlan(userId: number, args: Record<string, unknown>, requestId: string): Promise<AgentContentQueryResult>;
   createPlanSeries(userId: number, args: Record<string, unknown>, requestId: string): Promise<AgentContentQueryResult>;
   updatePlanSeries(userId: number, args: Record<string, unknown>): Promise<AgentContentQueryResult>;

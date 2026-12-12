@@ -15,6 +15,9 @@ export interface ManagedBlogPost extends Omit<BlogPostRecord, "csdnSynced" | "ju
   wechatMpSynced?: boolean;
   platformSync?: ManagedPlatformSync[];
   contentObjectKey: string | null;
+  bodyVersion: string;
+  previousBodyInline?: string | null;
+  previousBodyKey?: string | null;
   publishedAt: string | null;
 }
 
@@ -44,12 +47,19 @@ export interface BlogManagementStats {
   dailyViews: Array<{ date: string; views: number }>;
 }
 
+export interface BodyChange {
+  expected: string;
+  next: string;
+  keepPrevious: boolean;
+}
+
 export interface BlogManagementRepository {
   categoryExists(categoryId: string): Promise<boolean>;
   findById(postId: number): Promise<ManagedBlogPost | null>;
   findMine(userId: number, postId: number): Promise<ManagedBlogPost | null>;
   listMine(userId: number, status: number | null, search: string, page: number, size: number): Promise<BlogManagementPage>;
-  update(userId: number, postId: number, patch: Record<string, string | number | null>, tags?: string[]): Promise<boolean>;
+  update(userId: number, postId: number, patch: Record<string, string | number | null>, tags?: string[],
+    bodyChange?: BodyChange): Promise<boolean>;
   updateStatus(userId: number, postId: number, status: number, publishedAt: string | null): Promise<boolean>;
   moveToTrash(userId: number, postId: number): Promise<boolean>;
   permanentlyDelete(userId: number, postId: number): Promise<boolean>;

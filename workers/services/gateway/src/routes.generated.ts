@@ -528,6 +528,16 @@ export const ROUTES =
     "service": "agent"
   },
   {
+    "method": "GET",
+    "path": "/api/agent/conversations/{id}/context",
+    "service": "agent"
+  },
+  {
+    "method": "POST",
+    "path": "/api/agent/conversations/{id}/context",
+    "service": "agent"
+  },
+  {
     "method": "POST",
     "path": "/api/agent/plugins/oauth/complete",
     "service": "agent"

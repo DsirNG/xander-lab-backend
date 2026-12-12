@@ -1,5 +1,6 @@
 // Minimal Cloudflare-D1-compatible shim over Node's built-in SQLite (node:sqlite),
 // so the REAL D1 mappers can be exercised against an in-memory database.
+import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 
 type Param = string | number | bigint | null | Uint8Array;
@@ -57,6 +58,7 @@ CREATE TABLE agent_conversation (
   plan_json TEXT, share_token TEXT, is_pinned INTEGER NOT NULL DEFAULT 0, last_read_at TEXT,
   last_completed_at TEXT, run_started_at TEXT, run_lease_at TEXT,
   created_at TEXT NOT NULL DEFAULT (${NOW}), updated_at TEXT NOT NULL DEFAULT (${NOW}));
+${readFileSync(new URL("../../migrations/0025_agent_turn.sql", import.meta.url), "utf8")}
 CREATE TABLE agent_message (
   id INTEGER PRIMARY KEY AUTOINCREMENT, conversation_id INTEGER NOT NULL, run_version INTEGER,
   role TEXT NOT NULL, kind TEXT NOT NULL, tool_name TEXT, invocation_id TEXT, content TEXT,

@@ -23,8 +23,8 @@ export interface AgentRunQueueBatchLike {
  * logic can be exercised without building the whole service graph.
  */
 export interface AgentRunExecutor {
-  claimRunLease(userId: number, conversationId: number, runVersion: number): Promise<boolean>;
-  releaseRunLease(userId: number, conversationId: number, runVersion: number): Promise<void>;
+  claimRunLease(userId: number, conversationId: number, runVersion: number, owner: string): Promise<boolean>;
+  releaseRunLease(userId: number, conversationId: number, runVersion: number, owner: string): Promise<void>;
   executeTurn(
     userId: number,
     conversationId: number,
@@ -34,13 +34,15 @@ export interface AgentRunExecutor {
     abortController?: AbortController,
     language?: AgentLanguagePreferences,
     scheduleBackground?: (task: Promise<unknown>) => void,
+    resume?: undefined,
+    leaseOwner?: string,
   ): Promise<{ ok: boolean; awaitingApproval?: boolean }>;
 }
 
 /** Resumes an already-decided approval and owns the invocation lease around it. */
 export interface AgentApprovalExecutor {
-  executeApprovedDecision(userId: number, conversationId: number, approvalId: number): Promise<void>;
-  releaseApprovedExecution(userId: number, conversationId: number, approvalId: number): Promise<void>;
+  executeApprovedDecision(userId: number, conversationId: number, approvalId: number, owner: string): Promise<void>;
+  releaseApprovedExecution(userId: number, conversationId: number, approvalId: number, owner: string): Promise<void>;
 }
 
 const discardEvent: AgentEventSink = () => {};
@@ -92,9 +94,10 @@ export async function runAgentRunBatch(
       message.ack();
       continue;
     }
+    const owner = crypto.randomUUID();
     try {
-      if (work.kind === "approval") await runApproval(work, services.approvals);
-      else await runTurn(work, services.runs, context);
+      if (work.kind === "approval") await runApproval(work, services.approvals, owner);
+      else await runTurn(work, services.runs, context, owner);
       message.ack();
     } catch (error) {
       console.error("agent.queue.failed", {
@@ -105,7 +108,7 @@ export async function runAgentRunBatch(
         errorName: error instanceof Error ? error.name : "UnknownError",
         errorMessage: error instanceof Error ? error.message : String(error),
       });
-      try { await releaseLease(work, services); }
+      try { await releaseLease(work, services, owner); }
       catch { /* The lease expires with the run; stale recovery still closes it. */ }
       message.retry();
     }
@@ -116,8 +119,9 @@ async function runTurn(
   work: AgentTurnMessage,
   runs: AgentRunExecutor,
   context: WorkerExecutionContextLike,
+  owner: string,
 ): Promise<void> {
-  if (!await runs.claimRunLease(work.userId, work.conversationId, work.runVersion)) {
+  if (!await runs.claimRunLease(work.userId, work.conversationId, work.runVersion, owner)) {
     console.warn("agent.queue.skipped", { ...work, reason: "leased" });
     return;
   }
@@ -125,7 +129,7 @@ async function runTurn(
   const result = await runs.executeTurn(
     work.userId, work.conversationId, work.runVersion, discardEvent,
     work.deepThinking, undefined, work.language,
-    (task) => context.waitUntil(task),
+    (task) => context.waitUntil(task), undefined, owner,
   );
   console.info("agent.queue.executed", {
     ...work,
@@ -138,9 +142,10 @@ async function runTurn(
 async function runApproval(
   work: AgentApprovalMessage,
   approvals: AgentApprovalExecutor,
+  owner: string,
 ): Promise<void> {
   const startedAt = Date.now();
-  await approvals.executeApprovedDecision(work.userId, work.conversationId, work.approvalId);
+  await approvals.executeApprovedDecision(work.userId, work.conversationId, work.approvalId, owner);
   console.info("agent.queue.approval-executed", {
     userId: work.userId,
     conversationId: work.conversationId,
@@ -152,12 +157,13 @@ async function runApproval(
 async function releaseLease(
   work: AgentRunMessage,
   services: { runs: AgentRunExecutor; approvals: AgentApprovalExecutor },
+  owner: string,
 ): Promise<void> {
   if (work.kind === "approval") {
-    await services.approvals.releaseApprovedExecution(work.userId, work.conversationId, work.approvalId);
+    await services.approvals.releaseApprovedExecution(work.userId, work.conversationId, work.approvalId, owner);
     return;
   }
-  await services.runs.releaseRunLease(work.userId, work.conversationId, work.runVersion);
+  await services.runs.releaseRunLease(work.userId, work.conversationId, work.runVersion, owner);
 }
 
 /**
