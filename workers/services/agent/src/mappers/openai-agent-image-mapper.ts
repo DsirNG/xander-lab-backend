@@ -1,7 +1,7 @@
 import { inspectAnimatedGif } from "@dinqor/worker-runtime/gif";
 import type { AgentGeneratedImage, AgentImageEditInput, AgentImageGenerationOptions, AgentImageGenerationPort } from "../interfaces/agent-image-generation-port.js";
 import type { AgentImageModelEndpoint } from "../interfaces/agent-image-model-gateway.js";
-import { AgentImageProviderError } from "../interfaces/agent-image-provider-error.js";
+import { AgentImageProviderError, type AgentImageProviderReason } from "../interfaces/agent-image-provider-error.js";
 
 const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
 const MAX_BASE64_LENGTH = Math.ceil(MAX_IMAGE_BYTES / 3) * 4;
@@ -110,6 +110,80 @@ function imageBlob(image: { bytes: Uint8Array; contentType: string }): Blob {
   return new Blob([copy.buffer], { type: image.contentType });
 }
 
+function classifyProviderErrorTokens(status: number, tokens: string): AgentImageProviderReason | undefined {
+  const lower = tokens.toLowerCase();
+  if (/content_policy|safety_system|moderation|content_filter|policy_violation/.test(lower)) {
+    return "content_policy_violation";
+  }
+  if (/insufficient_quota|billing_hard_limit|quota_exceeded|insufficient_balance|credit/.test(lower)) {
+    return "insufficient_quota";
+  }
+  if (status === 429 || /rate_limit|too_many_requests/.test(lower)) {
+    return "rate_limit_exceeded";
+  }
+  if (status === 401 || status === 403 || /invalid_api_key|unauthorized|permission|forbidden/.test(lower)) {
+    return "authentication_failed";
+  }
+  if (/model_not_found|model_not_supported|does_not_exist/.test(lower)) {
+    return "model_not_found";
+  }
+  if (/invalid_image|image_too_large|unsupported_image/.test(lower)) {
+    return "invalid_image";
+  }
+  if (status === 413) return "payload_too_large";
+  if (status === 504 || status === 524 || /timeout|timed_out/.test(lower)) return "upstream_timeout";
+  if (status === 400 || status === 422 || /invalid_request|unsupported_parameter|missing_required/.test(lower)) {
+    return "invalid_request";
+  }
+  if (status >= 500) return "upstream_unavailable";
+  return undefined;
+}
+
+async function classifyProviderHttpFailure(response: Response): Promise<AgentImageProviderReason | undefined> {
+  let snippet = "";
+  if (response.body) {
+    const reader = response.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    try {
+      while (total < 4_096) {
+        const { done, value } = await reader.read();
+        if (done || !value) break;
+        const slice = value.byteLength > 4_096 - total ? value.subarray(0, 4_096 - total) : value;
+        chunks.push(slice);
+        total += slice.byteLength;
+        if (total >= 4_096) {
+          await reader.cancel().catch(() => {});
+          break;
+        }
+      }
+    } catch {
+      // Fall back to HTTP status classification if the error body stream aborts.
+    } finally {
+      reader.releaseLock();
+    }
+    if (total > 0) {
+      const merged = new Uint8Array(total);
+      let offset = 0;
+      for (const chunk of chunks) { merged.set(chunk, offset); offset += chunk.byteLength; }
+      snippet = new TextDecoder().decode(merged);
+    }
+  }
+  let tokens = "";
+  if (snippet) {
+    try {
+      const parsed = record(JSON.parse(snippet));
+      const errObj = record(parsed.error);
+      tokens = [errObj.code, errObj.type, parsed.code, parsed.type]
+        .filter((v): v is string => typeof v === "string")
+        .join(" ");
+    } catch {
+      tokens = "";
+    }
+  }
+  return classifyProviderErrorTokens(response.status, tokens);
+}
+
 async function readProviderJson(response: Response): Promise<unknown> {
   const declared = response.headers.get("content-length");
   if (declared && (!/^\d+$/.test(declared) || Number(declared) > MAX_PROVIDER_RESPONSE_BYTES)) {
@@ -169,8 +243,8 @@ export class OpenAiAgentImageMapper implements AgentImageGenerationPort {
       throw new AgentImageProviderError("request", undefined, timeout ? "timeout" : "connection");
     }
     if (!response.ok) {
-      await response.body?.cancel().catch(() => {});
-      throw new AgentImageProviderError("http", response.status);
+      const reason = await classifyProviderHttpFailure(response);
+      throw new AgentImageProviderError("http", response.status, undefined, reason);
     }
     let value: unknown;
     try { value = await readProviderJson(response); }
@@ -215,8 +289,8 @@ export class OpenAiAgentImageMapper implements AgentImageGenerationPort {
       throw new AgentImageProviderError("request", undefined, timeout ? "timeout" : "connection");
     }
     if (!response.ok) {
-      await response.body?.cancel().catch(() => {});
-      throw new AgentImageProviderError("http", response.status);
+      const reason = await classifyProviderHttpFailure(response);
+      throw new AgentImageProviderError("http", response.status, undefined, reason);
     }
     let value: unknown;
     try { value = await readProviderJson(response); }

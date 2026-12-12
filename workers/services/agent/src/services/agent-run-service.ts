@@ -1053,6 +1053,10 @@ export class AgentRunService {
       }
     })();
 
+    let diagCallsExecuted = 0;
+    let diagSubrequests = 3;
+    const diagToolsUsed: string[] = [];
+
     try {
       const runStartedAt = new Date().toISOString();
       const started = { phase: "understanding", runVersion, runStartedAt };
@@ -1699,7 +1703,7 @@ export class AgentRunService {
       let turnPlanUnfinished = 0;
       let hadWeakQuizItems = false;
       let currentStepBatchSize = 1;
-      const toolsUsedInTurn: string[] = [];
+      const toolsUsedInTurn = diagToolsUsed;
 
       type ImageWaiterOutcome =
         | { kind: "result"; result: Record<string, unknown> }
@@ -1742,7 +1746,7 @@ export class AgentRunService {
           const data: unknown = JSON.parse(event.dataContent);
           onEvent(event.id, event.eventType, data);
           if (event.eventType === "tool_result"
-            && isRecord(data) && data.tool === "image_generate" && isRecord(data.result)) {
+            && isRecord(data) && (data.tool === "image_generate" || data.tool === "image_edit") && isRecord(data.result)) {
             const matchedKey = typeof data.invocationId === "string" && pendingImageWaiters.has(data.invocationId)
               ? data.invocationId
               : (!data.invocationId && pendingImageWaiters.size === 1 ? [...pendingImageWaiters.keys()][0] : undefined);
@@ -1787,6 +1791,7 @@ export class AgentRunService {
         invocationId: string,
         args: unknown,
         allowRecoverableFailure: boolean,
+        options?: { tool?: "image_generate" | "image_edit"; imageAssetId?: number },
       ): Promise<ImageWaiterOutcome> => {
         if (pendingImageWaiters.size === 0 && !imageRelayLoop) {
           imageRelayInitPromise = null;
@@ -1804,7 +1809,9 @@ export class AgentRunService {
             userId,
             conversationId,
             runVersion,
+            ...(options?.tool ? { tool: options.tool } : {}),
             invocationId,
+            ...(options?.imageAssetId !== undefined ? { imageAssetId: options.imageAssetId } : {}),
             args,
             deferTurnCompletion: !portraitRequest,
             allowRecoverableFailure,
@@ -1973,7 +1980,9 @@ export class AgentRunService {
             result = outcome.result;
           } else {
             const startedAt = new Date().toISOString();
-            const imageStart = { tool: toolName, invocationId, phase: "start", startedAt, outputType: "image" };
+            let requestedCount = 1;
+            try { requestedCount = this.images.batchCount(args); } catch { /* Validation error is surfaced by generate() below. */ }
+            const imageStart = { tool: toolName, invocationId, phase: "start", startedAt, outputType: "image", requestedCount, request: args };
             const imageStartId = await appendEvent(conversationId, runVersion, "tool_start", imageStart);
             onEvent(imageStartId, "tool_start", imageStart);
             let progressQueue = Promise.resolve();
@@ -2003,7 +2012,13 @@ export class AgentRunService {
             catch (error) {
               clearInterval(progressTimer);
               await progressQueue.catch(() => {});
-              const failure = { tool: toolName, invocationId, error: error instanceof AgentImageError ? error.message : "图片生成失败" };
+              const failureDetails = error instanceof AgentImageError ? error.details : undefined;
+              const failure = {
+                tool: toolName,
+                invocationId,
+                error: error instanceof AgentImageError ? error.message : "图片生成失败",
+                ...(failureDetails ? { result: failureDetails } : {}),
+              };
               const failureId = await appendEvent(conversationId, runVersion, "tool_error", failure);
               onEvent(failureId, "tool_error", failure);
               if (error instanceof AgentImageError) {
@@ -2120,62 +2135,137 @@ export class AgentRunService {
             throw new ResponseError(400, "image_edit 的 image_source 参数无效");
           }
           const editInvocationId = callInvocationId;
-          const editStartedAt = new Date().toISOString();
-          const editStart = { tool: toolName, invocationId: editInvocationId, phase: "start", startedAt: editStartedAt, outputType: "image" };
-          const editStartId = await appendEvent(conversationId, runVersion, "tool_start", editStart);
-          onEvent(editStartId, "tool_start", editStart);
-          let editProgressQueue = Promise.resolve();
-          const sendEditProgress = (progress: number, stage: string) => {
-            editProgressQueue = editProgressQueue.then(async () => {
-              const event = { tool: toolName, invocationId: editInvocationId, outputType: "image", progress, estimated: progress < 100, stage, startedAt: editStartedAt };
-              const id = await appendEvent(conversationId, runVersion, "tool_progress", event);
-              onEvent(id, "tool_progress", event);
-            });
-            return editProgressQueue;
-          };
-          await sendEditProgress(5, "generating");
-          const editStartedMs = Date.now();
-          const editProgressTimer = setInterval(() => {
-            const progress = Math.min(90, Math.floor(5 + 85 * (1 - Math.exp(-(Date.now() - editStartedMs) / 35_000))));
-            void sendEditProgress(progress, "generating").catch(() => {});
-          }, 2_000);
+          const allowRecoverableEditFailure = !portraitRequest && (
+            currentStepBatchSize > 1
+            || toolsUsedInTurn.length > 0
+            || turnPlanUnfinished > 0
+          );
           let editResult: Record<string, unknown>;
-          try {
-            editResult = await this.images.edit(userId, conversationId, runVersion, {
-              imageAssetId,
-              prompt: typeof editInput.prompt === "string" ? editInput.prompt : "",
-              ...(typeof editInput.model === "string" ? { model: editInput.model } : {}),
-            }, async (preview) => {
+          if (this.imageTasks) {
+            const outcome = await awaitDurableImageTask(
+              editInvocationId,
+              editInput,
+              allowRecoverableEditFailure,
+              { tool: "image_edit", imageAssetId },
+            );
+            if (outcome.kind === "terminal") {
+              return { ok: outcome.ok };
+            }
+            editResult = outcome.result;
+          } else {
+            const editStartedAt = new Date().toISOString();
+            const editStart = {
+              tool: toolName,
+              invocationId: editInvocationId,
+              phase: "start",
+              startedAt: editStartedAt,
+              outputType: "image",
+              requestedCount: 1,
+              request: editInput,
+            };
+            const editStartId = await appendEvent(conversationId, runVersion, "tool_start", editStart);
+            onEvent(editStartId, "tool_start", editStart);
+            let editProgressQueue = Promise.resolve();
+            const sendEditProgress = (progress: number, stage: string) => {
+              editProgressQueue = editProgressQueue.then(async () => {
+                const event = { tool: toolName, invocationId: editInvocationId, outputType: "image", progress, estimated: progress < 100, stage, startedAt: editStartedAt };
+                const id = await appendEvent(conversationId, runVersion, "tool_progress", event);
+                onEvent(id, "tool_progress", event);
+              });
+              return editProgressQueue;
+            };
+            await sendEditProgress(5, "generating");
+            const editStartedMs = Date.now();
+            const editProgressTimer = setInterval(() => {
+              const progress = Math.min(90, Math.floor(5 + 85 * (1 - Math.exp(-(Date.now() - editStartedMs) / 35_000))));
+              void sendEditProgress(progress, "generating").catch(() => {});
+            }, 2_000);
+            try {
+              editResult = await this.images.edit(userId, conversationId, runVersion, {
+                imageAssetId,
+                prompt: typeof editInput.prompt === "string" ? editInput.prompt : "",
+                ...(typeof editInput.model === "string" ? { model: editInput.model } : {}),
+              }, async (preview) => {
+                clearInterval(editProgressTimer);
+                // Preview bytes stay on the live connection; only durable URLs enter D1.
+                onEvent(0, "image_preview", { tool: toolName, invocationId: editInvocationId, result: preview });
+                await sendEditProgress(100, "generated");
+              }, ensureActive);
+            } catch (error) {
               clearInterval(editProgressTimer);
-              // Preview bytes stay on the live connection; only durable URLs enter D1.
-              onEvent(0, "image_preview", { tool: toolName, invocationId: editInvocationId, result: preview });
-              await sendEditProgress(100, "generated");
-            }, ensureActive);
-          } catch (error) {
-            clearInterval(editProgressTimer);
-            await editProgressQueue.catch(() => {});
-            const message = error instanceof AgentImageError ? error.message : "图片编辑失败，请重试。";
-            const failure = { tool: toolName, invocationId: editInvocationId, error: message };
-            const failureId = await appendEvent(conversationId, runVersion, "tool_error", failure);
-            onEvent(failureId, "tool_error", failure);
-            if (error instanceof AgentImageError) throw new ResponseError(error.status, message);
-            throw error;
-          } finally {
-            clearInterval(editProgressTimer);
+              await editProgressQueue.catch(() => {});
+              const message = error instanceof AgentImageError ? error.message : "图片编辑失败，请重试。";
+              const failureDetails = error instanceof AgentImageError ? error.details : undefined;
+              const failure = {
+                tool: toolName,
+                invocationId: editInvocationId,
+                error: message,
+                ...(failureDetails ? { result: failureDetails } : {}),
+              };
+              const failureId = await appendEvent(conversationId, runVersion, "tool_error", failure);
+              onEvent(failureId, "tool_error", failure);
+              if (error instanceof AgentImageError) {
+                if (allowRecoverableEditFailure) throw error;
+                throw new ResponseError(error.status, message);
+              }
+              throw error;
+            } finally {
+              clearInterval(editProgressTimer);
+            }
+            await sendEditProgress(100, "completed");
+            const editToolEvent = { tool: toolName, invocationId: editInvocationId, result: editResult };
+            const editToolEventId = await appendEvent(conversationId, runVersion, "tool_result", editToolEvent);
+            onEvent(editToolEventId, "tool_result", editToolEvent);
           }
-          await sendEditProgress(100, "completed");
-          const editToolEvent = { tool: toolName, invocationId: editInvocationId, result: editResult };
-          const editToolEventId = await appendEvent(conversationId, runVersion, "tool_result", editToolEvent);
-          onEvent(editToolEventId, "tool_result", editToolEvent);
-          toolObservations.push({
+          if (editResult.ok === false) {
+            const failedHint = "该张图片编辑或保存失败。若同一批已有其他成功图片，可继续处理剩余步骤并如实说明哪张未成功，或修正参数后重试；切勿编造图片链接。";
+            let existingFailedIdx = -1;
+            for (let obsIdx = toolObservations.length - 1; obsIdx >= 0; obsIdx--) {
+              const entry = toolObservations[obsIdx];
+              if (isRecord(entry) && entry.tool === toolName && entry.invocationId === editInvocationId) {
+                existingFailedIdx = obsIdx;
+                break;
+              }
+            }
+            const failedObs = {
+              tool: toolName,
+              invocationId: editInvocationId,
+              ok: false,
+              result: editResult,
+              hint: failedHint,
+            };
+            if (existingFailedIdx >= 0) toolObservations[existingFailedIdx] = failedObs;
+            else toolObservations.push(failedObs);
+            if (!stepSummary) {
+              await finishTurn(typeof editResult.error === "string" ? editResult.error : "图片编辑失败，请重试。");
+            }
+            return { ok: true };
+          }
+          const editHint = "图片已按用户要求修改并保存到素材库。若用户还要继续调整同一张图，可再次调用 image_edit 并用 image_source=latest_generated；不要在回复里贴出裸存储链接。";
+          let existingEditObsIndex = -1;
+          for (let obsIdx = toolObservations.length - 1; obsIdx >= 0; obsIdx--) {
+            const entry = toolObservations[obsIdx];
+            if (isRecord(entry) && entry.tool === toolName && entry.invocationId === editInvocationId) {
+              existingEditObsIndex = obsIdx;
+              break;
+            }
+          }
+          const enrichedEditObs = {
             tool: toolName,
             invocationId: editInvocationId,
             ok: true,
             result: editResult,
-            hint: "图片已按用户要求修改并保存到素材库。若用户还要继续调整同一张图，可再次调用 image_edit 并用 image_source=latest_generated；不要在回复里贴出裸存储链接。",
-          });
-          const editMarkdown = `![${String(editResult.title || "编辑后的图片")}](${String(editResult.url || "")})`;
-          const editTerminal = await finishTurn(stepSummary && /^!\[/.test(stepSummary) ? `${stepSummary}\n\n${editMarkdown}` : editMarkdown);
+            hint: editHint,
+          };
+          if (existingEditObsIndex >= 0) toolObservations[existingEditObsIndex] = enrichedEditObs;
+          else toolObservations.push(enrichedEditObs);
+          const singleEditUrl = typeof editResult.url === "string" ? editResult.url : "";
+          const editMarkdown = `![${String(editResult.title || "编辑后的图片")}](${singleEditUrl})`;
+          const editTerminal = await finishTurn(
+            stepSummary && /^!\[/.test(stepSummary) && (!singleEditUrl || !stepSummary.includes(singleEditUrl))
+              ? `${stepSummary}\n\n${editMarkdown}`
+              : editMarkdown,
+          );
           onEvent(editTerminal.completeEventId, "complete", { status: "ready" });
           return { ok: true };
         }
@@ -2392,11 +2482,39 @@ export class AgentRunService {
       let hadErrorRecoveryAttempt = false;
       let hadToolSelfHeal = false;
       let reflectionUsed = false;
+      // Cloudflare Free Worker invocations allow 50 outbound fetch/service-binding subrequests.
+      // Reserve headroom so multi-step loops checkpoint durably instead of failing on subrequest #51.
+      const SUBREQUEST_SOFT_CEILING = 45;
+      let estimatedSubrequests = 3;
+      const estimateToolSubrequests = (toolName: string): number => {
+        if (toolName === "plan_tasks" || toolName === "remember" || toolName === "recall_memory"
+          || toolName === "emit_quiz" || toolName === "read_skill" || toolName === "load_tools") {
+          return 0;
+        }
+        if (toolName === "image_generate" || toolName === "image_edit") {
+          return this.imageTasks ? 1 : 4;
+        }
+        return 1;
+      };
 
       while (modelResult.toolCalls.length > 0) {
         const stepThought = modelResult.thought;
         const stepSkippedCount = modelResult.skippedToolCalls ?? 0;
         const preparedBatch: PlannedAction[] = pendingBatch ?? [];
+        const batchSubrequestCost = modelResult.toolCalls.reduce(
+          (sum, call) => sum + estimateToolSubrequests(call.name),
+          2,
+        );
+        if (callsExecuted > 0 && estimatedSubrequests + batchSubrequestCost > SUBREQUEST_SOFT_CEILING) {
+          deferCompletion = false;
+          const checkpointNotice = language.replyLanguage === "en"
+            ? "This batch of steps is complete and saved. Reply \"continue\" to proceed with the remaining steps."
+            : "本批步骤已完成并保存；为避免单轮请求超限中断，请回复“继续”完成剩余步骤。";
+          const terminal = await finishTurn(stepSummary ? `${stepSummary}\n\n${checkpointNotice}` : checkpointNotice);
+          onEvent(terminal.completeEventId, "complete", { status: "ready" });
+          return { ok: true };
+        }
+
         // A provider may ignore the offered schemas. A newly loaded group becomes usable only on
         // the following model step. Previously checkpointed actions are rechecked against current policy.
         const batchError = checkToolBatch(modelResult.toolCalls, pendingBatch ? toolRegistry : {
@@ -2416,6 +2534,7 @@ export class AgentRunService {
           }
           completedCalls.add(signature);
           callsExecuted++;
+          diagCallsExecuted = callsExecuted;
           if (!action.readOnly) mutationRevision++;
           preparedBatch.push(action);
         }
@@ -2524,6 +2643,7 @@ export class AgentRunService {
               const failureText = cancelled
                 ? "用户停止了当前任务"
                 : unknown ? uncertainMessage : (recoverable?.message ?? "工具执行失败");
+              const failureDetails = error instanceof AgentImageError ? error.details : undefined;
               try {
                 await repository.finishToolInvocation({
                   conversationId,
@@ -2532,6 +2652,7 @@ export class AgentRunService {
                   toolName: item.call.name,
                   argumentsJson,
                   status: cancelled ? "CANCELLED" : unknown ? "UNKNOWN" : "FAILED",
+                  ...(failureDetails ? { resultJson: JSON.stringify(failureDetails) } : {}),
                   errorMessage: failureText,
                 });
               } catch {
@@ -2569,11 +2690,23 @@ export class AgentRunService {
           }
         };
 
-        const isConcurrentSafeBatchTool = (name: string) =>
-          PARALLEL_SAFE_READ_TOOLS.has(name)
-          || (name === "image_generate" && Boolean(this.imageTasks) && !portraitRequest);
+        const isConcurrentSafeBatchTool = (item: { call: AgentModelToolCall }) => {
+          const name = item.call.name;
+          if (PARALLEL_SAFE_READ_TOOLS.has(name)) return true;
+          if (name === "image_generate" && Boolean(this.imageTasks) && !portraitRequest) return true;
+          if (name === "image_edit" && Boolean(this.imageTasks) && !portraitRequest) {
+            try {
+              const parsed: unknown = JSON.parse(item.call.arguments);
+              const source = isRecord(parsed) && typeof parsed.image_source === "string" ? parsed.image_source : "latest_uploaded";
+              return source === "asset_id" || source === "latest_uploaded";
+            } catch {
+              return false;
+            }
+          }
+          return false;
+        };
         const canRunConcurrently = preparedBatch.length > 1
-          && preparedBatch.every((item) => isConcurrentSafeBatchTool(item.call.name));
+          && preparedBatch.every((item) => isConcurrentSafeBatchTool(item));
         if (canRunConcurrently) {
           const subtaskTotal = preparedBatch.filter((item) => item.call.name === "delegate_subtask").length;
           let subtaskSeq = 0;
@@ -2595,20 +2728,23 @@ export class AgentRunService {
         const stepCallOutputs = stepCallOutputsByIndex.filter(
           (entry): entry is { call: AgentModelToolCall; invocationId: string; output: unknown } => Boolean(entry),
         );
-        if (preparedBatch.length > 1 && preparedBatch.every((item) => item.call.name === "image_generate")) {
+        if (preparedBatch.length > 1 && preparedBatch.every((item) => item.call.name === "image_generate" || item.call.name === "image_edit")) {
           const orderedMarkdown = stepCallOutputs.flatMap((entry) => {
+            const defaultLabel = entry.call.name === "image_edit" ? "编辑后的图片" : "AI 生成图片";
             const obs = isRecord(entry.output) && isRecord(entry.output.result) ? entry.output.result : null;
             if (!obs) return [];
             if (Array.isArray(obs.images)) {
               return obs.images.flatMap((img: unknown) => isRecord(img) && typeof img.url === "string"
-                ? [`![${String(img.title || "AI 生成图片")}](${img.url})`] : []);
+                ? [`![${String(img.title || defaultLabel)}](${img.url})`] : []);
             }
             return typeof obs.url === "string" && obs.url
-              ? [`![${String(obs.title || "AI 生成图片")}](${obs.url})`]
+              ? [`![${String(obs.title || defaultLabel)}](${obs.url})`]
               : [];
           });
           if (orderedMarkdown.length > 0) stepSummary = orderedMarkdown.join("\n\n");
         }
+        estimatedSubrequests += preparedBatch.reduce((sum, item) => sum + estimateToolSubrequests(item.call.name), 0);
+        diagSubrequests = estimatedSubrequests;
 
         deferCompletion = false;
         const useNativeCallIds = stepCallOutputs.length > 0
@@ -2662,9 +2798,26 @@ export class AgentRunService {
           }
         }
         let nextAnswer = "";
-        tools = surface();
-        modelResult = await model(`continuation:${callsExecuted}`, gateway.endpoints, messages, async delta => { nextAnswer += delta; }, abortController.signal, tools, turnReasoning);
+        try {
+          tools = surface();
+          modelResult = await model(`continuation:${callsExecuted}`, gateway.endpoints, messages, async delta => { nextAnswer += delta; }, abortController.signal, tools, turnReasoning);
+          estimatedSubrequests += 1;
+        } catch (continuationError) {
+          const rawMsg = continuationError instanceof Error ? continuationError.message : String(continuationError);
+          if (toolsUsedInTurn.length > 0 && /too many subrequests/i.test(rawMsg)) {
+            deferCompletion = false;
+            const checkpointNotice = language.replyLanguage === "en"
+              ? "This batch of steps is complete and saved. Reply \"continue\" to proceed with the remaining steps."
+              : "本批步骤已完成并保存；为避免单轮请求超限中断，请回复“继续”完成剩余步骤。";
+            const terminal = await finishTurn(stepSummary ? `${stepSummary}\n\n${checkpointNotice}` : checkpointNotice);
+            onEvent(terminal.completeEventId, "complete", { status: "ready" });
+            return { ok: true };
+          }
+          throw continuationError;
+        }
         await recordThought(modelResult.thought);
+        estimatedSubrequests += 1;
+        diagSubrequests = estimatedSubrequests;
 
         if (!modelResult.toolCalls.length && deepThinking && !reflectionUsed && turnPlanUnfinished > 0) {
           reflectionUsed = true;
@@ -2723,18 +2876,58 @@ export class AgentRunService {
       return { ok: true };
     } catch (error) {
       // Finish outstanding checkpoints before publishing a terminal failure/cancellation.
-      console.error("agent.turn.failed", { conversationId, runVersion,
-        errorName: error instanceof Error ? error.name : "UnknownError",
-        errorMessage: error instanceof Error ? error.message : String(error),
-        status: error instanceof ResponseError ? error.status : undefined });
+      const rawErrorName = error instanceof Error ? error.name : "UnknownError";
+      const rawErrorMessage = error instanceof Error ? error.message : String(error);
+      const failureReason = error instanceof ResponseError
+        ? `response_${error.status}`
+        : error instanceof AgentApprovalError
+          ? "approval_error"
+          : /too many subrequests/i.test(rawErrorMessage)
+            ? "subrequest_limit_exceeded"
+            : /memory limit|out of memory/i.test(rawErrorMessage)
+              ? "memory_limit_exceeded"
+              : /cpu time|exceeded time limit/i.test(rawErrorMessage)
+                ? "cpu_limit_exceeded"
+                : /D1_ERROR|SQLITE/i.test(rawErrorMessage)
+                  ? "database_error"
+                  : /abort|timeout|timed out/i.test(rawErrorMessage)
+                    ? "execution_timeout"
+                    : "unexpected_runtime_error";
+      console.error("agent.turn.failed", {
+        conversationId,
+        runVersion,
+        reason: failureReason,
+        callsExecuted: diagCallsExecuted,
+        estimatedSubrequests: diagSubrequests,
+        toolsUsed: diagToolsUsed,
+        errorName: rawErrorName,
+        errorMessage: rawErrorMessage,
+        status: error instanceof ResponseError ? error.status : undefined,
+      });
       try { await answerStream?.flush(); } catch { /* The turn fails below; no false completion. */ }
       const message = stoppedByUser
         ? "好的，已停止当前任务。你可以继续说新的需求。"
         : error instanceof ResponseError || error instanceof AgentApprovalError
-          ? error.message : "智能体执行失败，请稍后重试";
+          ? error.message
+          : failureReason === "subrequest_limit_exceeded"
+            ? "单轮请求次数超出运行上限，请发送“继续”完成剩余步骤。"
+            : "智能体执行失败，请稍后重试";
       if (stoppedByUser || await repository.isCancellationRequested(userId, conversationId, runVersion)) {
         // Stop already persisted the terminal event; do not finalize an old run again.
         return { ok: true };
+      }
+      if (!(error instanceof ResponseError) && !(error instanceof AgentApprovalError)) {
+        try {
+          await appendEvent(conversationId, runVersion, "turn_diagnostic", {
+            reason: failureReason,
+            errorName: rawErrorName,
+            callsExecuted: diagCallsExecuted,
+            estimatedSubrequests: diagSubrequests,
+            toolsUsed: diagToolsUsed,
+          });
+        } catch {
+          // Diagnostic event persistence must never block terminal failure handling.
+        }
       }
       const id = await repository.failTurn(userId, conversationId, runVersion, message);
       onEvent(id, "error", message);

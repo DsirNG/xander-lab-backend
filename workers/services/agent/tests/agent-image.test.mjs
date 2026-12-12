@@ -379,3 +379,60 @@ test("Image edit reports a missing source image instead of calling the provider"
   });
   assert.equal(called, false);
 });
+
+test("Image edit surfaces allowlisted upstream error reasons and full upstream summaries without leaking secrets", async () => {
+  const endpoint = {
+    providerId: 8,
+    baseUrl: "https://models.example/v1",
+    apiKey: "secret-key",
+    model: "gpt-image-2.5-flare",
+    apiStyle: "IMAGES_GENERATIONS",
+  };
+  const failingMapper = new OpenAiAgentImageMapper(async () => Response.json({
+    error: { code: "content_policy_violation", message: "secret raw vendor details" },
+  }, { status: 400 }));
+  await assert.rejects(failingMapper.edit(endpoint, {
+    image: { bytes: new Uint8Array([1, 2, 3]), contentType: "image/png" },
+    prompt: "edit scene",
+  }), (error) => {
+    assert.ok(error instanceof AgentImageProviderError);
+    assert.equal(error.providerStatus, 400);
+    assert.equal(error.providerReason, "content_policy_violation");
+    assert.doesNotMatch(JSON.stringify(error), /secret/);
+    return true;
+  });
+
+  const service = new AgentImageService(
+    { async candidates() { return { managed: true, endpoints: [endpoint] }; } },
+    {
+      async generate() { throw new Error("unused"); },
+      async edit() {
+        return {
+          bytes: new Uint8Array([9, 8, 7, 6]),
+          contentType: "image/png",
+          extension: "png",
+          model: "gpt-image-2.5-flare",
+          size: "",
+          usage: { inputTokens: 2657, outputTokens: 1613, cachedTokens: 0 },
+        };
+      },
+    },
+    {
+      async recordGenerated() {
+        return { id: 334, url: "https://cdn.example/334.png", width: 1086, height: 1448, contentType: "image/png" };
+      },
+      async findOwned() { return null; },
+      async readOwned() { return { bytes: new Uint8Array([1, 2, 3]), contentType: "image/png" }; },
+    },
+    { async chargeTokens() {} },
+  );
+  const succeeded = await service.edit(42, 306, 25, { imageAssetId: 324, prompt: "保留成年父子服装，改为深夜老屋场景" });
+  assert.equal(succeeded.upstreamRequest.route, "/images/edits");
+  assert.equal(succeeded.upstreamRequest.providerId, 8);
+  assert.equal(succeeded.upstreamRequest.sourceAssetId, 324);
+  assert.equal(succeeded.upstreamRequest.sourceBytes, 3);
+  assert.equal(succeeded.upstreamRequest.prompt, "保留成年父子服装，改为深夜老屋场景");
+  assert.equal(succeeded.upstreamResponse.size, "1086x1448");
+  assert.equal(succeeded.upstreamResponse.outputBytes, 4);
+  assert.equal(typeof succeeded.upstreamResponse.durationMs, "number");
+});

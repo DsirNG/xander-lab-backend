@@ -29,9 +29,22 @@ function localEndpoint(env: AgentImageModelEnvironment): AgentImageModelEndpoint
 
 /** Resolves Core's encrypted, feature-scoped image model candidates across accounts. */
 export class CoreAgentImageModelMapper implements AgentImageModelGateway {
+  private readonly cache = new Map<"png" | "gif" | "edit", Promise<{ managed: boolean; endpoints: AgentImageModelEndpoint[] }>>();
+
   constructor(private readonly env: AgentImageModelEnvironment) {}
 
   async candidates(outputFormat: "png" | "gif" | "edit" = "png"): Promise<{ managed: boolean; endpoints: AgentImageModelEndpoint[] }> {
+    const cached = this.cache.get(outputFormat);
+    if (cached) return cached;
+    const pending = this.loadCandidates(outputFormat).catch((error) => {
+      this.cache.delete(outputFormat);
+      throw error;
+    });
+    this.cache.set(outputFormat, pending);
+    return pending;
+  }
+
+  private async loadCandidates(outputFormat: "png" | "gif" | "edit"): Promise<{ managed: boolean; endpoints: AgentImageModelEndpoint[] }> {
     if (this.env.CORE_SERVICE_URL && this.env.CORE_SERVICE_TOKEN) {
       let url: URL;
       try { url = new URL("/internal/agent/image-model-config", this.env.CORE_SERVICE_URL); }

@@ -133,15 +133,19 @@ export class AgentImageService {
     }
 
     let generated: Awaited<ReturnType<AgentImageGenerationPort["generate"]>> | null = null;
+    let selectedEndpoint = endpoints[0];
+    let providerDurationMs = 0;
+    let finalPrompt = "";
     const attempts: Array<Record<string, unknown>> = [];
     for (const endpoint of endpoints) {
       await ensureActive();
       const attemptStarted = Date.now();
       try {
         const ratioPrompt = `请严格使用 ${aspectRatio} 画幅（${ASPECT_RATIO_SIZES[aspectRatio]} 像素），不要在方形画布中留白模拟。`;
-        const candidate = await this.generator.generate(endpoint, gif
+        const candidatePrompt = gif
           ? "生成一段动作连贯、首尾自然衔接的循环 GIF 动画，不要生成分镜拼图。用户要求：" + ratioPrompt + prompt
-          : IMAGE_STYLE + ratioPrompt + prompt, options);
+          : IMAGE_STYLE + ratioPrompt + prompt;
+        const candidate = await this.generator.generate(endpoint, candidatePrompt, options);
         if (gif) {
           try {
             if (candidate.contentType !== "image/gif" || candidate.extension !== "gif") throw new Error("Expected GIF");
@@ -149,11 +153,15 @@ export class AgentImageService {
           } catch { throw new AgentImageProviderError("image"); }
         }
         generated = candidate;
+        selectedEndpoint = endpoint;
+        providerDurationMs = Math.max(0, Date.now() - attemptStarted);
+        finalPrompt = candidatePrompt;
         break;
       } catch (error) {
         const stage = error instanceof AgentImageProviderError ? error.stage : "unknown";
         const providerStatus = error instanceof AgentImageProviderError ? error.providerStatus : undefined;
         const networkReason = error instanceof AgentImageProviderError ? error.networkReason : undefined;
+        const providerReason = error instanceof AgentImageProviderError ? error.providerReason : undefined;
         const durationMs = Math.max(0, Date.now() - attemptStarted);
         attempts.push({
           providerId: endpoint.providerId,
@@ -162,6 +170,7 @@ export class AgentImageService {
           stage,
           ...(providerStatus !== undefined ? { providerStatus } : {}),
           ...(networkReason !== undefined ? { networkReason } : {}),
+          ...(providerReason !== undefined ? { providerReason } : {}),
           durationMs,
         });
         console.warn("Agent image provider failed", {
@@ -213,12 +222,28 @@ export class AgentImageService {
       width: asset.width ?? -1, height: asset.height ?? -1, contentType: asset.contentType,
       model: generated.model, ...(gif ? { animation: generated.animation } : {}),
       upstreamRequest: {
-        model: generated.model, size: options.size, outputFormat,
+        providerId: selectedEndpoint.providerId,
+        apiStyle: selectedEndpoint.apiStyle,
+        route: selectedEndpoint.apiStyle === "IMAGES_GENERATIONS" ? "/images/generations" : "/chat/completions",
+        model: generated.model,
+        aspectRatio,
+        size: options.size,
+        outputFormat,
+        prompt: finalPrompt,
         ...(gif ? { frameCount, frameDurationMs } : {}),
       },
       upstreamResponse: {
-        status: "success", model: generated.model, size: generated.size,
-        contentType: generated.contentType, usage: generated.usage,
+        status: "success",
+        providerId: selectedEndpoint.providerId,
+        model: generated.model,
+        size: generated.size || (asset.width && asset.height ? `${asset.width}x${asset.height}` : options.size ?? ""),
+        width: asset.width ?? null,
+        height: asset.height ?? null,
+        outputBytes: generated.bytes.byteLength,
+        contentType: generated.contentType,
+        durationMs: providerDurationMs,
+        usage: generated.usage,
+        ...(attempts.length ? { fallbackAttempts: attempts } : {}),
         ...(gif ? { animation: generated.animation } : {}),
       },
       hint: "图片已生成并保存到你的素材库。如需生成其他图片，请继续描述要求。",
@@ -266,29 +291,44 @@ export class AgentImageService {
     }
 
     let edited: AgentGeneratedImage | null = null;
+    let selectedEndpoint = endpoints[0];
+    let providerDurationMs = 0;
     const attempts: Array<Record<string, unknown>> = [];
     for (const endpoint of endpoints) {
       await ensureActive();
       const attemptStarted = Date.now();
       try {
         edited = await this.generator.edit(endpoint, { image: source, prompt });
+        selectedEndpoint = endpoint;
+        providerDurationMs = Math.max(0, Date.now() - attemptStarted);
         break;
       } catch (error) {
         const stage = error instanceof AgentImageProviderError ? error.stage : "unknown";
         const providerStatus = error instanceof AgentImageProviderError ? error.providerStatus : undefined;
+        const networkReason = error instanceof AgentImageProviderError ? error.networkReason : undefined;
+        const providerReason = error instanceof AgentImageProviderError ? error.providerReason : undefined;
         attempts.push({
           providerId: endpoint.providerId, model: endpoint.model, apiStyle: endpoint.apiStyle,
-          stage, ...(providerStatus !== undefined ? { providerStatus } : {}),
+          stage,
+          ...(providerStatus !== undefined ? { providerStatus } : {}),
+          ...(networkReason !== undefined ? { networkReason } : {}),
+          ...(providerReason !== undefined ? { providerReason } : {}),
           durationMs: Math.max(0, Date.now() - attemptStarted),
         });
         console.warn("Agent image edit provider failed", {
-          conversationId, runVersion, providerId: endpoint.providerId, stage, providerStatus,
+          conversationId, runVersion, providerId: endpoint.providerId, stage, providerStatus, networkReason,
         });
       }
     }
     if (!edited) {
       throw new AgentImageError(502, "图片编辑模型调用失败，请检查图片模型接口配置或供应商状态", {
-        upstreamRequest: { models: endpoints.map(endpoint => endpoint.model) },
+        upstreamRequest: {
+          route: "/images/edits",
+          models: endpoints.map(endpoint => endpoint.model),
+          sourceAssetId: input.imageAssetId,
+          sourceContentType: source.contentType,
+          sourceBytes: source.bytes.byteLength,
+        },
         upstreamResponse: { status: "failed", attempts },
       });
     }
@@ -317,10 +357,29 @@ export class AgentImageService {
       title: resolvedTitle,
       width: asset.width ?? -1, height: asset.height ?? -1, contentType: asset.contentType,
       model: edited.model,
-      upstreamRequest: { model: edited.model, sourceAssetId: input.imageAssetId },
+      upstreamRequest: {
+        providerId: selectedEndpoint.providerId,
+        apiStyle: selectedEndpoint.apiStyle,
+        route: "/images/edits",
+        model: edited.model,
+        sourceAssetId: input.imageAssetId,
+        sourceContentType: source.contentType,
+        sourceBytes: source.bytes.byteLength,
+        prompt,
+        ...(input.model ? { requestedModel: input.model } : {}),
+      },
       upstreamResponse: {
-        status: "success", model: edited.model, size: edited.size,
-        contentType: edited.contentType, usage: edited.usage,
+        status: "success",
+        providerId: selectedEndpoint.providerId,
+        model: edited.model,
+        size: edited.size || (asset.width && asset.height ? `${asset.width}x${asset.height}` : ""),
+        width: asset.width ?? null,
+        height: asset.height ?? null,
+        outputBytes: edited.bytes.byteLength,
+        contentType: edited.contentType,
+        durationMs: providerDurationMs,
+        usage: edited.usage,
+        ...(attempts.length ? { fallbackAttempts: attempts } : {}),
       },
       hint: "图片已按你的要求修改并保存到素材库。",
       conversationId, runVersion,

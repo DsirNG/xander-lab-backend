@@ -54,3 +54,82 @@ test("operational metadata is paginated and filtered without disclosing private 
     db.close();
   }
 });
+
+test("generationTasks reconciles crashed image_edit runs via tool invocation journal and backfills request arguments", async () => {
+  const db = testD1(new URL("../migrations/", import.meta.url));
+  try {
+    const nowIso = new Date().toISOString();
+    db.sqlite.exec(`
+      INSERT INTO agent_conversation(id, user_id, title, status, run_version, error_message)
+      VALUES (306, 1, 'story', 'ready', 34, NULL);
+    `);
+    const insertEvent = db.sqlite.prepare(`
+      INSERT INTO agent_event(id, conversation_id, run_version, event_type, data_content, created_at)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `);
+    const insertInv = db.sqlite.prepare(`
+      INSERT INTO agent_tool_invocation(conversation_id, run_version, invocation_id, tool_name, arguments_json, result_json, status, error_message, started_at, completed_at, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+
+    // 1) Historical interrupted image_edit (no request in tool_start, no tool_error/tool_result event, settled FAILED in journal)
+    insertEvent.run(
+      32910, 306, 22, "tool_start",
+      JSON.stringify({ tool: "image_edit", invocationId: "inv-32910", phase: "start", startedAt: nowIso, outputType: "image" }),
+      nowIso,
+    );
+    insertEvent.run(32938, 306, 22, "error", JSON.stringify("任务被中断（连接断开或服务异常），请重试。"), nowIso);
+    insertInv.run(
+      306, 22, "inv-32910", "image_edit",
+      JSON.stringify({ asset_id: 320, image_source: "asset_id", prompt: "旧井场景无字参考资产" }),
+      null, "FAILED", "任务被中断（连接断开或服务异常），请重试。",
+      "2026-12-11T12:46:18.064Z", "2026-12-11T12:56:19.220Z", nowIso,
+    );
+
+    // 2) Historical succeeded image_edit without request in tool_start -> backfilled from invocation arguments_json
+    insertEvent.run(
+      33221, 306, 25, "tool_start",
+      JSON.stringify({ tool: "image_edit", invocationId: "inv-33221", phase: "start", startedAt: nowIso, outputType: "image" }),
+      nowIso,
+    );
+    insertEvent.run(
+      33243, 306, 25, "tool_result",
+      JSON.stringify({
+        tool: "image_edit",
+        invocationId: "inv-33221",
+        result: {
+          ok: true,
+          assetId: 334,
+          url: "https://cdn.example/334.png",
+          upstreamRequest: { model: "gpt-image-2.5-flare", sourceAssetId: 324 },
+          upstreamResponse: { status: "success", model: "gpt-image-2.5-flare", size: "1086x1448" },
+        },
+      }),
+      nowIso,
+    );
+    insertInv.run(
+      306, 25, "inv-33221", "image_edit",
+      JSON.stringify({ asset_id: 324, image_source: "asset_id", prompt: "第二集第5页" }),
+      null, "SUCCEEDED", null,
+      "2026-12-11T14:01:43.832Z", "2026-12-11T14:02:30.816Z", nowIso,
+    );
+
+    const mapper = new D1AdminReportMapper(db.binding);
+    const q = adminReportQuery(new URL("https://test?days=30"));
+    const report = await mapper.generationTasks(q);
+    assert.equal(report.total, 2);
+
+    const succeeded = report.records.find((r) => r.id === 33221);
+    assert.equal(succeeded.status, "SUCCEEDED");
+    assert.deepEqual(succeeded.request, { asset_id: 324, image_source: "asset_id", prompt: "第二集第5页" });
+    assert.equal(succeeded.durationMs, 46984);
+
+    const crashed = report.records.find((r) => r.id === 32910);
+    assert.equal(crashed.status, "FAILED");
+    assert.equal(crashed.errorMessage, "任务被中断（连接断开或服务异常），请重试。");
+    assert.deepEqual(crashed.request, { asset_id: 320, image_source: "asset_id", prompt: "旧井场景无字参考资产" });
+    assert.equal(crashed.outcome.error, "任务被中断（连接断开或服务异常），请重试。");
+  } finally {
+    db.close();
+  }
+});

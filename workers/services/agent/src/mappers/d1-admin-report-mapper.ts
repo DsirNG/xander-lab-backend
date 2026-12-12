@@ -119,17 +119,43 @@ export class D1AdminReportMapper implements AdminReportRepository {
     const [rows, total] = await this.db.batch([
       this.db.prepare(`
         SELECT e.id, c.user_id AS userId, c.id AS conversationId, e.run_version AS runVersion,
+          c.status AS conversationStatus, c.run_version AS currentRunVersion, c.error_message AS conversationError,
           json_extract(e.data_content,'$.invocationId') AS invocationId,
           json_extract(e.data_content,'$.tool') AS tool,
           json_extract(e.data_content,'$.requestedCount') AS requestedCount,
           json_extract(e.data_content,'$.request') AS request,
+          json_extract(e.data_content,'$.startedAt') AS eventStartedAt,
           e.created_at AS createdAt,
+          t.status AS invocationStatus,
+          t.arguments_json AS invocationArguments,
+          t.result_json AS invocationResult,
+          t.error_message AS invocationError,
+          t.started_at AS invocationStartedAt,
+          t.completed_at AS invocationCompletedAt,
+          (SELECT r.event_type FROM agent_event r
+            WHERE r.conversation_id=e.conversation_id AND r.run_version=e.run_version
+              AND r.event_type IN ('tool_result','tool_error')
+              AND json_extract(r.data_content,'$.invocationId')=json_extract(e.data_content,'$.invocationId')
+            ORDER BY r.id DESC LIMIT 1) AS outcomeEventType,
           (SELECT r.data_content FROM agent_event r
             WHERE r.conversation_id=e.conversation_id AND r.run_version=e.run_version
               AND r.event_type IN ('tool_result','tool_error')
               AND json_extract(r.data_content,'$.invocationId')=json_extract(e.data_content,'$.invocationId')
-            ORDER BY r.id DESC LIMIT 1) AS outcome
-        FROM agent_event e JOIN agent_conversation c ON c.id=e.conversation_id
+            ORDER BY r.id DESC LIMIT 1) AS outcome,
+          (SELECT r.created_at FROM agent_event r
+            WHERE r.conversation_id=e.conversation_id AND r.run_version=e.run_version
+              AND r.event_type IN ('tool_result','tool_error')
+              AND json_extract(r.data_content,'$.invocationId')=json_extract(e.data_content,'$.invocationId')
+            ORDER BY r.id DESC LIMIT 1) AS outcomeCreatedAt,
+          (SELECT err.data_content FROM agent_event err
+            WHERE err.conversation_id=e.conversation_id AND err.run_version=e.run_version
+              AND err.event_type='error'
+            ORDER BY err.id DESC LIMIT 1) AS turnError
+        FROM agent_event e
+        JOIN agent_conversation c ON c.id=e.conversation_id
+        LEFT JOIN agent_tool_invocation t
+          ON t.conversation_id=e.conversation_id
+          AND t.invocation_id=json_extract(e.data_content,'$.invocationId')
         WHERE e.event_type='tool_start' AND json_extract(e.data_content,'$.tool') IN ('image_generate','image_edit')
           AND e.created_at>=? AND e.created_at<?${userFilter}
         ORDER BY e.id DESC LIMIT ? OFFSET ?
@@ -141,11 +167,104 @@ export class D1AdminReportMapper implements AdminReportRepository {
           AND e.created_at>=? AND e.created_at<?${userFilter}
       `).bind(...args),
     ]);
+    const parseJsonValue = (raw: unknown): unknown => {
+      if (raw === null || raw === undefined) return null;
+      if (typeof raw !== "string") return raw;
+      const trimmed = raw.trim();
+      if (!trimmed) return null;
+      try { return JSON.parse(trimmed); } catch { return raw; }
+    };
+    const asObject = (value: unknown): Record<string, unknown> | null =>
+      value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
+
     return {
       records: (rows.results ?? []).map((row) => {
-        let outcome: unknown = null;
-        try { outcome = row.outcome ? JSON.parse(String(row.outcome)) : null; } catch { /* Ignore malformed legacy event. */ }
-        return { ...row, outcome };
+        const parsedRequest = parseJsonValue(row.request) ?? parseJsonValue(row.invocationArguments);
+        const parsedOutcome = asObject(parseJsonValue(row.outcome));
+        const parsedInvocationResult = asObject(parseJsonValue(row.invocationResult));
+        const parsedTurnError = parseJsonValue(row.turnError);
+        const turnErrorText = typeof parsedTurnError === "string" && parsedTurnError.trim() ? parsedTurnError.trim() : null;
+
+        const outcomeResult = asObject(parsedOutcome?.result) ?? parsedInvocationResult;
+        const outcomeErrorText = typeof parsedOutcome?.error === "string" && parsedOutcome.error.trim()
+          ? parsedOutcome.error.trim()
+          : (typeof outcomeResult?.error === "string" && outcomeResult.error.trim() ? outcomeResult.error.trim() : null);
+        const invocationErrorText = typeof row.invocationError === "string" && row.invocationError.trim()
+          ? row.invocationError.trim()
+          : null;
+        const conversationErrorText = typeof row.conversationError === "string" && row.conversationError.trim()
+          ? row.conversationError.trim()
+          : null;
+
+        const invStatus = typeof row.invocationStatus === "string" ? row.invocationStatus.toUpperCase() : "";
+        const turnStillRunning = row.conversationStatus === "running"
+          && Number(row.runVersion) === Number(row.currentRunVersion);
+
+        let status: "SUCCEEDED" | "FAILED" | "CANCELLED" | "RUNNING";
+        if (invStatus === "CANCELLED") {
+          status = "CANCELLED";
+        } else if (invStatus === "FAILED") {
+          status = "FAILED";
+        } else if (row.outcomeEventType === "tool_error" || Boolean(outcomeErrorText) || outcomeResult?.ok === false) {
+          status = "FAILED";
+        } else if (invStatus === "SUCCEEDED" || (outcomeResult && (outcomeResult.url || Array.isArray(outcomeResult.images) || outcomeResult.ok === true))) {
+          status = "SUCCEEDED";
+        } else if (!turnStillRunning) {
+          status = "FAILED";
+        } else {
+          status = "RUNNING";
+        }
+
+        const errorMessage = invocationErrorText
+          || outcomeErrorText
+          || (!turnStillRunning && status === "FAILED"
+            ? (turnErrorText || conversationErrorText || "任务已中断或未返回结果")
+            : null);
+
+        const startedAt = (typeof row.invocationStartedAt === "string" && row.invocationStartedAt)
+          || (typeof row.eventStartedAt === "string" && row.eventStartedAt)
+          || (typeof row.createdAt === "string" ? row.createdAt : null);
+        const completedAt = (typeof row.invocationCompletedAt === "string" && row.invocationCompletedAt)
+          || (typeof row.outcomeCreatedAt === "string" && row.outcomeCreatedAt)
+          || null;
+        const startMs = startedAt ? Date.parse(startedAt) : NaN;
+        const endMs = completedAt ? Date.parse(completedAt) : NaN;
+        const durationMs = Number.isFinite(startMs) && Number.isFinite(endMs) && endMs >= startMs
+          ? endMs - startMs
+          : null;
+
+        const synthesizedOutcome = parsedOutcome
+          ? {
+              ...parsedOutcome,
+              ...(outcomeResult ? { result: outcomeResult } : {}),
+              ...(errorMessage && !parsedOutcome.error ? { error: errorMessage } : {}),
+            }
+          : (outcomeResult || errorMessage)
+            ? {
+                tool: row.tool,
+                invocationId: row.invocationId,
+                ...(outcomeResult ? { result: outcomeResult } : {}),
+                ...(errorMessage ? { error: errorMessage } : {}),
+              }
+            : null;
+
+        return {
+          id: row.id,
+          userId: row.userId,
+          conversationId: row.conversationId,
+          runVersion: row.runVersion,
+          invocationId: row.invocationId,
+          tool: row.tool,
+          requestedCount: row.requestedCount ?? 1,
+          status,
+          errorMessage,
+          startedAt,
+          completedAt,
+          durationMs,
+          createdAt: row.createdAt,
+          request: parsedRequest,
+          outcome: synthesizedOutcome,
+        };
       }),
       total: Number(total.results?.[0]?.total ?? 0),
     };

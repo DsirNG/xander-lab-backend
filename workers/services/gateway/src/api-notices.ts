@@ -800,6 +800,7 @@ CSDN 文章载荷非法|Invalid CSDN article body
 未找到对应技能|The requested skill was not found
 Skill自动沉淀失败|Unable to save the learned skill automatically
 任务被中断（连接断开或服务异常），请重试。|The task was interrupted (connection lost or service error). Please try again.
+单轮请求次数超出运行上限，请发送“继续”完成剩余步骤。|This turn reached the per-turn request limit. Reply "continue" to finish the remaining steps.
 模型服务繁忙，请稍后重试|The model service is busy. Please try again later
 模型服务凭据无效，请联系管理员|Invalid model service credentials. Contact an administrator
 模型服务暂时不可用，请稍后重试|The model service is temporarily unavailable. Please try again later

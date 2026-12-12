@@ -2824,3 +2824,102 @@ test("plugin policy removes blocked tools from the model-visible tool list and l
   for (const name of ["query_posts", "create_blog_draft", "blog_generate"]) assert.ok(!restricted.includes(name), name);
   assert.ok(restricted.includes("query_plans"), "unrelated tools stay available");
 });
+
+test("image_edit executes through durable imageTasks and checkpoints completed edits if continuation hits subrequest limit", async () => {
+  const { DurableAgentImageTaskMapper } = await import("../.test-build/mappers/durable-agent-image-task-mapper.js");
+  const { AgentImageTaskService } = await import("../.test-build/services/agent-image-task-service.js");
+  const { repository, state } = createRepository();
+  repository.listEventsAfter = async (conversationId, runVersion, afterId) =>
+    state.events
+      .filter((e) => e.conversationId === conversationId && e.runVersion === runVersion && e.id > afterId)
+      .map((e) => ({ id: e.id, eventType: e.eventType, dataContent: JSON.stringify(e.data) }));
+  const editedCalls = [];
+  const imageAdapter = {
+    batchCount() { return 1; },
+    async generateOne() { assert.fail("generateOne must not run for image_edit"); },
+    async edit(_userId, _conversationId, _runVersion, input) {
+      editedCalls.push(input);
+      return {
+        ok: true,
+        assetId: 330 + editedCalls.length,
+        url: `https://cdn.example/edited-${editedCalls.length}.png`,
+        title: "编辑后的图片",
+        contentType: "image/png",
+        upstreamRequest: { route: "/images/edits", model: "gpt-image-2.5-flare", sourceAssetId: input.imageAssetId, prompt: input.prompt },
+        upstreamResponse: { status: "success", model: "gpt-image-2.5-flare", size: "1086x1448" },
+      };
+    },
+  };
+  const doInstances = new Map();
+  const imageTasks = new DurableAgentImageTaskMapper({
+    idFromName(name) { return name; },
+    get(name) {
+      if (!doInstances.has(name)) {
+        const mem = new Map();
+        const storage = {
+          async get(k) { return structuredClone(mem.get(k)); },
+          async put(k, v) { mem.set(k, structuredClone(v)); },
+          async setAlarm(t) { mem.set("alarm", t); },
+          async deleteAlarm() { mem.delete("alarm"); },
+        };
+        doInstances.set(name, { mem, svc: new AgentImageTaskService(storage, repository, imageAdapter) });
+      }
+      const entry = doInstances.get(name);
+      return {
+        async fetch(req) {
+          const payload = await req.json();
+          await entry.svc.start(payload);
+          queueMicrotask(() => { void entry.svc.alarm(); });
+          return new Response(null, { status: 202 });
+        },
+      };
+    },
+  });
+
+  const service = new AgentRunService(
+    repository,
+    {
+      async candidates() {
+        return {
+          managed: true,
+          endpoints: [{ providerId: 1, baseUrl: "https://models.example/v1", apiKey: "test", model: "test", apiStyle: "CHAT_COMPLETIONS" }],
+        };
+      },
+    },
+    { async ensureAvailable() { return true; }, async chargeTokens() {} },
+    undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+    { async edit() { assert.fail("Inline edit must not run when durable imageTasks is bound"); } },
+    undefined,
+    imageTasks,
+  );
+
+  let llmCalls = 0;
+  mock.method(globalThis, "fetch", async () => {
+    llmCalls++;
+    if (llmCalls === 1) {
+      const delta = {
+        tool_calls: [
+          { id: "e1", index: 0, function: { name: "image_edit", arguments: JSON.stringify({ image_source: "asset_id", asset_id: 324, prompt: "第二集第1页" }) } },
+          { id: "e2", index: 1, function: { name: "image_edit", arguments: JSON.stringify({ image_source: "asset_id", asset_id: 324, prompt: "第二集第2页" }) } },
+        ],
+      };
+      return new Response(`data: ${JSON.stringify({ choices: [{ delta }] })}\n\ndata: [DONE]\n\n`, {
+        headers: { "content-type": "text/event-stream" },
+      });
+    }
+    throw new Error("Too many subrequests.");
+  });
+
+  const runVersion = await service.claimTurn(42, 7, "继续生成第二集图文", []);
+  const outcome = await service.executeTurn(42, 7, runVersion, () => {});
+  mock.restoreAll();
+
+  assert.deepEqual(outcome, { ok: true });
+  assert.equal(state.conversation.status, "ready");
+  assert.equal(editedCalls.length, 2);
+  assert.equal(doInstances.size, 2);
+  const lastAnswer = state.messages.at(-1)?.content ?? "";
+  assert.match(lastAnswer, /edited-1\.png/);
+  assert.match(lastAnswer, /edited-2\.png/);
+  assert.match(lastAnswer, /继续/);
+});

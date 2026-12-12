@@ -149,3 +149,50 @@ test('DurableAgentImageTaskMapper isolates multiple image invocations in the sam
   await mapper.start({ ...task, invocationId: 'call-2', deferTurnCompletion: true });
   assert.deepEqual(ids, ['image-234-3-call-1', 'image-234-3-call-2']);
 });
+
+test('AgentImageTaskService executes image_edit durably and records request payload in tool_start', async () => {
+  const journaled = [];
+  let editedInput = null;
+  const f = fixture(async () => { throw new Error('generateOne must not run for image_edit'); });
+  f.repository.startToolInvocation = async (entry) => { journaled.push({ phase: 'start', ...entry }); };
+  f.repository.finishToolInvocation = async (entry) => { journaled.push({ phase: 'finish', ...entry }); };
+  const editService = new AgentImageTaskService(f.storage, f.repository, {
+    batchCount: () => { throw new Error('batchCount must not run for image_edit'); },
+    generateOne: async () => { throw new Error('generateOne must not run'); },
+    edit: async (_u, _c, _v, input) => {
+      editedInput = input;
+      return {
+        ok: true,
+        assetId: 334,
+        title: '编辑后的图片',
+        url: 'https://example.test/edit-334.png',
+        upstreamRequest: { route: '/images/edits', model: 'gpt-image-2.5-flare', sourceAssetId: 324, prompt: input.prompt },
+        upstreamResponse: { status: 'success', model: 'gpt-image-2.5-flare', size: '1086x1448' },
+      };
+    },
+  });
+
+  const editArgs = { image_source: 'asset_id', asset_id: 324, prompt: '添加第二集剧情留白文字' };
+  await editService.start({
+    userId: 42,
+    conversationId: 234,
+    runVersion: 3,
+    tool: 'image_edit',
+    invocationId: 'inv-edit-1',
+    imageAssetId: 324,
+    args: editArgs,
+    deferTurnCompletion: true,
+  });
+  await editService.alarm();
+
+  assert.deepEqual(editedInput, { imageAssetId: 324, prompt: '添加第二集剧情留白文字' });
+  const startEvent = f.events.find((e) => e.type === 'tool_start');
+  assert.equal(startEvent.data.tool, 'image_edit');
+  assert.deepEqual(startEvent.data.request, editArgs);
+  const resultEvent = f.events.find((e) => e.type === 'tool_result');
+  assert.equal(resultEvent.data.tool, 'image_edit');
+  assert.equal(resultEvent.data.result.assetId, 334);
+  assert.equal(journaled[0].toolName, 'image_edit');
+  assert.equal(journaled[1].toolName, 'image_edit');
+  assert.equal(journaled[1].status, 'SUCCEEDED');
+});
